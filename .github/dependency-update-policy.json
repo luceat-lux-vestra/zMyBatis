@@ -157,13 +157,14 @@
       "source": "samples/manual-release-validation/scripts/fixture.sh",
       "source_paths": [
         "samples/manual-release-validation/scripts/fixture.sh",
-        "samples/manual-release-validation/README.md"
+        "samples/manual-release-validation/README.md",
+        ".github/workflows/manual-macos-fixture.yml"
       ],
       "strategy": "CHANNEL",
       "authority": "https://www.postgresql.org/versions.json",
       "mechanism": "Resolve official current supported GA major and patch at local setup; install matching Homebrew formula and fail closed on mismatch. Version-separated disposable fixture data.",
       "owner": "luceat-lux-vestra/zMyBatis#562",
-      "validation": "macOS native fixture start, schema initialization, restart persistence, reset and stop; no Docker.",
+      "validation": "Path-scoped macOS PR workflow: Bash syntax, ShellCheck, native start/status, fixture rows, restart persistence, reset and stop. No Docker.",
       "provenance": {
         "selector": "current supported GA",
         "package_manager": "Homebrew"

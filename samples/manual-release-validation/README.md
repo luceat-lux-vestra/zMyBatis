@@ -94,10 +94,10 @@ bash scripts/fixture.sh start
 bash scripts/fixture.sh status
 ```
 
-`start` refreshes official Java LTS and PostgreSQL GA metadata, installs the required Homebrew formulae, verifies the JDK archive checksum and runtime, compiles Maven with that JDK, and starts a dedicated loopback-only PostgreSQL cluster. If Homebrew has not published the official current PostgreSQL patch, setup fails instead of selecting an older version. `setup` performs toolchain refresh and Maven compile without starting a database. Homebrew may install dependencies and initialize its default data directory, but the fixture never starts or uses that service.
+`start` refreshes official Java LTS and PostgreSQL GA metadata, installs the required Homebrew formulae, verifies the JDK archive checksum and runtime, compiles Maven with that JDK, and starts a dedicated loopback-only PostgreSQL cluster. If Homebrew has not published the official current PostgreSQL patch, setup fails instead of selecting an older version. `setup` performs toolchain refresh and Maven compile without starting a database. Homebrew may install or upgrade dependencies and initialize its default data directory, but the fixture never starts or uses that service. If fixture initialization fails after PostgreSQL starts, run `bash scripts/fixture.sh stop` before retrying; stop checks the dedicated data directory through the maintenance database.
 
 ```bash
-eval "$(bash scripts/fixture.sh env)"
+fixture_env="$(bash scripts/fixture.sh env)" && eval "$fixture_env"
 ```
 
 Open the sample as a Maven project in IDEA and select the printed JDK as the Project SDK and Maven runner/importer JDK. This is not a change to the IDE bundled runtime.
@@ -123,7 +123,7 @@ bash scripts/fixture.sh start  # refresh tools; same major retains data
 
 State lives under ignored `.fixture/`. Each PostgreSQL major gets a separate data directory initialized from `db/init.sql`; older majors and previous Docker volumes are never automatically removed or migrated. Stop the old fixture before refreshing. An occupied port or unverified PID file is a hard failure, not a reason to stop another database. Do not use these credentials outside the fixture.
 
-Before claiming native fixture acceptance, record setup output, `status`, the three product rows, reset, stop/start persistence and exact candidate SHA; execute the existing human UX smoke independently.
+The path-scoped `Manual macOS fixture` PR workflow runs `/bin/bash -n`, current ShellCheck, actual native setup/start/status, sample-row and persistence/reset checks and stop. Before human release acceptance, use the exact candidate SHA and execute the existing human UX smoke independently.
 
 ## 3. Invoke zMyBatis
 

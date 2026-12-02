@@ -1,0 +1,60 @@
+name: Manual macOS fixture
+
+on:
+  pull_request:
+    paths:
+      - 'samples/manual-release-validation/**'
+      - '.github/workflows/manual-macos-fixture.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    name: Native macOS fixture and ShellCheck
+    runs-on: macos-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: samples/manual-release-validation
+    steps:
+      - name: Checkout exact PR source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bash syntax and ShellCheck
+        run: |
+          set -euo pipefail
+          /bin/bash -n scripts/fixture.sh
+          brew install shellcheck
+          shellcheck --version
+          shellcheck --shell=bash scripts/fixture.sh
+      - name: Native PostgreSQL and JDK fixture lifecycle
+        run: |
+          set -euo pipefail
+          /bin/bash scripts/fixture.sh start
+          /bin/bash scripts/fixture.sh status
+          major="$(cat .fixture/pg-major)"
+          pg="$(brew --prefix "postgresql@$major")/bin"
+          port="$(cat .fixture/port)"
+          query() { PGPASSWORD=zmybatis "$pg/psql" -X -w -h 127.0.0.1 -p "$port" -U zmybatis -d zmybatis -v ON_ERROR_STOP=1 -Atc "$1"; }
+          test "$(query 'SELECT count(*) FROM products')" = 3
+          test "$(query 'SELECT count(*) FROM release_probe')" = 0
+          query "INSERT INTO release_probe VALUES (1, 'persistence')"
+          /bin/bash scripts/fixture.sh stop
+          /bin/bash scripts/fixture.sh start
+          test "$(query "SELECT note FROM release_probe WHERE id=1")" = persistence
+          /bin/bash scripts/fixture.sh reset
+          test "$(query 'SELECT count(*) FROM release_probe')" = 0
+          test "$(query 'SELECT count(*) FROM products')" = 3
+          /bin/bash scripts/fixture.sh stop
+          test ! -e ".fixture/postgres-$major/postmaster.pid"
+      - name: Stop fixture after failure
+        if: failure()
+        run: |
+          set -euo pipefail
+          if [[ -f .fixture/pg-major ]]; then
+            /bin/bash scripts/fixture.sh stop
+          fi
