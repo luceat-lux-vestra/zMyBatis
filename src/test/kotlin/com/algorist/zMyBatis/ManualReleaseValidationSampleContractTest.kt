@@ -15,20 +15,31 @@ class ManualReleaseValidationSampleContractTest {
     private val sample = root.resolve("samples/manual-release-validation")
 
     @Test
-    fun `manual release sample remains minimal PostgreSQL MyBatis 3_6_0 fixture`() {
+    fun `manual release sample remains minimal native PostgreSQL MyBatis fixture`() {
         val pom = source("pom.xml")
-        val compose = source("compose.yaml")
+        val fixture = source("scripts/fixture.sh")
+        val initSql = source("db/init.sql")
         val readme = source("README.md")
 
         assertTrue(pom.contains("<artifactId>mybatis</artifactId>"))
-        assertTrue(pom.contains("<version>3.6.0</version>"))
+        assertTrue(pom.contains("<groupId>org.mybatis</groupId>"))
+        assertTrue(pom.contains("<maven.compiler.release>\${java.specification.version}</maven.compiler.release>"))
         assertFalse("manual sample must not become an unrelated Spring Boot app", pom.contains("spring-boot"))
-        assertTrue(compose.contains("postgres:17-alpine"))
-        assertTrue(compose.contains("POSTGRES_DB: zmybatis"))
-        assertFalse(
-            "historical MySQL/H2 fixture must not define the release target",
-            compose.contains("mysql") || compose.contains("h2"),
-        )
+        assertFalse("manual fixture must not require Compose", Files.exists(sample.resolve("compose.yaml")))
+        assertFalse("manual fixture must not call Docker", Regex("""(?m)^\s*docker\b""").containsMatchIn(fixture))
+        assertTrue(fixture.contains("https://api.adoptium.net/v3/info/available_releases"))
+        assertTrue(fixture.contains("https://api.adoptium.net/v3/assets/latest/"))
+        assertTrue(fixture.contains("https://www.postgresql.org/versions.json"))
+        assertTrue(fixture.contains("postgresql@\$major"))
+        assertFalse("PostgreSQL major must be resolved at setup", Regex("""postgresql@\d+""").containsMatchIn(fixture))
+        assertTrue(fixture.contains("127.0.0.1"))
+        assertTrue(fixture.contains("SHOW data_directory"))
+        assertTrue(fixture.contains("db/init.sql"))
+        assertTrue(initSql.contains("CREATE TABLE IF NOT EXISTS products"))
+        assertTrue(initSql.contains("CREATE TABLE IF NOT EXISTS release_probe"))
+        assertTrue(readme.contains("bash scripts/fixture.sh start"))
+        assertTrue(readme.contains("bash scripts/fixture.sh stop"))
+        assertTrue(readme.contains("bash scripts/fixture.sh reset"))
         assertTrue(readme.contains("This fixture is **not** a replacement for automated tests."))
         assertTrue(readme.contains("PreparedExecutionPlan"))
         assertTrue(readme.contains("NativeExecutionPlanMaterializer"))

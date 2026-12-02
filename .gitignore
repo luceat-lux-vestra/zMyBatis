@@ -6,3 +6,4 @@
 .qodana
 build
 __pycache__
+/samples/manual-release-validation/.fixture/

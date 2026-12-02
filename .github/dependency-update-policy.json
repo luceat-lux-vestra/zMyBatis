@@ -38,11 +38,12 @@
         "build.gradle.kts",
         "core/build.gradle.kts",
         "mybatis-engine/build.gradle.kts",
-        "samples/manual-release-validation/pom.xml"
+        "samples/manual-release-validation/pom.xml",
+        "samples/manual-release-validation/scripts/fixture.sh"
       ],
       "strategy": "CHANNEL",
       "authority": "https://api.adoptium.net/v3/info/available_releases",
-      "mechanism": "Official fail-closed Adoptium LTS resolver once per run; Build and trusted main/manual callers forward the same required output to reusable E2E. setup-java refreshes the current patch. Gradle and Maven compile using the selected JVM; both E2E paths reject a candidate Java major mismatch.",
+      "mechanism": "Official fail-closed Adoptium LTS resolver once per run; Build and trusted main/manual callers forward the same required output to reusable E2E. setup-java refreshes the current patch. Gradle and Maven compile using the selected JVM; both E2E paths reject a candidate Java major mismatch. Local macOS fixture resolves the same official LTS major and checksums the latest GA JDK archive, verifies runtime version, and scopes JAVA_HOME to Maven.",
       "owner": "luceat-lux-vestra/zMyBatis#562",
       "validation": "Exact-head full Merge Gate, both current-stable IDE hosts, graph, Qodana, release provenance and actual runtime compatibility.",
       "provenance": {
@@ -152,20 +153,20 @@
       }
     },
     {
-      "id": "manual-release-validation-compose",
-      "source": "samples/manual-release-validation/compose.yaml",
+      "id": "manual-release-validation-postgresql",
+      "source": "samples/manual-release-validation/scripts/fixture.sh",
       "source_paths": [
-        "samples/manual-release-validation/compose.yaml",
-        ".github/dependabot.yml"
+        "samples/manual-release-validation/scripts/fixture.sh",
+        "samples/manual-release-validation/README.md"
       ],
-      "strategy": "DEPENDABOT",
-      "authority": "https://hub.docker.com/_/postgres",
-      "mechanism": "Native Docker Compose update PRs; review database major storage/migration and fixture behavior together.",
+      "strategy": "CHANNEL",
+      "authority": "https://www.postgresql.org/versions.json",
+      "mechanism": "Resolve official current supported GA major and patch at local setup; install matching Homebrew formula and fail closed on mismatch. Version-separated disposable fixture data.",
       "owner": "luceat-lux-vestra/zMyBatis#562",
-      "validation": "Compose configuration, fixture initialization and manual release validation; no compatibility freeze.",
+      "validation": "Temporary macOS CI evidence under #562: Bash syntax, ShellCheck, native start/status, fixture rows, restart persistence, reset and stop; retire the workflow before merge. No Docker.",
       "provenance": {
-        "ecosystem": "docker-compose",
-        "directory": "/samples/manual-release-validation"
+        "selector": "current supported GA",
+        "package_manager": "Homebrew"
       }
     },
     {
