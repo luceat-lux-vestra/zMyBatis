@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Native disposable manual release fixture. No CI or product runtime changes.
+set -euo pipefail
+umask 077
+fail() { printf 'fixture: %s\n' "$*" >&2; exit 1; }
+[[ "$(uname -s)" == Darwin ]] || fail "macOS only"
+case "$(uname -m)" in arm64) arch=aarch64 ;; x86_64) arch=x64 ;; *) fail "unsupported architecture" ;; esac
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+state="$root/.fixture"
+[[ ! -L "$state" ]] || fail "symlinked fixture state"
+mkdir -p "$state"
+command -v brew >/dev/null || fail "install Homebrew from https://brew.sh first"
+fetch() { curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 "$1"; }
+read_major() {
+  [[ -f "$state/pg-major" ]] || fail "run setup first"
+  major="$(cat "$state/pg-major")"
+  [[ "$major" =~ ^[1-9][0-9]*$ ]] || fail "invalid saved major"
+  pg="$(brew --prefix "postgresql@$major")/bin"
+  data="$state/postgres-$major"
+  [[ ! -L "$data" ]] || fail "symlinked data directory"
+  [[ -x "$pg/pg_ctl" ]] || fail "selected PostgreSQL binaries missing"
+}
+read_port() {
+  port="$(cat "$state/port")"
+  valid_port
+}
+valid_port() { [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail "invalid port"; }
+pg_running() { [[ -f "$data/PG_VERSION" ]] && "$pg/pg_ctl" -D "$data" status >/dev/null 2>&1; }
+psql_fixture() { PGPASSWORD=zmybatis "$pg/psql" -X -w -h 127.0.0.1 -p "$port" -U zmybatis -d zmybatis -v ON_ERROR_STOP=1 "$@"; }
+assert_target() { [[ "$(psql_fixture -Atc 'SHOW data_directory')" == "$data" ]] || fail "database identity mismatch; no mutation"; }
+stage=""
+cleanup() { [[ -z "$stage" ]] || rm -rf -- "$stage"; rmdir "$state/lock"; }
+if [[ "${1:-}" != env ]]; then
+  mkdir "$state/lock" 2>/dev/null || fail "fixture locked; investigate before removing stale lock"
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+fi
+setup() {
+  if [[ -f "$state/pg-major" ]]; then
+    read_major
+    pg_running && fail "stop fixture before refreshing tools"
+    [[ ! -f "$data/postmaster.pid" ]] || fail "unverified postmaster PID file"
+  fi
+  brew update
+  brew install jq maven
+  local lts asset checksum url expected jdk version actual formula
+  lts="$(fetch https://api.adoptium.net/v3/info/available_releases | jq -er 'if (.available_lts_releases | type) == "array" and (.available_lts_releases | length) > 0 and all(.available_lts_releases[]; type == "number" and . > 0 and floor == .) and .most_recent_lts == (.available_lts_releases | max) then .most_recent_lts else error("invalid LTS metadata") end')"
+  [[ "$lts" =~ ^[1-9][0-9]*$ ]] || fail "invalid LTS major"
+  asset="$(fetch "https://api.adoptium.net/v3/assets/latest/$lts/hotspot?architecture=$arch&image_type=jdk&os=mac&vendor=eclipse" | jq -ce 'if length == 1 then .[0] else error("ambiguous JDK asset") end')"
+  checksum="$(jq -er '.binary.package.checksum | select(test("^[a-f0-9]{64}$"))' <<< "$asset")"
+  url="$(jq -er '.binary.package.link | select(startswith("https://"))' <<< "$asset")"
+  expected="$(jq -er '.version.openjdk_version // .version_data.openjdk_version' <<< "$asset")"
+  [[ "$expected" =~ ^[0-9]+([.][0-9]+)*[+][0-9]+$ && "${expected%%[.+]*}" == "$lts" ]] || fail "unexpected JDK metadata"
+  jdk="$state/jdk-$checksum"
+  if [[ ! -x "$jdk/Contents/Home/bin/java" ]]; then
+    [[ ! -e "$jdk" ]] || fail "incomplete JDK cache"
+    stage="$(mktemp -d "$state/download.XXXXXXXX")"
+    fetch "$url" > "$stage/jdk.tar.gz"
+    printf '%s  %s\n' "$checksum" "$stage/jdk.tar.gz" | shasum -a 256 -c - >&2
+    mkdir "$stage/unpacked"
+    tar -xzf "$stage/jdk.tar.gz" -C "$stage/unpacked"
+    local homes=("$stage"/unpacked/*/Contents/Home/bin/java)
+    [[ "${#homes[@]}" == 1 && -x "${homes[0]}" ]] || fail "unexpected JDK archive layout"
+    mv "$(dirname "$(dirname "$(dirname "$(dirname "${homes[0]}")")")")" "$jdk"
+    rm -rf -- "$stage"; stage=""
+  fi
+  actual="$("$jdk/Contents/Home/bin/java" -XshowSettings:properties -version 2>&1 | awk '$1 == "java.runtime.version" && $2 == "=" {print $3}')"
+  [[ "$actual" == "$expected" ]] || fail "JDK runtime version mismatch"
+  version="$(fetch https://www.postgresql.org/versions.json | jq -er '[.[] | select(.current == true and .supported == true)] | if length == 1 and (.[0].major | test("^[1-9][0-9]*$")) and (.[0].latestMinor | test("^[0-9]+$")) then .[0] | .major + "." + .latestMinor else error("invalid current PostgreSQL metadata") end')"
+  major="${version%%.*}"; formula="postgresql@$major"
+  brew install "$formula"
+  pg="$(brew --prefix "$formula")/bin"
+  [[ "$("$pg/postgres" --version)" == "postgres (PostgreSQL) $version" ]] || fail "Homebrew has not supplied official GA $version; no fallback"
+  JAVA_HOME="$jdk/Contents/Home" PATH="$jdk/Contents/Home/bin:$PATH" mvn -B -ntp -f "$root/pom.xml" compile
+  printf '%s\n' "$jdk/Contents/Home" > "$state/java-home.new"; mv "$state/java-home.new" "$state/java-home"
+  printf '%s\n' "$major" > "$state/pg-major.new"; mv "$state/pg-major.new" "$state/pg-major"
+  printf 'Current Java %s; PostgreSQL %s. JDK: %s\n' "$expected" "$version" "$jdk/Contents/Home"
+}
+case "${1:-}" in
+  setup) setup ;;
+  start)
+    setup; read_major
+    port="${ZMYBATIS_POSTGRES_PORT:-55432}"; valid_port
+    [[ ! -f "$data/postmaster.pid" ]] || fail "existing postmaster PID file"
+    if [[ ! -f "$data/PG_VERSION" ]]; then
+      [[ ! -e "$data" ]] || fail "existing uninitialized data directory"
+      stage="$(mktemp -d "$state/init.XXXXXXXX")"
+      printf 'zmybatis\n' > "$stage/password"
+      "$pg/initdb" -D "$stage/data" --username=zmybatis --pwfile="$stage/password" --auth-local=scram-sha-256 --auth-host=scram-sha-256 --encoding=UTF8 --locale=C
+      mv "$stage/data" "$data"; rm -rf -- "$stage"; stage=""
+    fi
+    [[ "$(cat "$data/PG_VERSION")" == "$major" ]] || fail "data major mismatch"
+    "$pg/pg_ctl" -D "$data" -l "$state/postgres-$major.log" -o "-h 127.0.0.1 -p $port -k ''" -w start
+    printf '%s\n' "$port" > "$state/port"
+    if [[ ! -f "$data/.fixture-initialized" ]]; then
+      PGPASSWORD=zmybatis "$pg/psql" -X -w -h 127.0.0.1 -p "$port" -U zmybatis -d postgres -v ON_ERROR_STOP=1 -Atc 'SHOW data_directory' | grep -Fx -- "$data" >/dev/null || fail "database identity mismatch"
+      exists="$(PGPASSWORD=zmybatis "$pg/psql" -X -w -h 127.0.0.1 -p "$port" -U zmybatis -d postgres -v ON_ERROR_STOP=1 -Atc "SELECT 1 FROM pg_database WHERE datname = 'zmybatis'")"
+      if [[ "$exists" != 1 ]]; then PGPASSWORD=zmybatis "$pg/createdb" -w -h 127.0.0.1 -p "$port" -U zmybatis zmybatis; fi
+      assert_target; psql_fixture --single-transaction -f "$root/db/init.sql"; touch "$data/.fixture-initialized"
+    fi
+    assert_target; printf 'Fixture: 127.0.0.1:%s/zmybatis (user zmybatis)\n' "$port" ;;
+  stop) read_major; if pg_running; then "$pg/pg_ctl" -D "$data" -m fast -w stop; else [[ ! -f "$data/postmaster.pid" ]] || fail "unverified PID file"; printf 'Fixture stopped\n'; fi ;;
+  status) read_major; pg_running || fail "fixture not running"; read_port; assert_target; psql_fixture -c 'SELECT version(), current_database()' ;;
+  reset) read_major; pg_running || fail "start fixture first"; read_port; assert_target; psql_fixture --single-transaction -f "$root/db/init.sql"; touch "$data/.fixture-initialized" ;;
+  env) [[ -f "$state/java-home" ]] || fail "run setup first"; jdk_home="$(cat "$state/java-home")"; [[ "$jdk_home" == "$state"/jdk-*/Contents/Home && -x "$jdk_home/bin/java" ]] || fail "invalid JDK state"; printf 'export JAVA_HOME=%q\nexport PATH=%q:$PATH\n' "$jdk_home" "$jdk_home/bin" ;;
+  *) fail "usage: bash scripts/fixture.sh {setup|start|stop|status|reset|env}" ;;
+esac

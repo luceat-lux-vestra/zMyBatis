@@ -86,36 +86,44 @@ validator/date:     ____________________
 
 ## 2. Open the sample and PostgreSQL fixture
 
-Open `samples/manual-release-validation` as a Maven project and wait for indexing.
-
-Start PostgreSQL:
+macOS (Apple Silicon or Intel) with [Homebrew](https://brew.sh/) is the maintained manual fixture environment. No Docker or system PostgreSQL service is needed.
 
 ```bash
 cd samples/manual-release-validation
-docker compose up -d
-docker compose ps
+bash scripts/fixture.sh start
+bash scripts/fixture.sh status
 ```
+
+`start` refreshes official Java LTS and PostgreSQL GA metadata, installs the required Homebrew formulae, verifies the JDK archive checksum and runtime, compiles Maven with that JDK, and starts a dedicated loopback-only PostgreSQL cluster. If Homebrew has not published the official current PostgreSQL patch, setup fails instead of selecting an older version. `setup` performs toolchain refresh and Maven compile without starting a database. Homebrew may install dependencies and initialize its default data directory, but the fixture never starts or uses that service.
+
+```bash
+eval "$(bash scripts/fixture.sh env)"
+```
+
+Open the sample as a Maven project in IDEA and select the printed JDK as the Project SDK and Maven runner/importer JDK. This is not a change to the IDE bundled runtime.
 
 Disposable fixture connection:
 
 ```text
 Host:     127.0.0.1
-Port:     5432 (or $ZMYBATIS_POSTGRES_PORT)
+Port:     55432 (or ZMYBATIS_POSTGRES_PORT set at start)
 Database: zmybatis
 User:     zmybatis
 Password: zmybatis
 Schema:   public
 ```
 
-Create a PostgreSQL Database Tools datasource and select the explicit named `public` schema. A
-stable datasource identity + explicit schema is part of execution authority.
-
-Reset with:
+Create a PostgreSQL Database Tools datasource and select the explicit named `public` schema. A stable datasource identity + explicit schema is part of execution authority. Change the previous manual fixture datasource port if migrating from Compose.
 
 ```bash
-docker compose down -v
-docker compose up -d
+bash scripts/fixture.sh reset  # explicitly restore sample SQL data
+bash scripts/fixture.sh stop
+bash scripts/fixture.sh start  # refresh tools; same major retains data
 ```
+
+State lives under ignored `.fixture/`. Each PostgreSQL major gets a separate data directory initialized from `db/init.sql`; older majors and previous Docker volumes are never automatically removed or migrated. Stop the old fixture before refreshing. An occupied port or unverified PID file is a hard failure, not a reason to stop another database. Do not use these credentials outside the fixture.
+
+Before claiming native fixture acceptance, record setup output, `status`, the three product rows, reset, stop/start persistence and exact candidate SHA; execute the existing human UX smoke independently.
 
 ## 3. Invoke zMyBatis
 
