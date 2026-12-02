@@ -123,7 +123,7 @@ bash scripts/fixture.sh start  # refresh tools; same major retains data
 
 State lives under ignored `.fixture/`. Each PostgreSQL major gets a separate data directory initialized from `db/init.sql`; older majors and previous Docker volumes are never automatically removed or migrated. Stop the old fixture before refreshing. An occupied port or unverified PID file is a hard failure, not a reason to stop another database. Do not use these credentials outside the fixture.
 
-The path-scoped `Manual macOS fixture` PR workflow runs `/bin/bash -n`, current ShellCheck, actual native setup/start/status, sample-row and persistence/reset checks and stop. Before human release acceptance, use the exact candidate SHA and execute the existing human UX smoke independently.
+Native fixture qualification requires `/bin/bash -n`, ShellCheck, actual macOS setup/start/status, sample-row and persistence/reset checks and stop. The temporary CI evidence is recorded in #562; no permanent macOS fixture workflow is required. Before human release acceptance, use the exact candidate SHA and execute the existing human UX smoke independently.
 
 ## 3. Invoke zMyBatis
 

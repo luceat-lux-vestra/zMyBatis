@@ -1,10 +1,12 @@
-name: Manual macOS fixture
+# lifecycle-owner: zMyBatis #562 / engineering-governance #28
+# lifecycle-retire: remove before merge after exact fixture ShellCheck and macOS lifecycle proof; revalidate final PR head
+name: Temporary manual macOS fixture
 
 on:
   pull_request:
     paths:
       - 'samples/manual-release-validation/**'
-      - '.github/workflows/manual-macos-fixture.yml'
+      - '.github/workflows/temporary-manual-macos-fixture.yml'
 
 permissions:
   contents: read
@@ -27,6 +29,8 @@ jobs:
       - name: Bash syntax and ShellCheck
         run: |
           set -euo pipefail
+          git rev-parse HEAD
+          git ls-files -s -- scripts/fixture.sh db/init.sql pom.xml README.md
           /bin/bash -n scripts/fixture.sh
           brew install shellcheck
           shellcheck --version
