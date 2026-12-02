@@ -6,6 +6,7 @@ name: Release
 
 on:
   release:
+    needs: javaLts
     types: [ prereleased, released ]
 
 permissions:
@@ -16,6 +17,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
   codeql_preflight:
     name: Release CodeQL preflight
     runs-on: ubuntu-latest
@@ -273,7 +278,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Setup Gradle

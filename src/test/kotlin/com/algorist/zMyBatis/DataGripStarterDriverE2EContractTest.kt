@@ -71,7 +71,7 @@ class DataGripStarterDriverE2EContractTest {
         )
         assertTrue(workflow.contains("dataGripIntegrationTest --stacktrace"))
         assertTrue(workflow.contains("echo \"host=DATAGRIP\""))
-        assertTrue(workflow.contains("echo \"ide_release=2026.3\""))
+        assertTrue(workflow.contains("echo \"ide_release=\$ide_release\""))
     }
 
     private fun source(relativePath: String): String =

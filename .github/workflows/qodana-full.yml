@@ -26,6 +26,10 @@ concurrency:
 permissions: {}
 
 jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
   scan-guard:
     name: Qodana schedule guard
     runs-on: ubuntu-26.04-arm
@@ -87,7 +91,7 @@ jobs:
           echo "No reusable full Qodana evidence exists for protected main SHA $GITHUB_SHA; running full scan."
 
   full-scan:
-    needs: scan-guard
+    needs: [ scan-guard, javaLts ]
     if: needs.scan-guard.outputs.should_scan == 'true'
     name: Qodana full scan
     runs-on: ubuntu-26.04-arm
@@ -144,7 +148,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Resolve Qodana cache family from configuration and runner
@@ -154,9 +158,10 @@ jobs:
           set -euo pipefail
           # Use tracked blob identities, not absolute checkout paths or source SHA.
           # A dependency/toolchain or scanner change must not restore an old IDE/JDK model.
-          config_hash="$(git -C .qodana-source ls-files -s -- qodana.yml .idea gradle gradle.properties gradlew gradlew.bat buildSrc build-logic ':(glob)**/*.gradle' ':(glob)**/*.gradle.kts' ':(glob)**/gradle.lockfile' ':(glob)**/gradle/dependency-locks/**' .github/workflows/build.yml .github/workflows/qodana-full.yml | sha256sum | cut -d ' ' -f 1)"
+          config_hash="$(git -C .qodana-source ls-files -s -- qodana.yml .idea gradle gradle.properties gradlew gradlew.bat buildSrc build-logic ':(glob)**/*.gradle' ':(glob)**/*.gradle.kts' ':(glob)**/gradle.lockfile' ':(glob)**/gradle/dependency-locks/**' .github/workflows/build.yml .github/workflows/qodana-full.yml .github/workflows/java-lts.yml | sha256sum | cut -d ' ' -f 1)"
           runner_hash="$(sha256sum /etc/os-release | cut -d ' ' -f 1)"
-          printf 'prefix=qodana-%s-%s-%s-%s-\n' "$RUNNER_OS" "$RUNNER_ARCH" "$config_hash" "$runner_hash" >> "$GITHUB_OUTPUT"
+          java_hash="$(java -version 2>&1 | sha256sum | cut -d ' ' -f 1)"
+          printf 'prefix=qodana-%s-%s-%s-%s-%s-\n' "$RUNNER_OS" "$RUNNER_ARCH" "$config_hash" "$runner_hash" "$java_hash" >> "$GITHUB_OUTPUT"
 
       - name: Qodana - Full Code Inspection
         uses: JetBrains/qodana-action@aa698739cd4b8204ad53291bea7e16cd75da3c9f # v2026.3.1

@@ -2,7 +2,7 @@
   "schema": "zmybatis/dependency-update-policy/v1",
   "policy": "EG-DEP-001",
   "owner": "luceat-lux-vestra/zMyBatis#562",
-  "reviewed_at": "2026-11-26",
+  "reviewed_at": "2026-12-02",
   "entries": [
     {
       "id": "github-hosted-arm64",
@@ -25,22 +25,28 @@
     },
     {
       "id": "java-lts",
-      "source": ".github/workflows/build.yml",
+      "source": "Execution-time newest Java LTS maintenance channel",
       "source_paths": [
         ".github/workflows/build.yml",
         ".github/workflows/codeql.yml",
         ".github/workflows/dependency-submission.yml",
         ".github/workflows/e2e.yml",
         ".github/workflows/qodana-full.yml",
-        ".github/workflows/release.yml"
+        ".github/workflows/release.yml",
+        ".github/workflows/java-lts.yml",
+        "build.gradle.kts",
+        "core/build.gradle.kts",
+        "mybatis-engine/build.gradle.kts",
+        "samples/manual-release-validation/pom.xml"
       ],
-      "strategy": "UPDATE_PR",
-      "authority": "https://www.oracle.com/java/technologies/java-se-support-roadmap.html",
-      "mechanism": "Newest LTS major by coordinated reviewed PR; native setup-java check-latest tracks patch releases.",
+      "strategy": "CHANNEL",
+      "authority": "https://api.adoptium.net/v3/info/available_releases",
+      "mechanism": "Official fail-closed Adoptium LTS resolver once per workflow; setup-java refreshes the current patch. Gradle and Maven compile using the selected JVM; both E2E paths reject a candidate Java major mismatch.",
       "owner": "luceat-lux-vestra/zMyBatis#562",
-      "validation": "Gradle toolchain and IDE host parity, CodeQL, Qodana and release build.",
+      "validation": "Exact-head full Merge Gate, both current-stable IDE hosts, graph, Qodana, release provenance and actual runtime compatibility.",
       "provenance": {
-        "selector": "25"
+        "resolver": "adoptium-lts/v1",
+        "resolver_path": ".github/workflows/java-lts.yml"
       }
     },
     {
@@ -106,7 +112,7 @@
       "authority": "https://repo.maven.apache.org/maven2/",
       "mechanism": "Native Maven dependency management, compile in CI.",
       "owner": "luceat-lux-vestra/zMyBatis#562",
-      "validation": "Maven compile with Java 17 source floor; separate human release smoke remains required.",
+      "validation": "Maven compile with the current LTS JVM; separate human release smoke remains required.",
       "provenance": {
         "ecosystem": "maven",
         "directory": "/samples/manual-release-validation"
@@ -142,6 +148,41 @@
       "validation": "Both host E2E paths and digest equality.",
       "provenance": {
         "image": "postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa"
+      }
+    },
+    {
+      "id": "manual-release-validation-compose",
+      "source": "samples/manual-release-validation/compose.yaml",
+      "source_paths": [
+        "samples/manual-release-validation/compose.yaml",
+        ".github/dependabot.yml"
+      ],
+      "strategy": "DEPENDABOT",
+      "authority": "https://hub.docker.com/_/postgres",
+      "mechanism": "Native Docker Compose update PRs; review database major storage/migration and fixture behavior together.",
+      "owner": "luceat-lux-vestra/zMyBatis#562",
+      "validation": "Compose configuration, fixture initialization and manual release validation; no compatibility freeze.",
+      "provenance": {
+        "ecosystem": "docker-compose",
+        "directory": "/samples/manual-release-validation"
+      }
+    },
+    {
+      "id": "current-stable-ide-hosts",
+      "source": "gradle.properties",
+      "source_paths": [
+        "gradle.properties",
+        "build.gradle.kts",
+        ".github/workflows/e2e.yml"
+      ],
+      "strategy": "UPDATE_PR",
+      "authority": "https://www.jetbrains.com/ides/whatsnew/",
+      "mechanism": "Track newest stable IDEA Ultimate and DataGrip release in one reviewed PR, update declared minimum build with major line and qualify actual bundled runtime; no support for retired IDE lines.",
+      "owner": "luceat-lux-vestra/zMyBatis#562",
+      "validation": "Both real Starter hosts and Plugin Verifier; new build/runtime compatibility required, no fallback.",
+      "provenance": {
+        "idea": "2026.3.0.1",
+        "datagrip": "2026.3.0.1"
       }
     }
   ]

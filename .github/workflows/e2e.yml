@@ -29,6 +29,7 @@ on:
       - '**/settings.gradle.kts'
       - '**/gradle.properties'
       - '.github/workflows/e2e.yml'
+      - '.github/workflows/java-lts.yml'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -43,7 +44,12 @@ permissions:
   contents: read
 
 jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
   starterDriver:
+    needs: javaLts
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
     name: Starter / Driver E2E
     runs-on: ubuntu-26.04-arm
@@ -55,11 +61,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Java 25
+      - name: Setup current Java LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Setup Gradle
@@ -90,6 +96,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          test "$java_target" = "${{ needs.javaLts.outputs.major }}"
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             test -n "$EXPECTED_ARTIFACT_NAME"
             test -n "$EXPECTED_CANDIDATE_SHA"
@@ -115,6 +123,7 @@ jobs:
             manifest_value() { sed -n "s/^$1=//p" "$manifest"; }
             test "$(manifest_value candidate_sha)" = "$EXPECTED_CANDIDATE_SHA"
             test "$(manifest_value candidate_version)" = "$EXPECTED_CANDIDATE_VERSION"
+            test "$(manifest_value java_target)" = "$java_target"
             test "$(manifest_value plugin_artifact)" = "$(basename "$artifact")"
             test "$(manifest_value plugin_sha256)" = "$EXPECTED_CANDIDATE_SHA256"
             actual_sha256="$(sha256sum "$artifact" | awk '{print $1}')"
@@ -140,8 +149,10 @@ jobs:
             echo "workflow_sha=$GITHUB_SHA"
             echo "candidate_version=$candidate_version"
             echo "candidate_artifact_name=$candidate_artifact_name"
-            echo "java_target=25"
-            echo "ide_release=2026.3"
+            echo "java_target=$java_target"
+            ide_release="$(sed -n 's/^platformVersion = //p' gradle.properties)"
+            [[ "$ide_release" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+            echo "ide_release=$ide_release"
             echo "plugin_artifact=$(basename "$artifact")"
             echo "plugin_sha256=$actual_sha256"
           } | tee e2e-artifact-manifest.txt
@@ -239,6 +250,7 @@ jobs:
             out/ide-tests/tests/**/screenshots/**
           if-no-files-found: warn
   dataGripStarterDriver:
+    needs: javaLts
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
     name: Starter / Driver E2E (DataGrip)
     runs-on: ubuntu-26.04-arm
@@ -250,11 +262,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Java 25
+      - name: Setup current Java LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Setup Gradle
@@ -274,6 +286,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          test "$java_target" = "${{ needs.javaLts.outputs.major }}"
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             test -n "$EXPECTED_ARTIFACT_NAME"
             test -n "$EXPECTED_CANDIDATE_SHA"
@@ -299,6 +313,7 @@ jobs:
             manifest_value() { sed -n "s/^$1=//p" "$manifest"; }
             test "$(manifest_value candidate_sha)" = "$EXPECTED_CANDIDATE_SHA"
             test "$(manifest_value candidate_version)" = "$EXPECTED_CANDIDATE_VERSION"
+            test "$(manifest_value java_target)" = "$java_target"
             test "$(manifest_value plugin_artifact)" = "$(basename "$artifact")"
             test "$(manifest_value plugin_sha256)" = "$EXPECTED_CANDIDATE_SHA256"
             actual_sha256="$(sha256sum "$artifact" | awk '{print $1}')"
@@ -323,9 +338,11 @@ jobs:
             echo "workflow_sha=$GITHUB_SHA"
             echo "candidate_version=$candidate_version"
             echo "candidate_artifact_name=$candidate_artifact_name"
-            echo "java_target=25"
+            echo "java_target=$java_target"
             echo "host=DATAGRIP"
-            echo "ide_release=2026.3"
+            ide_release="$(sed -n 's/^dataGripPlatformVersion = //p' gradle.properties)"
+            [[ "$ide_release" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+            echo "ide_release=$ide_release"
             echo "plugin_artifact=$(basename "$artifact")"
             echo "plugin_sha256=$actual_sha256"
           } | tee datagrip-e2e-artifact-manifest.txt

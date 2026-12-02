@@ -366,12 +366,12 @@ jobs:
            all(fragment in codeql_source for fragment in (
                "workflow_dispatch:", "candidate_sha:", 'cron: "47 3 * * 3"',
                "language: actions", "language: java-kotlin",
-               "build-mode: manual", "java-version: 25",
+               "build-mode: manual", "java-version: ${{ needs.javaLts.outputs.major }}",
                "check_codeql_sarif.py", "retention-days: 90",
                "name: CodeQL schedule guard",
                'if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then',
                '.head_sha == $sha',
-               "needs: scan-guard",
+               "needs: [ scan-guard, javaLts ]",
                "if: needs.scan-guard.outputs.should_scan == 'true'",
            )), failures)
     with tempfile.TemporaryDirectory() as tmp:
@@ -398,7 +398,7 @@ jobs:
                'actions/workflows/qodana-full.yml/runs?event=schedule&status=success&branch=main',
                'expected_sarif="qodana-$GITHUB_SHA-sarif"',
                'expected_source="qodana-source-$GITHUB_SHA"',
-               "needs: scan-guard",
+               "needs: [ scan-guard, javaLts ]",
                "if: needs.scan-guard.outputs.should_scan == 'true'",
                'GITHUB_REF" != "refs/heads/main"',
                '^[0-9a-f]{40}$',
@@ -542,7 +542,7 @@ jobs:
            failures)
     expect("Inspect code consumes the trusted scope result fail-closed",
            all(fragment in inspect_section for fragment in (
-               "needs: [ qodanaScope ]",
+               "needs: [ qodanaScope, javaLts ]",
                "Require valid Qodana scope decision",
                "needs.qodanaScope.outputs.qodana_required == 'false'",
                'test "$QODANA_REASON" = "all-paths-proven-non-qodana"',
@@ -860,7 +860,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            failures)
     expect("DataGrip artifact manifest reports the maintained 2026.3 host",
            'echo "host=DATAGRIP"' in workflow
-           and 'echo "ide_release=2026.3"' in workflow,
+           and 'echo "ide_release=$ide_release"' in workflow,
            failures)
     expect("PRs are always read-only and main only may publish caches",
            "github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch')" in workflow,

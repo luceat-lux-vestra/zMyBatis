@@ -137,7 +137,7 @@ def verify_static(repo: Path) -> list[str]:
         'publication_state: "pending"',
         "Reuse or automatically execute exact-source CodeQL",
         "Reuse or automatically execute exact-source Qodana",
-        "needs: [ codeql_preflight, qodana_preflight ]",
+        "needs: [ codeql_preflight, qodana_preflight, javaLts ]",
         "actions: write # Only this isolated nonpublishing job can dispatch CodeQL.",
         "actions: write # Only this isolated nonpublishing job can dispatch trusted Qodana.",
         "check_release_codeql.py",
@@ -229,7 +229,7 @@ def verify_static(repo: Path) -> list[str]:
         )
 
     if (
-        "needs: [ codeql_preflight, qodana_preflight ]" not in release_job
+        "needs: [ codeql_preflight, qodana_preflight, javaLts ]" not in release_job
         or "      - name: Setup Java" not in release_job
     ):
         failures.append(

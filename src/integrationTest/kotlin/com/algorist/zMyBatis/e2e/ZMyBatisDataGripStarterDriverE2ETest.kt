@@ -83,7 +83,7 @@ private fun Finder.dataGripTextArea(): DataGripJTextAreaUi =
 class ZMyBatisDataGripStarterDriverE2ETest {
 
     companion object {
-        private const val DATAGRIP_RELEASE = "2026.3"
+        private val DATAGRIP_RELEASE = requireNotNull(System.getProperty("zmybatis.ide.release")) { "Gradle must select the exact DataGrip release" }
         private const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis DataGrip PostgreSQL fixture"
         private const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
         private val pluginArchive: Path = pathOf(

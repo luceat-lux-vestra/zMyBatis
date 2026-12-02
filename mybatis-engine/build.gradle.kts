@@ -5,7 +5,7 @@ plugins {
 }
 
 kotlin {
-    jvmToolchain(25)
+    jvmToolchain(JavaVersion.current().majorVersion.toInt())
 }
 
 repositories {
