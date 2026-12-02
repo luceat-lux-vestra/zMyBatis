@@ -426,6 +426,13 @@ jobs:
            failures)
 
     build_source = (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
+    candidate_step = build_source.split("      - name: Build exact validation candidate\n", 1)[-1].split("\n      - name: ", 1)[0]
+    expect("Build candidate validates resolved Java via environment without shell interpolation",
+           "EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}" in candidate_step.split("\n        run:", 1)[0]
+           and '[[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]' in candidate_step
+           and 'test "$java_target" = "$EXPECTED_JAVA_MAJOR"' in candidate_step
+           and "$" + "{{ needs.javaLts.outputs.major }}" not in candidate_step.split("\n        run:", 1)[-1],
+           failures)
     idea_gradle = (REPO_ROOT / ".idea/gradle.xml").read_text(encoding="utf-8")
     expect("IDE Gradle JVM follows the environment rather than a machine-specific SDK name",
            re.findall(r'<option name="gradleJvm" value="([^"]+)"\s*/>', idea_gradle) == ["#JAVA_HOME"], failures)
