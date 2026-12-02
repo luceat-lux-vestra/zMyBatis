@@ -480,7 +480,12 @@ jobs:
     )
     e2e_source = (WORKFLOWS_DIR / "e2e.yml").read_text(encoding="utf-8")
     expect("E2E PR execution is reusable and has no independent PR trigger",
-           "  workflow_call:" in e2e_source and "  pull_request:" not in e2e_source,
+           "  workflow_call:" in e2e_source and "  pull_request:" not in e2e_source
+           and "  push:" not in e2e_source and "  workflow_dispatch:" not in e2e_source
+           and "      java_lts:\n        required: true\n        type: string" in e2e_source
+           and e2e_source.count("java-version: ${{ inputs.java_lts }}") == 2
+           and e2e_source.count("EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}") == 2
+           and e2e_source.count('test "$java_target" = "$EXPECTED_JAVA_MAJOR"') == 2,
            failures)
     expect("called E2E keeps a concurrency identity distinct from the Build caller",
            "group: zmybatis-e2e-" in e2e_source
@@ -490,7 +495,8 @@ jobs:
            all(fragment in build_source for fragment in (
                "\n  prScope:",
                "\n  starterDriver:",
-               "needs: [ prScope, build ]",
+               "needs: [ prScope, build, javaLts ]",
+               "java_lts: ${{ needs.javaLts.outputs.major }}",
                "uses: ./.github/workflows/e2e.yml",
                "candidate_artifact_name: ${{ needs.build.outputs.candidate_artifact_name }}",
                "candidate_sha256: ${{ needs.build.outputs.candidate_sha256 }}",
@@ -818,22 +824,34 @@ def check_zizmor(failures: list[str]) -> None:
 def check_main_e2e_cache_seed(failures: list[str]) -> None:
     """Guard dependency-only cache production without a second writer/job key."""
     workflow = (WORKFLOWS_DIR / "e2e.yml").read_text(encoding="utf-8")
+    caller = (WORKFLOWS_DIR / "e2e-main.yml").read_text(encoding="utf-8")
     egl_installer = (REPO_ROOT / ".github" / "scripts" / "install-arm64-egl.sh").read_text(encoding="utf-8")
     trigger = re.search(
         r"(?m)^  push:\n    branches: \[main\]\n    paths:\n(?P<items>(?:      - '[^']+'\n)+)",
-        workflow,
+        caller,
     )
     expected = {
         "build.gradle.kts", "settings.gradle.kts", "gradle.properties",
         "gradle/**", "**/build.gradle.kts",
         "**/settings.gradle.kts", "**/gradle.properties",
-        ".github/workflows/e2e.yml", ".github/workflows/build.yml",
+        ".github/workflows/e2e.yml", ".github/workflows/e2e-main.yml",
+        ".github/workflows/build.yml", ".github/workflows/java-lts.yml",
     }
     actual = (
         set(re.findall(r"(?m)^      - '([^']+)'$", trigger["items"]))
         if trigger else set()
     )
     expect("main push seed matches exact Gradle input allowlist", actual == expected, failures)
+    expect("main/manual E2E uses a single isolated resolver without user version input",
+           "  workflow_dispatch:\n\npermissions:" in caller
+           and "  pull_request:" not in caller and "  workflow_call:" not in caller
+           and caller.count("uses: ./.github/workflows/java-lts.yml") == 1
+           and "    needs: javaLts" in caller
+           and "    uses: ./.github/workflows/e2e.yml" in caller
+           and "java_lts: ${{ needs.javaLts.outputs.major }}" in caller
+           and all(f"      {key}: ''" in caller for key in (
+               "candidate_artifact_name", "candidate_sha", "candidate_version", "candidate_sha256"
+           )), failures)
     expect("seed never gates on all-source, docs, or every push", not (
         {"src/**", "**", "docs/**", "**/*.kt", "**/*.java"} & actual
     ), failures)
@@ -922,6 +940,7 @@ def check_dependency_submission_main_scope(failures: list[str]) -> None:
         "**/gradle.lockfile", "**/gradle/dependency-locks/**",
         "**/*.versions.toml", "gradle/**", "buildSrc/**", "build-logic/**",
         "gradlew", "gradlew.bat", ".github/workflows/dependency-submission.yml",
+        ".github/workflows/java-lts.yml",
         ".github/workflow-policy/trusted_dependency_submission_validation.py",
     }
     actual = (

@@ -4,6 +4,9 @@ on:
   # PR execution is owned by the canonical Build DAG via workflow_call.
   workflow_call:
     inputs:
+      java_lts:
+        required: true
+        type: string
       candidate_artifact_name:
         required: true
         type: string
@@ -16,22 +19,6 @@ on:
       candidate_sha256:
         required: true
         type: string
-  # Same trusted-main cache owner as manual E2E; only actual Gradle inputs
-  # schedule a bounded cache prime. Product-source merges do not launch E2E.
-  push:
-    branches: [main]
-    paths:
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - 'gradle/**'
-      - '**/build.gradle.kts'
-      - '**/settings.gradle.kts'
-      - '**/gradle.properties'
-      - '.github/workflows/e2e.yml'
-      - '.github/workflows/java-lts.yml'
-      - '.github/workflows/build.yml'
-  workflow_dispatch:
 
 concurrency:
   # Keep a distinct identity when invoked from Build; github.workflow in a called
@@ -44,12 +31,7 @@ permissions:
   contents: read
 
 jobs:
-  javaLts:
-    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
-    permissions: {}
-
   starterDriver:
-    needs: javaLts
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
     name: Starter / Driver E2E
     runs-on: ubuntu-26.04-arm
@@ -65,7 +47,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: ${{ needs.javaLts.outputs.major }}
+          java-version: ${{ inputs.java_lts }}
           check-latest: true
 
       - name: Setup Gradle
@@ -89,6 +71,7 @@ jobs:
         if: ${{ github.event_name != 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}
           EXPECTED_ARTIFACT_NAME: ${{ inputs.candidate_artifact_name }}
           EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           EXPECTED_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
@@ -97,7 +80,8 @@ jobs:
         run: |
           set -euo pipefail
           java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
-          test "$java_target" = "${{ needs.javaLts.outputs.major }}"
+          [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
+          test "$java_target" = "$EXPECTED_JAVA_MAJOR"
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             test -n "$EXPECTED_ARTIFACT_NAME"
             test -n "$EXPECTED_CANDIDATE_SHA"
@@ -250,7 +234,6 @@ jobs:
             out/ide-tests/tests/**/screenshots/**
           if-no-files-found: warn
   dataGripStarterDriver:
-    needs: javaLts
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
     name: Starter / Driver E2E (DataGrip)
     runs-on: ubuntu-26.04-arm
@@ -266,7 +249,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: ${{ needs.javaLts.outputs.major }}
+          java-version: ${{ inputs.java_lts }}
           check-latest: true
 
       - name: Setup Gradle
@@ -279,6 +262,7 @@ jobs:
       - name: Resolve exact validation candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}
           EXPECTED_ARTIFACT_NAME: ${{ inputs.candidate_artifact_name }}
           EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           EXPECTED_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
@@ -287,7 +271,8 @@ jobs:
         run: |
           set -euo pipefail
           java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
-          test "$java_target" = "${{ needs.javaLts.outputs.major }}"
+          [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
+          test "$java_target" = "$EXPECTED_JAVA_MAJOR"
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             test -n "$EXPECTED_ARTIFACT_NAME"
             test -n "$EXPECTED_CANDIDATE_SHA"

@@ -31,6 +31,7 @@
         ".github/workflows/codeql.yml",
         ".github/workflows/dependency-submission.yml",
         ".github/workflows/e2e.yml",
+        ".github/workflows/e2e-main.yml",
         ".github/workflows/qodana-full.yml",
         ".github/workflows/release.yml",
         ".github/workflows/java-lts.yml",
@@ -41,7 +42,7 @@
       ],
       "strategy": "CHANNEL",
       "authority": "https://api.adoptium.net/v3/info/available_releases",
-      "mechanism": "Official fail-closed Adoptium LTS resolver once per workflow; setup-java refreshes the current patch. Gradle and Maven compile using the selected JVM; both E2E paths reject a candidate Java major mismatch.",
+      "mechanism": "Official fail-closed Adoptium LTS resolver once per run; Build and trusted main/manual callers forward the same required output to reusable E2E. setup-java refreshes the current patch. Gradle and Maven compile using the selected JVM; both E2E paths reject a candidate Java major mismatch.",
       "owner": "luceat-lux-vestra/zMyBatis#562",
       "validation": "Exact-head full Merge Gate, both current-stable IDE hosts, graph, Qodana, release provenance and actual runtime compatibility.",
       "provenance": {

@@ -818,10 +818,11 @@ jobs:
 
   starterDriver:
     name: Starter / Driver E2E
-    needs: [ prScope, build ]
+    needs: [ prScope, build, javaLts ]
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.prScope.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     with:
+      java_lts: ${{ needs.javaLts.outputs.major }}
       candidate_artifact_name: ${{ needs.build.outputs.candidate_artifact_name }}
       candidate_sha: ${{ needs.build.outputs.candidate_sha }}
       candidate_version: ${{ needs.build.outputs.candidate_version }}

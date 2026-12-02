@@ -115,7 +115,7 @@ The first local run can download IDE/Starter artifacts. Semantic correctness of 
 
 ## CI evidence
 
-For pull requests, the canonical `.github/workflows/build.yml` DAG invokes `.github/workflows/e2e.yml` as the reusable `Starter / Driver E2E` job and aggregates its applicable result into `Merge Gate`. The E2E workflow remains independently triggerable only for trusted-main cache seeding and explicit manual recovery.
+For pull requests, the canonical `.github/workflows/build.yml` DAG invokes `.github/workflows/e2e.yml` as the reusable `Starter / Driver E2E` job and aggregates its applicable result into `Merge Gate`. Trusted-main cache seeding and explicit manual recovery enter through `.github/workflows/e2e-main.yml`. Both callers resolve Java LTS once and forward the same verified major to the reusable E2E workflow; manual dispatch exposes no version override.
 
 Each host manifest records:
 
