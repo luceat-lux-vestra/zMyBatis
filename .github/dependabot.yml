@@ -79,3 +79,12 @@ updates:
     open-pull-requests-limit: 3
     labels:
       - "dependencies"
+
+  # Native updates for the active manual acceptance database fixture.
+  - package-ecosystem: "docker-compose"
+    directory: "/samples/manual-release-validation"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"

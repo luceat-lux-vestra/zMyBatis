@@ -18,6 +18,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
   scan-guard:
     name: CodeQL schedule guard
     runs-on: ubuntu-26.04-arm
@@ -64,7 +68,7 @@ jobs:
           echo "No successful scheduled CodeQL run exists for protected main SHA $GITHUB_SHA; running full scan."
 
   analyze:
-    needs: scan-guard
+    needs: [ scan-guard, javaLts ]
     if: needs.scan-guard.outputs.should_scan == 'true'
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-26.04-arm
@@ -150,7 +154,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Setup Gradle

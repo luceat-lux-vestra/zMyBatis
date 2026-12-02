@@ -4,6 +4,9 @@ on:
   # PR execution is owned by the canonical Build DAG via workflow_call.
   workflow_call:
     inputs:
+      java_lts:
+        required: true
+        type: string
       candidate_artifact_name:
         required: true
         type: string
@@ -16,21 +19,6 @@ on:
       candidate_sha256:
         required: true
         type: string
-  # Same trusted-main cache owner as manual E2E; only actual Gradle inputs
-  # schedule a bounded cache prime. Product-source merges do not launch E2E.
-  push:
-    branches: [main]
-    paths:
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - 'gradle/**'
-      - '**/build.gradle.kts'
-      - '**/settings.gradle.kts'
-      - '**/gradle.properties'
-      - '.github/workflows/e2e.yml'
-      - '.github/workflows/build.yml'
-  workflow_dispatch:
 
 concurrency:
   # Keep a distinct identity when invoked from Build; github.workflow in a called
@@ -55,11 +43,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Java 25
+      - name: Setup current Java LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ inputs.java_lts }}
           check-latest: true
 
       - name: Setup Gradle
@@ -83,6 +71,7 @@ jobs:
         if: ${{ github.event_name != 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}
           EXPECTED_ARTIFACT_NAME: ${{ inputs.candidate_artifact_name }}
           EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           EXPECTED_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
@@ -90,6 +79,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
+          test "$java_target" = "$EXPECTED_JAVA_MAJOR"
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             test -n "$EXPECTED_ARTIFACT_NAME"
             test -n "$EXPECTED_CANDIDATE_SHA"
@@ -115,6 +107,7 @@ jobs:
             manifest_value() { sed -n "s/^$1=//p" "$manifest"; }
             test "$(manifest_value candidate_sha)" = "$EXPECTED_CANDIDATE_SHA"
             test "$(manifest_value candidate_version)" = "$EXPECTED_CANDIDATE_VERSION"
+            test "$(manifest_value java_target)" = "$java_target"
             test "$(manifest_value plugin_artifact)" = "$(basename "$artifact")"
             test "$(manifest_value plugin_sha256)" = "$EXPECTED_CANDIDATE_SHA256"
             actual_sha256="$(sha256sum "$artifact" | awk '{print $1}')"
@@ -140,8 +133,10 @@ jobs:
             echo "workflow_sha=$GITHUB_SHA"
             echo "candidate_version=$candidate_version"
             echo "candidate_artifact_name=$candidate_artifact_name"
-            echo "java_target=25"
-            echo "ide_release=2026.3"
+            echo "java_target=$java_target"
+            ide_release="$(sed -n 's/^platformVersion = //p' gradle.properties)"
+            [[ "$ide_release" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+            echo "ide_release=$ide_release"
             echo "plugin_artifact=$(basename "$artifact")"
             echo "plugin_sha256=$actual_sha256"
           } | tee e2e-artifact-manifest.txt
@@ -250,11 +245,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Java 25
+      - name: Setup current Java LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ inputs.java_lts }}
           check-latest: true
 
       - name: Setup Gradle
@@ -267,6 +262,7 @@ jobs:
       - name: Resolve exact validation candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}
           EXPECTED_ARTIFACT_NAME: ${{ inputs.candidate_artifact_name }}
           EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           EXPECTED_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
@@ -274,6 +270,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
+          test "$java_target" = "$EXPECTED_JAVA_MAJOR"
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             test -n "$EXPECTED_ARTIFACT_NAME"
             test -n "$EXPECTED_CANDIDATE_SHA"
@@ -299,6 +298,7 @@ jobs:
             manifest_value() { sed -n "s/^$1=//p" "$manifest"; }
             test "$(manifest_value candidate_sha)" = "$EXPECTED_CANDIDATE_SHA"
             test "$(manifest_value candidate_version)" = "$EXPECTED_CANDIDATE_VERSION"
+            test "$(manifest_value java_target)" = "$java_target"
             test "$(manifest_value plugin_artifact)" = "$(basename "$artifact")"
             test "$(manifest_value plugin_sha256)" = "$EXPECTED_CANDIDATE_SHA256"
             actual_sha256="$(sha256sum "$artifact" | awk '{print $1}')"
@@ -323,9 +323,11 @@ jobs:
             echo "workflow_sha=$GITHUB_SHA"
             echo "candidate_version=$candidate_version"
             echo "candidate_artifact_name=$candidate_artifact_name"
-            echo "java_target=25"
+            echo "java_target=$java_target"
             echo "host=DATAGRIP"
-            echo "ide_release=2026.3"
+            ide_release="$(sed -n 's/^dataGripPlatformVersion = //p' gradle.properties)"
+            [[ "$ide_release" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+            echo "ide_release=$ide_release"
             echo "plugin_artifact=$(basename "$artifact")"
             echo "plugin_sha256=$actual_sha256"
           } | tee datagrip-e2e-artifact-manifest.txt

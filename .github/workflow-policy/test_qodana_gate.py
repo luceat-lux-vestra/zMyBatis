@@ -43,7 +43,7 @@ jobs:
           echo "qodana_reason=non-pr-full-scan"
   inspectCode:
     name: Inspect code
-    needs: [ qodanaScope ]
+    needs: [ qodanaScope, javaLts ]
     runs-on: ubuntu-latest
     steps:
       - name: Require valid Qodana scope decision
@@ -146,7 +146,7 @@ def main() -> int:
     )
     expect(
         "rejects Inspect code without scope dependency",
-        run_case(GOOD_WORKFLOW.replace("    needs: [ qodanaScope ]\n", ""), GOOD_QODANA) != 0,
+        run_case(GOOD_WORKFLOW.replace("    needs: [ qodanaScope, javaLts ]\n", ""), GOOD_QODANA) != 0,
         failures,
     )
     expect(

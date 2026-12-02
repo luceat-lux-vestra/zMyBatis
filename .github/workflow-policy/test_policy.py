@@ -366,12 +366,12 @@ jobs:
            all(fragment in codeql_source for fragment in (
                "workflow_dispatch:", "candidate_sha:", 'cron: "47 3 * * 3"',
                "language: actions", "language: java-kotlin",
-               "build-mode: manual", "java-version: 25",
+               "build-mode: manual", "java-version: ${{ needs.javaLts.outputs.major }}",
                "check_codeql_sarif.py", "retention-days: 90",
                "name: CodeQL schedule guard",
                'if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then',
                '.head_sha == $sha',
-               "needs: scan-guard",
+               "needs: [ scan-guard, javaLts ]",
                "if: needs.scan-guard.outputs.should_scan == 'true'",
            )), failures)
     with tempfile.TemporaryDirectory() as tmp:
@@ -398,7 +398,7 @@ jobs:
                'actions/workflows/qodana-full.yml/runs?event=schedule&status=success&branch=main',
                'expected_sarif="qodana-$GITHUB_SHA-sarif"',
                'expected_source="qodana-source-$GITHUB_SHA"',
-               "needs: scan-guard",
+               "needs: [ scan-guard, javaLts ]",
                "if: needs.scan-guard.outputs.should_scan == 'true'",
                'GITHUB_REF" != "refs/heads/main"',
                '^[0-9a-f]{40}$',
@@ -426,6 +426,13 @@ jobs:
            failures)
 
     build_source = (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
+    candidate_step = build_source.split("      - name: Build exact validation candidate\n", 1)[-1].split("\n      - name: ", 1)[0]
+    expect("Build candidate validates resolved Java via environment without shell interpolation",
+           "EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}" in candidate_step.split("\n        run:", 1)[0]
+           and '[[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]' in candidate_step
+           and 'test "$java_target" = "$EXPECTED_JAVA_MAJOR"' in candidate_step
+           and "$" + "{{ needs.javaLts.outputs.major }}" not in candidate_step.split("\n        run:", 1)[-1],
+           failures)
     idea_gradle = (REPO_ROOT / ".idea/gradle.xml").read_text(encoding="utf-8")
     expect("IDE Gradle JVM follows the environment rather than a machine-specific SDK name",
            re.findall(r'<option name="gradleJvm" value="([^"]+)"\s*/>', idea_gradle) == ["#JAVA_HOME"], failures)
@@ -480,7 +487,12 @@ jobs:
     )
     e2e_source = (WORKFLOWS_DIR / "e2e.yml").read_text(encoding="utf-8")
     expect("E2E PR execution is reusable and has no independent PR trigger",
-           "  workflow_call:" in e2e_source and "  pull_request:" not in e2e_source,
+           "  workflow_call:" in e2e_source and "  pull_request:" not in e2e_source
+           and "  push:" not in e2e_source and "  workflow_dispatch:" not in e2e_source
+           and "      java_lts:\n        required: true\n        type: string" in e2e_source
+           and e2e_source.count("java-version: ${{ inputs.java_lts }}") == 2
+           and e2e_source.count("EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}") == 2
+           and e2e_source.count('test "$java_target" = "$EXPECTED_JAVA_MAJOR"') == 2,
            failures)
     expect("called E2E keeps a concurrency identity distinct from the Build caller",
            "group: zmybatis-e2e-" in e2e_source
@@ -490,7 +502,8 @@ jobs:
            all(fragment in build_source for fragment in (
                "\n  prScope:",
                "\n  starterDriver:",
-               "needs: [ prScope, build ]",
+               "needs: [ prScope, build, javaLts ]",
+               "java_lts: ${{ needs.javaLts.outputs.major }}",
                "uses: ./.github/workflows/e2e.yml",
                "candidate_artifact_name: ${{ needs.build.outputs.candidate_artifact_name }}",
                "candidate_sha256: ${{ needs.build.outputs.candidate_sha256 }}",
@@ -542,7 +555,7 @@ jobs:
            failures)
     expect("Inspect code consumes the trusted scope result fail-closed",
            all(fragment in inspect_section for fragment in (
-               "needs: [ qodanaScope ]",
+               "needs: [ qodanaScope, javaLts ]",
                "Require valid Qodana scope decision",
                "needs.qodanaScope.outputs.qodana_required == 'false'",
                'test "$QODANA_REASON" = "all-paths-proven-non-qodana"',
@@ -818,22 +831,34 @@ def check_zizmor(failures: list[str]) -> None:
 def check_main_e2e_cache_seed(failures: list[str]) -> None:
     """Guard dependency-only cache production without a second writer/job key."""
     workflow = (WORKFLOWS_DIR / "e2e.yml").read_text(encoding="utf-8")
+    caller = (WORKFLOWS_DIR / "e2e-main.yml").read_text(encoding="utf-8")
     egl_installer = (REPO_ROOT / ".github" / "scripts" / "install-arm64-egl.sh").read_text(encoding="utf-8")
     trigger = re.search(
         r"(?m)^  push:\n    branches: \[main\]\n    paths:\n(?P<items>(?:      - '[^']+'\n)+)",
-        workflow,
+        caller,
     )
     expected = {
         "build.gradle.kts", "settings.gradle.kts", "gradle.properties",
         "gradle/**", "**/build.gradle.kts",
         "**/settings.gradle.kts", "**/gradle.properties",
-        ".github/workflows/e2e.yml", ".github/workflows/build.yml",
+        ".github/workflows/e2e.yml", ".github/workflows/e2e-main.yml",
+        ".github/workflows/build.yml", ".github/workflows/java-lts.yml",
     }
     actual = (
         set(re.findall(r"(?m)^      - '([^']+)'$", trigger["items"]))
         if trigger else set()
     )
     expect("main push seed matches exact Gradle input allowlist", actual == expected, failures)
+    expect("main/manual E2E uses a single isolated resolver without user version input",
+           "  workflow_dispatch:\n\npermissions:" in caller
+           and "  pull_request:" not in caller and "  workflow_call:" not in caller
+           and caller.count("uses: ./.github/workflows/java-lts.yml") == 1
+           and "    needs: javaLts" in caller
+           and "    uses: ./.github/workflows/e2e.yml" in caller
+           and "java_lts: ${{ needs.javaLts.outputs.major }}" in caller
+           and all(f"      {key}: ''" in caller for key in (
+               "candidate_artifact_name", "candidate_sha", "candidate_version", "candidate_sha256"
+           )), failures)
     expect("seed never gates on all-source, docs, or every push", not (
         {"src/**", "**", "docs/**", "**/*.kt", "**/*.java"} & actual
     ), failures)
@@ -860,7 +885,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            failures)
     expect("DataGrip artifact manifest reports the maintained 2026.3 host",
            'echo "host=DATAGRIP"' in workflow
-           and 'echo "ide_release=2026.3"' in workflow,
+           and 'echo "ide_release=$ide_release"' in workflow,
            failures)
     expect("PRs are always read-only and main only may publish caches",
            "github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch')" in workflow,
@@ -922,6 +947,7 @@ def check_dependency_submission_main_scope(failures: list[str]) -> None:
         "**/gradle.lockfile", "**/gradle/dependency-locks/**",
         "**/*.versions.toml", "gradle/**", "buildSrc/**", "build-logic/**",
         "gradlew", "gradlew.bat", ".github/workflows/dependency-submission.yml",
+        ".github/workflows/java-lts.yml",
         ".github/workflow-policy/trusted_dependency_submission_validation.py",
     }
     actual = (

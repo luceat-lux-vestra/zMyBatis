@@ -19,9 +19,9 @@ group = providers.gradleProperty("pluginGroup").get()
 val effectivePluginVersion = providers.gradleProperty("pluginVersion").orElse("0.0.0-dev")
 version = effectivePluginVersion.get()
 
-// Java 25 is the single supported build/runtime target for the plugin and test harness.
+// Follow the Gradle JVM selected by current-LTS CI; do not provision a stale fixed major.
 kotlin {
-    jvmToolchain(25)
+    jvmToolchain(JavaVersion.current().majorVersion.toInt())
 }
 
 // Keep process-level Starter/Driver tests isolated from the existing JUnit 4 fixture suite.
@@ -363,12 +363,13 @@ val kotlinBoundaryTest = intellijPlatformTesting.testIde.register("kotlinBoundar
 // separate from `check`: #130 requires process-level evidence to remain independently visible.
 intellijPlatformTesting.testIdeUi.register("integrationTest") {
     task {
+        systemProperty("zmybatis.ide.release", providers.gradleProperty("platformVersion").get())
         dependsOn(verifyStarterSecurityGraph)
         val integrationTestSourceSet = sourceSets.getByName("integrationTest")
         testClassesDirs = integrationTestSourceSet.output.classesDirs
         classpath = integrationTestSourceSet.runtimeClasspath
         javaLauncher = javaToolchains.launcherFor {
-            languageVersion = JavaLanguageVersion.of(25)
+            languageVersion = JavaLanguageVersion.of(JavaVersion.current().majorVersion.toInt())
         }
         // Starter 263 loads JetBrains MultiRoutingFsPath while unpacking IDE 262.
         // That class implements JDK-internal BasicFileAttributesHolder, so its
@@ -394,12 +395,13 @@ intellijPlatformTesting.testIdeUi.register("dataGripIntegrationTest") {
     version = providers.gradleProperty("dataGripPlatformVersion").get()
 
     task {
+        systemProperty("zmybatis.ide.release", providers.gradleProperty("dataGripPlatformVersion").get())
         dependsOn(verifyStarterSecurityGraph)
         val integrationTestSourceSet = sourceSets.getByName("integrationTest")
         testClassesDirs = integrationTestSourceSet.output.classesDirs
         classpath = integrationTestSourceSet.runtimeClasspath
         javaLauncher = javaToolchains.launcherFor {
-            languageVersion = JavaLanguageVersion.of(25)
+            languageVersion = JavaLanguageVersion.of(JavaVersion.current().majorVersion.toInt())
         }
         // Starter 263 loads JetBrains MultiRoutingFsPath while unpacking IDE 262.
         // That class implements JDK-internal BasicFileAttributesHolder, so its

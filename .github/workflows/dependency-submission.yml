@@ -20,6 +20,7 @@ on:
       - 'gradlew'
       - 'gradlew.bat'
       - '.github/workflows/dependency-submission.yml'
+      - '.github/workflows/java-lts.yml'
       - '.github/workflow-policy/trusted_dependency_submission_validation.py'
   workflow_dispatch:
 
@@ -30,7 +31,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
   submitGraph:
+    needs: javaLts
     name: Submit Gradle dependency graph
     if: ${{ github.repository == 'luceat-lux-vestra/zMyBatis' && github.ref == 'refs/heads/main' && vars.ZMYBATIS_ADS_CUTOVER_DONE == 'true' }}
     runs-on: ubuntu-26.04-arm
@@ -48,7 +54,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Generate and submit exact main dependency graph (no cache writes)

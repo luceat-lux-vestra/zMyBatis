@@ -31,6 +31,10 @@ permissions:
   pull-requests: read # Read the exact PR changed-file set for the bounded docs-only fast path.
 
 jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
   prScope:
     name: PR scope
     runs-on: ubuntu-26.04-arm
@@ -87,6 +91,7 @@ jobs:
           echo "docs-only=$docs_only"
 
   build:
+    needs: javaLts
     name: Build
     outputs:
       candidate_artifact_name: ${{ steps.artifact.outputs.artifact_name }}
@@ -153,7 +158,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Setup Gradle
@@ -171,12 +176,16 @@ jobs:
         if: ${{ steps.scope.outputs.docs_only != 'true' }}
         id: artifact
         env:
+          EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
           CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           CANDIDATE_VERSION="0.0.0-validation.sha${CANDIDATE_SHA:0:12}"
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
+          test "$java_target" = "$EXPECTED_JAVA_MAJOR"
           ./gradlew buildPlugin -PpluginVersion="$CANDIDATE_VERSION"
 
           mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
@@ -202,6 +211,7 @@ jobs:
           {
             echo "candidate_sha=$CANDIDATE_SHA"
             echo "candidate_version=$CANDIDATE_VERSION"
+            echo "java_target=$java_target"
             echo "plugin_artifact=$artifact_basename"
             echo "plugin_sha256=$artifact_sha256"
             echo "workflow_run_id=$GITHUB_RUN_ID"
@@ -211,6 +221,7 @@ jobs:
             echo "artifact_name=$artifact_name"
             echo "candidate_sha=$CANDIDATE_SHA"
             echo "candidate_version=$CANDIDATE_VERSION"
+            echo "java_target=$java_target"
             echo "candidate_sha256=$artifact_sha256"
           } >> "$GITHUB_OUTPUT"
 
@@ -226,6 +237,7 @@ jobs:
           retention-days: 90
 
   test:
+    needs: javaLts
     name: Test
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
@@ -285,7 +297,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Setup Gradle
@@ -400,7 +412,7 @@ jobs:
 
   inspectCode:
     name: Inspect code
-    needs: [ qodanaScope ]
+    needs: [ qodanaScope, javaLts ]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     steps:
@@ -457,7 +469,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Resolve Qodana cache family from configuration and runner
@@ -468,9 +480,10 @@ jobs:
           set -euo pipefail
           # Use tracked blob identities, not absolute checkout paths or source SHA.
           # A dependency/toolchain or scanner change must not restore an old IDE/JDK model.
-          config_hash="$(git -C . ls-files -s -- qodana.yml .idea gradle gradle.properties gradlew gradlew.bat buildSrc build-logic ':(glob)**/*.gradle' ':(glob)**/*.gradle.kts' ':(glob)**/gradle.lockfile' ':(glob)**/gradle/dependency-locks/**' .github/workflows/build.yml .github/workflows/qodana-full.yml | sha256sum | cut -d ' ' -f 1)"
+          config_hash="$(git -C . ls-files -s -- qodana.yml .idea gradle gradle.properties gradlew gradlew.bat buildSrc build-logic ':(glob)**/*.gradle' ':(glob)**/*.gradle.kts' ':(glob)**/gradle.lockfile' ':(glob)**/gradle/dependency-locks/**' .github/workflows/build.yml .github/workflows/qodana-full.yml .github/workflows/java-lts.yml | sha256sum | cut -d ' ' -f 1)"
           runner_hash="$(sha256sum /etc/os-release | cut -d ' ' -f 1)"
-          printf 'prefix=qodana-%s-%s-%s-%s-\n' "$RUNNER_OS" "$RUNNER_ARCH" "$config_hash" "$runner_hash" >> "$GITHUB_OUTPUT"
+          java_hash="$(java -version 2>&1 | sha256sum | cut -d ' ' -f 1)"
+          printf 'prefix=qodana-%s-%s-%s-%s-%s-\n' "$RUNNER_OS" "$RUNNER_ARCH" "$config_hash" "$runner_hash" "$java_hash" >> "$GITHUB_OUTPUT"
 
       - name: Qodana - Code Inspection
         if: ${{ needs.qodanaScope.outputs.qodana_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
@@ -489,6 +502,7 @@ jobs:
           post-pr-comment: false
 
   dependencySubmissionValidation:
+    needs: javaLts
     name: Dependency submission PR validation
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
@@ -540,7 +554,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Generate untrusted PR dependency graph without submission
@@ -566,6 +580,7 @@ jobs:
 
 
   verify:
+    needs: javaLts
     name: Verify plugin
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60
@@ -625,7 +640,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          java-version: ${{ needs.javaLts.outputs.major }}
           check-latest: true
 
       - name: Setup Gradle
@@ -805,10 +820,11 @@ jobs:
 
   starterDriver:
     name: Starter / Driver E2E
-    needs: [ prScope, build ]
+    needs: [ prScope, build, javaLts ]
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.prScope.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     with:
+      java_lts: ${{ needs.javaLts.outputs.major }}
       candidate_artifact_name: ${{ needs.build.outputs.candidate_artifact_name }}
       candidate_sha: ${{ needs.build.outputs.candidate_sha }}
       candidate_version: ${{ needs.build.outputs.candidate_version }}

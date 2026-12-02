@@ -17,6 +17,7 @@ JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$", re.MULTILINE)
 RELEVANT_PATHS = frozenset({
     ".github/workflows/codeql.yml",
     ".github/workflows/build.yml",
+    ".github/workflows/java-lts.yml",
     ".github/workflow-policy/check_codeql_sarif.py",
     ".github/workflow-policy/check_release_codeql.py",
     ".github/workflow-policy/trusted_codeql_runtime_validation.py",
@@ -43,12 +44,35 @@ def require_supported_codeql_patch(entry: dict) -> None:
     require(isinstance(patch, str) and patch,
             "CodeQL workflow change has no reviewable patch")
 
-    changed = [
-        (line[0], line[1:].strip())
-        for line in patch.splitlines()
+    raw = [
+        line for line in patch.splitlines()
         if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
     ]
-    require(changed, "CodeQL workflow patch has no changed lines")
+    # The complete, coupled migration is allowed once, with exact indentation.
+    # All other changed lines still pass the existing pin/runner restrictions.
+    lts_block = [
+        "+  javaLts:",
+        "+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]",
+        "+    permissions: {}",
+        "+",
+        "-    needs: scan-guard",
+        "+    needs: [ scan-guard, javaLts ]",
+    ]
+    lts_selector = "+          java-version: ${{ needs.javaLts.outputs.major }}"
+    lts_migration = any(line in raw for line in (lts_block[0], lts_block[-1], lts_selector))
+    if lts_migration:
+        removed_selectors = [line for line in raw
+                             if re.fullmatch(r"-          java-version: [1-9][0-9]*", line)]
+        require(len(removed_selectors) == 1,
+                "CodeQL LTS migration must replace exactly one numeric selector")
+        expected = lts_block + [removed_selectors[0], lts_selector]
+        require(all(raw.count(line) == 1 for line in expected)
+                and [line for line in raw if line in expected] == expected,
+                "CodeQL LTS migration must be complete and ordered")
+        raw = [line for line in raw if line not in expected]
+    changed = [(line[0], line[1:].strip()) for line in raw]
+    require(changed or lts_migration,
+            "CodeQL workflow patch has no changed lines")
 
     action_pin = re.compile(
         r"uses:\s*(?P<action>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
@@ -149,12 +173,36 @@ def action_pin(text: str, action: str) -> str:
     return pins[0]
 
 
+def check_lts_binding(workflow: str, job_id: str, expected_needs: str) -> None:
+    resolver = extract_job(workflow, "javaLts")
+    require(resolver.strip() == (
+        "uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]\n"
+        "    permissions: {}"
+    ), "Java LTS resolver must be isolated and same-repository")
+    require(len(re.findall(r"(?m)^  javaLts:$", workflow)) == 1,
+            "Java LTS resolver must be unique")
+    job = extract_job(workflow, job_id)
+    header = job.split("\n    steps:", 1)[0]
+    require(re.findall(r"(?m)^    needs: (.+)$", header) == [expected_needs],
+            "Java LTS consumer lost its direct resolver dependency")
+    steps = re.split(r"(?m)^      - ", job)[1:]
+    java = [step for step in steps if re.search(r"(?m)^        uses: actions/setup-java@", step)
+            or step.startswith("uses: actions/setup-java@")]
+    require(len(java) == 1, "expected exactly one setup-java step")
+    require(re.findall(r"(?m)^          java-version: (.+)$", java[0])
+            == ["${{ needs.javaLts.outputs.major }}"]
+            and re.findall(r"(?m)^          check-latest: (.+)$", java[0]) == ["true"]
+            and not re.search(r"(?m)^          java-version-file:", java[0]),
+            "Java LTS setup must follow the resolver and latest patch")
+
+
 def check_contract(codeql: str, pr_workflow: str) -> None:
     require("  pull_request:" not in codeql and "  push:" not in codeql,
             "production CodeQL must remain schedule/manual-only")
     require("      security-events: write" in codeql,
             "production CodeQL lost isolated security-events authority")
 
+    check_lts_binding(codeql, "analyze", "[ scan-guard, javaLts ]")
     prod_init = action_pin(codeql, "github/codeql-action/init")
     prod_analyze = action_pin(codeql, "github/codeql-action/analyze")
     require(prod_init == prod_analyze,
@@ -311,9 +359,12 @@ def self_test() -> None:
     pin = "1" * 40
     prod = (
         "on:\n  workflow_dispatch:\n  schedule:\n"
-        "jobs:\n  analyze:\n"
+        "jobs:\n  javaLts:\n    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]\n    permissions: {}\n  analyze:\n    needs: [ scan-guard, javaLts ]\n"
         "    permissions:\n      security-events: write\n"
         "    steps:\n"
+        "      - name: Setup supported Java\n"
+        f"        uses: actions/setup-java@{pin}\n"
+        "        with:\n          java-version: ${{ needs.javaLts.outputs.major }}\n          check-latest: true\n"
         f"      - uses: github/codeql-action/init@{pin}\n"
         f"      - uses: github/codeql-action/analyze@{pin}\n"
     )
@@ -340,6 +391,43 @@ def self_test() -> None:
         "        run: trusted_codeql_runtime_validation.py verify\n"
     )
     check_contract(prod, pr)
+    migration_patch = (
+        "@@ -1 +1 @@\n"
+        "+  javaLts:\n"
+        "+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]\n"
+        "+    permissions: {}\n+\n"
+        "-    needs: scan-guard\n+    needs: [ scan-guard, javaLts ]\n"
+        "-          java-version: 25\n+          java-version: ${{ needs.javaLts.outputs.major }}"
+    )
+    def migration_entry(patch: str) -> list:
+        return [[{"filename": ".github/workflows/codeql.yml",
+                  "status": "modified", "patch": patch}]]
+    assert classify(pull, migration_entry(migration_patch), sha)
+    for bad in (
+        migration_patch.replace("+    permissions: {}", "+    permissions: write-all"),
+        migration_patch.replace("+    needs: [ scan-guard, javaLts ]", "+    needs: javaLts"),
+        migration_patch.replace("+          java-version:", "+        java-version:"),
+        migration_patch + "\n-          upload: always\n+          upload: never",
+        migration_patch.replace("-          java-version: 25\n", ""),
+    ):
+        try:
+            classify(pull, migration_entry(bad), sha)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsafe CodeQL LTS migration accepted")
+    for bad in (
+        prod.replace("permissions: {}", "permissions: write-all"),
+        prod.replace("needs: [ scan-guard, javaLts ]", "needs: javaLts"),
+        prod.replace("check-latest: true", "check-latest: false"),
+        prod.replace("java-version: ${{ needs.javaLts.outputs.major }}", "java-version: 25"),
+    ):
+        try:
+            check_contract(bad, pr)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsafe CodeQL LTS contract accepted")
 
     for mutated in (
         pr.replace("upload: never", "upload: always"),

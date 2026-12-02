@@ -10,7 +10,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
 
 ## Maintained process scenarios
 
-`ZMyBatisStarterDriverE2ETest` targets the **actual IntelliJ IDEA Ultimate 2026.3** process on JDK 25. The exact packaged plugin must complete these maintained PostgreSQL scenarios before 2026.3 runtime support can be claimed:
+`ZMyBatisStarterDriverE2ETest` targets the **actual IntelliJ IDEA Ultimate 2026.3** process on the current Java LTS. The exact packaged plugin must complete these maintained PostgreSQL scenarios before 2026.3 runtime support can be claimed:
 
 1. **Packaged-plugin / production-service happy path**
    - installs the exact `buildPlugin` archive into a separate IDE process;
@@ -115,7 +115,7 @@ The first local run can download IDE/Starter artifacts. Semantic correctness of 
 
 ## CI evidence
 
-For pull requests, the canonical `.github/workflows/build.yml` DAG invokes `.github/workflows/e2e.yml` as the reusable `Starter / Driver E2E` job and aggregates its applicable result into `Merge Gate`. The E2E workflow remains independently triggerable only for trusted-main cache seeding and explicit manual recovery.
+For pull requests, the canonical `.github/workflows/build.yml` DAG invokes `.github/workflows/e2e.yml` as the reusable `Starter / Driver E2E` job and aggregates its applicable result into `Merge Gate`. Trusted-main cache seeding and explicit manual recovery enter through `.github/workflows/e2e-main.yml`. Both callers resolve Java LTS once and forward the same verified major to the reusable E2E workflow; manual dispatch exposes no version override.
 
 Each host manifest records:
 

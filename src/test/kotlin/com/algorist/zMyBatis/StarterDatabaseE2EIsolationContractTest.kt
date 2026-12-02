@@ -59,12 +59,12 @@ class StarterDatabaseE2EIsolationContractTest {
     }
 
     @Test
-    fun `IDEA process artifact identity must match the maintained 2026 3 host claim`() {
+    fun `IDEA process artifact identity must derive the configured host release`() {
         val workflow = source(".github/workflows/e2e.yml")
 
         assertTrue(
-            "IDEA E2E identity must record the maintained 2026.3 host release",
-            workflow.contains("echo \"ide_release=2026.3\""),
+            "IDEA E2E identity must record the configured host release",
+            workflow.contains("echo \"ide_release=\$ide_release\""),
         )
         assertFalse(
             "IDEA E2E identity must not regress to the retired 2026.2.3 release label",

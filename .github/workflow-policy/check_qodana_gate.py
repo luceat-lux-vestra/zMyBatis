@@ -150,7 +150,7 @@ def check(workflow_path: Path, qodana_path: Path) -> list[str]:
             fail("Qodana scope authority must never load policy from PR head", failures)
 
     required_inspect_fragments = (
-        "needs: [ qodanaScope ]",
+        "needs: [ qodanaScope, javaLts ]",
         "Require valid Qodana scope decision",
         "needs.qodanaScope.outputs.qodana_required == 'false'",
         'test "$QODANA_REASON" = "all-paths-proven-non-qodana"',

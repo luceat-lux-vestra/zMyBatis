@@ -20,6 +20,7 @@ PIN_ACTIONS = (
 RELEVANT_PATHS = frozenset({
     ".github/workflows/dependency-submission.yml",
     ".github/workflows/build.yml",
+    ".github/workflows/java-lts.yml",
     ".github/workflow-policy/trusted_dependency_submission_validation.py",
     "build.gradle.kts",
     "gradle/libs.versions.toml",
@@ -136,6 +137,29 @@ def action_pin(text: str, action: str) -> str:
     return pins[0]
 
 
+def check_lts_binding(workflow: str, job_id: str, expected_needs: str) -> None:
+    resolver = extract_job(workflow, "javaLts")
+    require(resolver.strip() == (
+        "uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]\n"
+        "    permissions: {}"
+    ), "Java LTS resolver must be isolated and same-repository")
+    require(len(re.findall(r"(?m)^  javaLts:$", workflow)) == 1,
+            "Java LTS resolver must be unique")
+    job = extract_job(workflow, job_id)
+    header = job.split("\n    steps:", 1)[0]
+    require(re.findall(r"(?m)^    needs: (.+)$", header) == [expected_needs],
+            "Java LTS consumer lost its direct resolver dependency")
+    steps = re.split(r"(?m)^      - ", job)[1:]
+    java = [step for step in steps if re.search(r"(?m)^        uses: actions/setup-java@", step)
+            or step.startswith("uses: actions/setup-java@")]
+    require(len(java) == 1, "expected exactly one setup-java step")
+    require(re.findall(r"(?m)^          java-version: (.+)$", java[0])
+            == ["${{ needs.javaLts.outputs.major }}"]
+            and re.findall(r"(?m)^          check-latest: (.+)$", java[0]) == ["true"]
+            and not re.search(r"(?m)^          java-version-file:", java[0]),
+            "Java LTS setup must follow the resolver and latest patch")
+
+
 def check_contract(production: str, pr_workflow: str) -> None:
     top = production.split("\njobs:\n", 1)[0]
     events = re.search(r"(?m)^on:\n((?:[ \t].*\n|\n)*)", top)
@@ -144,6 +168,8 @@ def check_contract(production: str, pr_workflow: str) -> None:
             "production dependency publisher must remain main push/manual-only")
     require(re.search(r"(?m)^permissions: \{\}$", top) is not None,
             "production workflow must default to no permissions")
+    check_lts_binding(production, "submitGraph", "javaLts")
+    check_lts_binding(pr_workflow, "dependencySubmissionValidation", "javaLts")
     producer = extract_job(production, "submitGraph")
     header = producer.split("\n    steps:", 1)[0]
     require("    permissions:\n      contents: write\n" in producer
@@ -152,7 +178,7 @@ def check_contract(production: str, pr_workflow: str) -> None:
     guard = "${{ github.repository == 'luceat-lux-vestra/zMyBatis' && github.ref == 'refs/heads/main' && vars.ZMYBATIS_ADS_CUTOVER_DONE == 'true' }}"
     require(re.findall(r"(?m)^    if: (.+)$", header) == [guard],
             "production publisher lost exact main cutover guard")
-    require(re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", production.split("\njobs:\n", 1)[1], re.MULTILINE) == ["submitGraph"],
+    require(re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", production.split("\njobs:\n", 1)[1], re.MULTILINE) == ["javaLts", "submitGraph"],
             "production publisher has an unexpected job")
     require(re.findall(r"^      - name: (.+)$", producer, re.MULTILINE) == [
         "Checkout exact protected main", "Setup supported Java",
@@ -352,7 +378,7 @@ def self_test() -> None:
             raise AssertionError("unsafe changed-file classification was accepted")
 
     prod = (
-        "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\npermissions: {}\njobs:\n  submitGraph:\n"
+        "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\npermissions: {}\njobs:\n  javaLts:\n    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]\n    permissions: {}\n  submitGraph:\n    needs: javaLts\n"
         "    if: ${{ github.repository == 'luceat-lux-vestra/zMyBatis' && github.ref == 'refs/heads/main' && vars.ZMYBATIS_ADS_CUTOVER_DONE == 'true' }}\n"
         "    permissions:\n      contents: write\n    steps:\n"
         "      - name: Checkout exact protected main\n"
@@ -360,6 +386,7 @@ def self_test() -> None:
         "        with:\n          persist-credentials: false\n          ref: ${{ github.sha }}\n"
         "      - name: Setup supported Java\n"
         "        uses: actions/setup-java@" + "2" * 40 + "\n"
+        "        with:\n          java-version: ${{ needs.javaLts.outputs.major }}\n          check-latest: true\n"
         "      - name: Generate and submit exact main dependency graph (no cache writes)\n"
         "        uses: gradle/actions/dependency-submission@" + "3" * 40 + "\n"
         "        with:\n          cache-read-only: true\n"
@@ -369,7 +396,7 @@ def self_test() -> None:
         "        run: python3 .github/workflow-policy/trusted_dependency_submission_validation.py verify-main --head \"$GITHUB_SHA\" --catalog gradle/libs.versions.toml\n"
     )
     pr = (
-        "jobs:\n  dependencySubmissionValidation:\n"
+        "jobs:\n  javaLts:\n    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]\n    permissions: {}\n  dependencySubmissionValidation:\n    needs: javaLts\n"
         "    permissions:\n      contents: read\n      pull-requests: read\n"
         "    steps:\n"
         "      - uses: actions/checkout@" + "1" * 40 + "\n"
@@ -378,6 +405,7 @@ def self_test() -> None:
         "          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}\n"
         "          persist-credentials: false\n"
         "      - uses: actions/setup-java@" + "2" * 40 + "\n"
+        "        with:\n          java-version: ${{ needs.javaLts.outputs.major }}\n          check-latest: true\n"
         "      - uses: gradle/actions/dependency-submission@" + "3" * 40 + "\n"
         "        with:\n          cache-read-only: true\n"
         "          dependency-graph: generate-and-upload\n"
@@ -387,6 +415,10 @@ def self_test() -> None:
     )
     check_contract(prod, pr)
     for mutated_prod in (
+        prod.replace("    permissions: {}", "    permissions: write-all"),
+        prod.replace("    needs: javaLts", "    needs: other"),
+        prod.replace("check-latest: true", "check-latest: false"),
+        prod.replace("java-version: ${{ needs.javaLts.outputs.major }}", "java-version: 25"),
         prod.replace("  push:", "  pull_request:"),
         prod.replace("contents: write", "contents: read"),
         prod.replace("refs/heads/main", "refs/heads/feature"),
@@ -402,6 +434,9 @@ def self_test() -> None:
         else:
             raise AssertionError("unsafe production graph contract was accepted")
     for mutated in (
+        pr.replace("    needs: javaLts", "    needs: other"),
+        pr.replace("    permissions: {}", "    permissions: write-all"),
+        pr.replace("check-latest: true", "check-latest: false"),
         pr.replace(
             "dependency-graph: generate-and-upload",
             "dependency-graph: generate-and-submit",

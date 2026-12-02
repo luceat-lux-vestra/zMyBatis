@@ -129,7 +129,7 @@ def main() -> int:
         make_static_fixture(
             fixture,
             release_text.replace(
-                "needs: [ codeql_preflight, qodana_preflight ]",
+                "needs: [ codeql_preflight, qodana_preflight, javaLts ]",
                 "needs: codeql_preflight",
                 1,
             ),

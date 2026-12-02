@@ -142,7 +142,7 @@ class ZMyBatisStarterDriverE2ETest {
     }
 
     companion object {
-        private const val IDE_RELEASE = "2026.3"
+        private val IDE_RELEASE = requireNotNull(System.getProperty("zmybatis.ide.release")) { "Gradle must select the exact IDEA release" }
         private const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis PostgreSQL fixture"
         private const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
         private const val EXECUTE_ACTION_TEXT = "Execute (zMyBatis)"
