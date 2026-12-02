@@ -40,6 +40,10 @@ jobs:
           set -euo pipefail
           /bin/bash scripts/fixture.sh start
           /bin/bash scripts/fixture.sh status
+          fixture_env="$(/bin/bash scripts/fixture.sh env)"
+          eval "$fixture_env"
+          test "$JAVA_HOME" = "$(cat .fixture/java-home)"
+          test "$(command -v java)" = "$JAVA_HOME/bin/java"
           major="$(cat .fixture/pg-major)"
           pg="$(brew --prefix "postgresql@$major")/bin"
           port="$(cat .fixture/port)"

@@ -27,7 +27,10 @@ read_port() {
   port="$(cat "$state/port")"
   valid_port
 }
-valid_port() { [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail "invalid port"; }
+valid_port() {
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || fail "invalid port format"
+  (( port >= 1024 && port <= 65535 )) || fail "port out of range"
+}
 pg_running() { [[ -f "$data/PG_VERSION" ]] && "$pg/pg_ctl" -D "$data" status >/dev/null 2>&1; }
 pg_client() { local executable="$1"; shift; env -i PATH="$PATH" PGPASSWORD=zmybatis PGCONNECT_TIMEOUT=5 "$pg/$executable" "$@"; }
 psql_fixture() { pg_client psql -X -w -h 127.0.0.1 -p "$port" -U zmybatis -d zmybatis -v ON_ERROR_STOP=1 "$@"; }
@@ -113,6 +116,6 @@ case "${1:-}" in
   stop) read_major; if pg_running; then read_port; assert_target; "$pg/pg_ctl" -D "$data" -m fast -w stop; else [[ ! -f "$data/postmaster.pid" ]] || fail "unverified PID file"; printf 'Fixture stopped\n'; fi ;;
   status) read_major; pg_running || fail "fixture not running"; read_port; assert_target; psql_fixture -c 'SELECT version(), current_database()' ;;
   reset) read_major; pg_running || fail "start fixture first"; read_port; assert_target; psql_fixture --single-transaction -f "$root/db/init.sql"; touch "$data/.fixture-initialized" ;;
-  env) [[ -f "$state/java-home" ]] || fail "run setup first"; jdk_home="$(cat "$state/java-home")"; [[ "$jdk_home" == "$state"/jdk-*/Contents/Home && -x "$jdk_home/bin/java" ]] || fail "invalid JDK state"; printf 'export JAVA_HOME=%q\nexport PATH=%q:$PATH\n' "$jdk_home" "$jdk_home/bin" ;;
+  env) [[ -f "$state/java-home" ]] || fail "run setup first"; jdk_home="$(cat "$state/java-home")"; [[ "$jdk_home" == "$state"/jdk-*/Contents/Home && -x "$jdk_home/bin/java" ]] || fail "invalid JDK state"; printf "export JAVA_HOME=%q\nexport PATH=%q:\$PATH\n" "$jdk_home" "$jdk_home/bin" ;;
   *) fail "usage: bash scripts/fixture.sh {setup|start|stop|status|reset|env}" ;;
 esac
