@@ -31,6 +31,7 @@ jobs:
           set -euo pipefail
           git rev-parse HEAD
           git ls-files -s -- scripts/fixture.sh db/init.sql pom.xml README.md
+          git ls-files -s -- .gitignore src
           /bin/bash -n scripts/fixture.sh
           brew install shellcheck
           shellcheck --version
@@ -50,15 +51,18 @@ jobs:
           query() { PGPASSWORD=zmybatis "$pg/psql" -X -w -h 127.0.0.1 -p "$port" -U zmybatis -d zmybatis -v ON_ERROR_STOP=1 -Atc "$1"; }
           test "$(query 'SELECT count(*) FROM products')" = 3
           test "$(query 'SELECT count(*) FROM release_probe')" = 0
+          printf 'Initial schema and sample rows: PASS\n'
           query "INSERT INTO release_probe VALUES (1, 'persistence')"
           /bin/bash scripts/fixture.sh stop
           /bin/bash scripts/fixture.sh start
           test "$(query "SELECT note FROM release_probe WHERE id=1")" = persistence
+          printf 'Restart persistence: PASS\n'
           /bin/bash scripts/fixture.sh reset
           test "$(query 'SELECT count(*) FROM release_probe')" = 0
           test "$(query 'SELECT count(*) FROM products')" = 3
           /bin/bash scripts/fixture.sh stop
           test ! -e ".fixture/postgres-$major/postmaster.pid"
+          printf 'Reset and shutdown: PASS\n'
       - name: Stop fixture after failure
         if: failure()
         run: |

@@ -52,7 +52,7 @@ setup() {
   brew update
   unset HOMEBREW_NO_INSTALL_UPGRADE
   brew install jq maven
-  local lts asset checksum url expected jdk version actual formula maven_info maven
+  local lts asset checksum url expected jdk version actual formula maven_info maven pg_version
   lts="$(fetch https://api.adoptium.net/v3/info/available_releases | jq -er 'if (.available_lts_releases | type) == "array" and (.available_lts_releases | length) > 0 and all(.available_lts_releases[]; type == "number" and . > 0 and floor == .) and .most_recent_lts == (.available_lts_releases | max) then .most_recent_lts else error("invalid LTS metadata") end')"
   [[ "$lts" =~ ^[1-9][0-9]*$ ]] || fail "invalid LTS major"
   asset="$(fetch "https://api.adoptium.net/v3/assets/latest/$lts/hotspot?architecture=$arch&image_type=jdk&os=mac&vendor=eclipse&heap_size=normal&project=jdk" | jq -ce --arg arch "$arch" '[.[] | select(.binary.architecture == $arch and .binary.os == "mac" and .binary.image_type == "jdk" and .binary.jvm_impl == "hotspot" and (.binary.package.name | endswith(".tar.gz")))] | if length == 1 then .[0] else error("missing or ambiguous macOS JDK archive") end')"
@@ -80,7 +80,13 @@ setup() {
   major="${version%%.*}"; formula="postgresql@$major"
   brew install "$formula"
   pg="$(brew --prefix "$formula")/bin"
-  [[ "$("$pg/postgres" --version)" == "postgres (PostgreSQL) $version" ]] || fail "Homebrew has not supplied official GA $version; no fallback"
+  pg_version="$("$pg/postgres" --version)"
+  printf 'PostgreSQL expected GA: %s; installed: %s\n' "$version" "$pg_version"
+  # Homebrew sets --with-extra-version to append its distributor name.
+  case "$pg_version" in
+    "postgres (PostgreSQL) $version"|"postgres (PostgreSQL) $version (Homebrew)") ;;
+    *) fail "Homebrew has not supplied official GA $version; installed: $pg_version; no fallback" ;;
+  esac
   maven="$(brew --prefix maven)/bin/mvn"
   maven_info="$(JAVA_HOME="$jdk/Contents/Home" PATH="$jdk/Contents/Home/bin:$PATH" "$maven" -B -Dstyle.color=never -version)"
   [[ "$maven_info" == *"runtime: $jdk/Contents/Home"* ]] || fail "Maven is not using the selected JDK"
