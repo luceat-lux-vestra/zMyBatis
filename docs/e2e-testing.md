@@ -113,6 +113,36 @@ The first local run can download IDE/Starter artifacts. Semantic correctness of 
 - Starter's `CIServer` integration is overridden so IDE-side exceptions/freezes reported by Starter fail the JUnit process instead of producing a false green;
 - IDE startup failure, Driver communication loss, assertion failure, or process failure therefore fails the task.
 
+## E2E performance diagnostics (#578)
+
+The existing IDEA integrationTest invocation emits two diagnostic record types in
+its normal private CI log:
+
+- `ZMYBATIS_E2E_PHASE`: scenario method, launch ordinal, fixed phase identifier,
+  elapsed milliseconds since the scenario began (monotonic clock). Use adjacent
+  boundaries within one scenario to measure disjoint intervals. Launch ordinal
+  zero is pre-launch setup, including the one-time activation seed if applicable;
+  `launch_begin` to `driver_connected` includes Starter provisioning/startup;
+  `driver_connected` to `indicators_ready` measures the readiness wait.
+  Datasource markers bracket the maintained UI creation/refresh helper;
+  `body_complete` to `ide_closed` measures normal close. The second launch of
+  the restart scenario has a separate ordinal; intervening persistence assertions
+  are not IDE startup. Other intervals include settings/actions/assertions and
+  must not be labeled pure product runtime. Existing activation and per-case
+  markers are nested evidence, not additive. Missing markers on failure are
+  incomplete measurements; the JUnit/strict Starter verdict remains authoritative.
+- `ZMYBATIS_E2E_TASK`: Gradle task path, outcome, and actual task-event elapsed
+  milliseconds, enabled by `-PzmybatisE2eTaskTiming=true` in the IDEA CI command.
+  These are completion events (including cached/up-to-date/skipped outcomes),
+  not dependency edges or additive wall time. Use them to determine whether
+  buildPlugin really executes and how much elapsed task time it consumes before
+  considering any exclusion. No extra dry-run build, new cache writer or job.
+
+No new data-source contents, SQL, license values or filesystem paths are printed
+by these markers. Neither diagnostic stream substitutes for exact packaged
+artifact identity, required tests, or Merge Gate. No scenario consolidation,
+task exclusion, or performance benefit is claimed by instrumentation alone.
+
 ## CI evidence
 
 For pull requests, the canonical `.github/workflows/build.yml` DAG invokes `.github/workflows/e2e.yml` as the reusable `Starter / Driver E2E` job and aggregates its applicable result into `Merge Gate`. Trusted-main cache seeding and explicit manual recovery enter through `.github/workflows/e2e-main.yml`. Both callers resolve Java LTS once and forward the same verified major to the reusable E2E workflow; manual dispatch exposes no version override.

@@ -1,6 +1,16 @@
 import org.jetbrains.changelog.Changelog
 
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+import org.gradle.build.event.BuildEventsListenerRegistry
+import org.gradle.tooling.events.FinishEvent
+import org.gradle.tooling.events.OperationCompletionListener
+import org.gradle.tooling.events.task.TaskFailureResult
+import org.gradle.tooling.events.task.TaskFinishEvent
+import org.gradle.tooling.events.task.TaskSkippedResult
+import org.gradle.tooling.events.task.TaskSuccessResult
+import javax.inject.Inject
 import org.gradle.api.tasks.testing.Test
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
@@ -13,6 +23,44 @@ plugins {
     alias(libs.plugins.changelog) // Gradle Changelog Plugin
     alias(libs.plugins.qodana) // Gradle Qodana Plugin
     alias(libs.plugins.kover) // Gradle Kover Plugin
+}
+
+// Opt-in task completion evidence for the existing IDEA E2E invocation. The service
+// observes task outcomes without resolving configurations or altering dependencies.
+// Use the public build-event API, compatible with the configuration cache.
+abstract class E2eTaskTimingService : BuildService<BuildServiceParameters.None>, OperationCompletionListener {
+    override fun onFinish(event: FinishEvent) {
+        if (event !is TaskFinishEvent) return
+        val result = event.result
+        val outcome = when (result) {
+            is TaskSuccessResult -> when {
+                result.isFromCache -> "FROM_CACHE"
+                result.isUpToDate -> "UP_TO_DATE"
+                else -> "SUCCESS"
+            }
+            is TaskSkippedResult -> "SKIPPED"
+            is TaskFailureResult -> "FAILURE"
+            else -> "UNKNOWN"
+        }
+        val durationMs = result.endTime - result.startTime
+        println("ZMYBATIS_E2E_TASK task=${event.descriptor.taskPath} outcome=$outcome duration_ms=$durationMs")
+    }
+}
+
+abstract class E2eTaskTimingPlugin @Inject constructor(
+    private val events: BuildEventsListenerRegistry,
+) : Plugin<Project> {
+    override fun apply(project: Project) {
+        val listener = project.gradle.sharedServices.registerIfAbsent(
+            "zmybatisE2eTaskTiming",
+            E2eTaskTimingService::class.java,
+        ) {}
+        events.onTaskCompletion(listener)
+    }
+}
+
+if (providers.gradleProperty("zmybatisE2eTaskTiming").orNull == "true") {
+    apply<E2eTaskTimingPlugin>()
 }
 
 group = providers.gradleProperty("pluginGroup").get()
