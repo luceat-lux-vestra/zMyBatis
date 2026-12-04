@@ -190,7 +190,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME integrationTest --stacktrace 2>&1 | tee e2e.log
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true integrationTest --stacktrace 2>&1 | tee e2e.log
 
       - name: Surface real-database IDE diagnostics
         if: ${{ failure() && github.event_name != 'push' }}

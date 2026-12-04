@@ -128,15 +128,33 @@ private fun Finder.rawConfirmation(): UiComponent =
 class ZMyBatisStarterDriverE2ETest {
 
     private var testStartedAtNanos: Long = 0
+    private var timingScenario = ""
+    private var timingLaunch = 0
+
+    // Relative monotonic boundary markers, not overlapping duration estimates.
+    // IDs are checked-in method names and fixed phase literals, never UI/fixture data.
+    private fun phaseBoundary(phase: String) {
+        val elapsedMs = (System.nanoTime() - testStartedAtNanos) / 1_000_000
+        println("ZMYBATIS_E2E_PHASE scenario=$timingScenario launch=$timingLaunch phase=$phase elapsed_ms=$elapsedMs")
+    }
+
+    private fun beginIdeLaunch() {
+        timingLaunch++
+        phaseBoundary("launch_begin")
+    }
 
     @BeforeEach
     fun recordScenarioStart(testInfo: TestInfo) {
         testStartedAtNanos = System.nanoTime()
+        timingScenario = testInfo.testMethod.orElseThrow().name
+        timingLaunch = 0
+        phaseBoundary("scenario_begin")
         println("ZMYBATIS_E2E_TEST_START name=${testInfo.displayName}")
     }
 
     @AfterEach
     fun recordScenarioEnd(testInfo: TestInfo) {
+        phaseBoundary("scenario_end")
         val durationMs = (System.nanoTime() - testStartedAtNanos) / 1_000_000
         println("ZMYBATIS_E2E_TEST_END name=${testInfo.displayName} duration_ms=$durationMs")
     }
@@ -223,15 +241,21 @@ class ZMyBatisStarterDriverE2ETest {
     fun packagedPluginLoadsAndProductionServiceIsCallable(@TempDir tempDir: Path) {
         val projectDir = copySampleProject(tempDir.resolve("service-project"))
 
-        starterContext("production-service", projectDir)
+        val context = starterContext("production-service", projectDir)
+        beginIdeLaunch()
+        context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
 
                 // This is the shipping application service, reached over Driver JMX/RMI. No
                 // test-only production hook participates in the assertion.
                 assertTrue(service(ZMyBatisSettingsRemote::class).getAutoFormatSql())
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -241,17 +265,22 @@ class ZMyBatisStarterDriverE2ETest {
         val context = starterContext("action-zero-binding-postgresql", projectDir)
         writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
 
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(true)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("Query.xml")
                 ui.codeEditorForFile("Query.xml").clickOnPosition(2, 20)
@@ -295,7 +324,9 @@ class ZMyBatisStarterDriverE2ETest {
                     }
                 }
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -316,17 +347,22 @@ class ZMyBatisStarterDriverE2ETest {
         val context = starterContext("action-postgresql-large-mapper-persisted-target", projectDir)
         writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
 
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(false)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("LargeProjectMapper.xml")
                 ui.codeEditorForFile("LargeProjectMapper.xml").clickOnPosition(3, 40)
@@ -418,7 +454,9 @@ class ZMyBatisStarterDriverE2ETest {
                     "large-project bound execution must remain on the native Database Tools result path",
                 )
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -437,17 +475,22 @@ class ZMyBatisStarterDriverE2ETest {
         val context = starterContext("action-editor-popup-context", projectDir)
         writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
 
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(false)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("EditorPopupMapper.xml")
                 invokeZMyBatisFromEditorPopup(
@@ -534,7 +577,9 @@ class ZMyBatisStarterDriverE2ETest {
                     "editor popup bound execution must remain on the native Database Tools result path",
                 )
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -556,10 +601,13 @@ class ZMyBatisStarterDriverE2ETest {
         writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
         val configDir = context.paths.configDir
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver(commandLine = ::openTestCaseProjectWithPersistentPasswordSafe)
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
                 assertLoadedZMyBatisCandidate()
 
                 service(ZMyBatisSettingsRemote::class).apply {
@@ -567,7 +615,9 @@ class ZMyBatisStarterDriverE2ETest {
                     setSqlPreview(false)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("RestartLifecycleMapper.xml")
                 invokeZMyBatisFromEditorPopup(
@@ -615,7 +665,9 @@ class ZMyBatisStarterDriverE2ETest {
                     "first launch must complete through the native Database Tools result path",
                 )
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
 
         assertTrue(
             Files.isDirectory(configDir),
@@ -628,10 +680,13 @@ class ZMyBatisStarterDriverE2ETest {
         )
         assertRestartCredentialStorePersisted(configDir)
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver(commandLine = ::openTestCaseProjectWithPersistentPasswordSafe)
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
                 assertLoadedZMyBatisCandidate()
 
                 service(ZMyBatisSettingsRemote::class).apply {
@@ -717,7 +772,9 @@ class ZMyBatisStarterDriverE2ETest {
                     "reopened bound execution must not regress to a zMyBatis-owned result modal",
                 )
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -736,17 +793,22 @@ class ZMyBatisStarterDriverE2ETest {
         val context = starterContext("action-postgresql-prepared-multi-binding", projectDir)
         writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
 
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(true)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("PostgreSqlQuery.xml")
                 ui.codeEditorForFile("PostgreSqlQuery.xml").clickOnPosition(3, 20)
@@ -808,7 +870,9 @@ class ZMyBatisStarterDriverE2ETest {
                     "bound registered execution must not open the retired zMyBatis result modal",
                 )
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -827,17 +891,22 @@ class ZMyBatisStarterDriverE2ETest {
         val context = starterContext("action-postgresql-parameter-type", projectDir)
         writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
 
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(true)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("PostgreSqlParameterTypeQuery.xml")
                 ui.codeEditorForFile("PostgreSqlParameterTypeQuery.xml").clickOnPosition(3, 20)
@@ -895,7 +964,9 @@ class ZMyBatisStarterDriverE2ETest {
                     "parameterType-backed bound execution must not open the retired zMyBatis result modal",
                 )
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -914,17 +985,22 @@ class ZMyBatisStarterDriverE2ETest {
         val context = starterContext("action-postgresql-database-id", projectDir)
         writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
 
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(true)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("PostgreSqlDatabaseIdQuery.xml")
                 ui.codeEditorForFile("PostgreSqlDatabaseIdQuery.xml").clickOnPosition(3, 20)
@@ -967,7 +1043,9 @@ class ZMyBatisStarterDriverE2ETest {
                     }
                 }
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -985,17 +1063,22 @@ class ZMyBatisStarterDriverE2ETest {
         val context = starterContext("action-postgresql-mutation-approval", projectDir)
         writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
 
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(false)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("PostgreSqlMutationQuery.xml")
                 ui.codeEditorForFile("PostgreSqlMutationQuery.xml").clickOnPosition(3, 20)
@@ -1037,7 +1120,9 @@ class ZMyBatisStarterDriverE2ETest {
                     resultGridOpened,
                     "cancelling mandatory mutation approval must not execute the declared mutation",
                 )
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -1045,10 +1130,14 @@ class ZMyBatisStarterDriverE2ETest {
         val projectDir = copySampleProject(tempDir.resolve("action-provider-unsupported-project"))
         writeDirectJavaProviderMapper(projectDir)
 
-        starterContext("action-provider-unsupported", projectDir)
+        val context = starterContext("action-provider-unsupported", projectDir)
+        beginIdeLaunch()
+        context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
 
                 openFile("JavaProviderMapper.java")
                 ui.codeEditorForFile("JavaProviderMapper.java").clickOnPosition(7, 12)
@@ -1060,7 +1149,9 @@ class ZMyBatisStarterDriverE2ETest {
                     button("OK").click()
                 }
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     private fun assertNativePostgreSqlHistoryContainsAndExcludes(
@@ -1227,16 +1318,21 @@ class ZMyBatisStarterDriverE2ETest {
         val context = starterContext("action-raw-confirmation-postgresql", projectDir)
         writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(false)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("Query.xml")
                 ui.codeEditorForFile("Query.xml").clickOnPosition(2, 20)
@@ -1284,7 +1380,9 @@ class ZMyBatisStarterDriverE2ETest {
                     resultGridOpened,
                     "cancelling the mandatory raw-interpolation preview must not execute the query",
                 )
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -1299,16 +1397,21 @@ class ZMyBatisStarterDriverE2ETest {
         val cancelledSql = "SELECT 45001 AS RESULT_VALUE"
         val executedSql = "SELECT 45002 AS RESULT_VALUE"
 
+        beginIdeLaunch()
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(false)
                 }
 
+                phaseBoundary("datasource_begin")
                 createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                phaseBoundary("datasource_ready")
 
                 openFile("JavaRawQueryMapper.java")
                 ui.codeEditorForFile("JavaRawQueryMapper.java").clickOn("ping")
@@ -1386,7 +1489,9 @@ class ZMyBatisStarterDriverE2ETest {
                     }
                 }
                 ui.waitForNoOpenedDialogs()
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
 
         assertNativePostgreSqlHistoryContainsAndExcludes(
             configDir = context.paths.configDir,
@@ -1399,10 +1504,14 @@ class ZMyBatisStarterDriverE2ETest {
     fun registeredActionReachesProductionFailClosedPath(@TempDir tempDir: Path) {
         val projectDir = copySampleProject(tempDir.resolve("action-project"))
 
-        starterContext("action-no-datasource", projectDir)
+        val context = starterContext("action-no-datasource", projectDir)
+        beginIdeLaunch()
+        context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
+                phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
+                phaseBoundary("indicators_ready")
                 openFile("Query.xml")
 
                 ideFrame {
@@ -1416,7 +1525,9 @@ class ZMyBatisStarterDriverE2ETest {
                     }
                     waitForNoOpenedDialogs()
                 }
+                phaseBoundary("body_complete")
             }
+        phaseBoundary("ide_closed")
     }
 
     private fun openTestCaseProjectWithPersistentPasswordSafe(
