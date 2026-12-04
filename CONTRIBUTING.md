@@ -12,7 +12,7 @@ zMyBatis is a public Apache-2.0 repository. This document covers contribution me
 ## Branching and PRs
 
 - Branch from a freshly read `main` and record the base SHA for tracked hardening/architecture work.
-- Keep one independently reviewable purpose per PR.
+- Keep one independently reviewable purpose per PR. Follow the repository-local [EG-AI-001 execution policy](docs/engineering/agent-execution-policy.md) and [agent recovery](docs/engineering/agent-recovery.md) for authorization, checkpoints, and exact evidence.
 - `main` is squash-only. A prior PASS is invalid after any HEAD movement.
 - Treat same-repository and fork PR source as untrusted input for workflow authority decisions.
 
@@ -20,7 +20,7 @@ zMyBatis is a public Apache-2.0 repository. This document covers contribution me
 
 Run the narrowest evidence capable of falsifying the changed contract and record it in the PR description.
 
-- Documentation-only changes: when every changed file is `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, or a Markdown file under `docs/**`, the internal product jobs skip build/test/Qodana/Plugin Verifier work that cannot falsify a documentation-only diff, while `Lint workflows` and `Dependency Review` still run. The required `Merge Gate` remains present and passes only if all six component jobs succeed. If scope cannot be established, CI falls back to full validation. This scope decision is purely syntactic; reviewers remain responsible for checking that behavioral/contract claims match the implementation.
+- Documentation-only changes: use the narrow syntactic scope in `AGENTS.md` and the actual `.github/workflows/build.yml`. The canonical `.github/merge-gate-policy.yml` owns the component set: nine non-E2E components must succeed (including dependency submission validation and scope checks), and Starter / Driver E2E must be skipped for this scope. Product Build/Test/Qodana/Plugin Verifier work is non-applicable; Lint workflows and Dependency Review still run. Unknown scope restores ordinary validation. Documentation review still must establish claim correctness.
 - Product code: `./gradlew check`; `./gradlew buildPlugin`; `./gradlew verifyPlugin` when IntelliJ/Database API compatibility is plausibly affected.
 - Workflow/policy changes: `python3 .github/workflow-policy/test_policy.py`, `python3 .github/workflow-policy/test_live_settings.py`, and `python3 .github/workflow-policy/test_release_provenance.py` as applicable. The internal `Lint workflows` job additionally runs immutable-pin checks, trust-boundary checks, required-context/live-settings/release-provenance checks, actionlint, and zizmor.
 - Parsing/parameter/evaluation/rendering changes: add or update a falsifiable product contract test. See `docs/test-contracts.md`; the old template/debug tests were removed and must not be cited as evidence.

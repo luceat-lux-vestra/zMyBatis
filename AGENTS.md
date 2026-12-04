@@ -4,6 +4,10 @@ This is the authoritative engineering and review contract for zMyBatis. It disti
 **current enforced implementation** from the **zMyBatis 1.0 target**. Do not turn either one into a
 claim about the other without evidence.
 
+## Required agent execution authority
+
+Read and apply [EG-AI-001 execution policy](docs/engineering/agent-execution-policy.md) and [agent recovery](docs/engineering/agent-recovery.md) before non-trivial work. They own the shared authorization, bounded work-unit, checkpoint, CI observation, and exact-evidence lifecycle. This file owns zMyBatis product and engineering obligations; the checked-in merge-gate policy and live rulesets own native enforcement. Resolve actual contradictions before action. Independent owners reconcile their own refs and evidence; unrelated product work or an open PR is not, by itself, a reason to block a disjoint authorized unit.
+
 For pre-1.0 work:
 
 - [docs/product-contract.md](docs/product-contract.md) is the 1.0 product-policy authority;
@@ -185,7 +189,7 @@ Baseline evidence for ordinary code changes is selected by the changed contract 
 
 Leap evidence must be indexed by the maintained contract/domain boundary rather than by removed legacy class names. Historical legacy evidence may explain past decisions, but current product proof comes from maintained contract tests and packaged/runtime evidence.
 
-Documentation-only CI uses a deliberately narrow syntactic fast path when **every** changed file is one of `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, or a Markdown file under `docs/**`. This is not a semantic classifier and does not prove that a documentation claim is correct. In that case the internal `Build`, `Test`, `Inspect code`, and `Verify plugin` jobs keep their evidence slots but skip product/runtime work; `Lint workflows`, `Dependency submission PR validation`, and `Dependency Review` still execute, and the required `Merge Gate` succeeds only after all eight component jobs report success. E2E and CodeQL are not scheduled for that docs-only change. Any changed file outside the allowlist, or any inability to establish the changed-file set, restores the ordinary full validation path.
+Documentation-only CI uses a deliberately narrow syntactic fast path when **every** changed file is one of `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, or a Markdown file under `docs/**`. This is not a semantic classifier or product proof. Build, Test, Inspect code and Verify plugin retain successful non-applicable evidence slots without product/runtime work; PR scope, Qodana scope, Lint workflows, Dependency submission PR validation and Dependency Review retain their applicable checks. Merge Gate requires all nine non-E2E components to succeed and Starter / Driver E2E to be skipped for this scope. CodeQL is not scheduled for documentation-only changes. Unknown changed-file scope restores ordinary validation. Review documentation claims against actual source.
 
 Do not delete, ignore, soften, or bypass assertions/checks to obtain green CI. UNKNOWN/UNVERIFIED evidence is not a PASS.
 
@@ -215,7 +219,7 @@ The live ruleset has exactly one required context:
 
 - `Merge Gate`
 
-`Merge Gate` is the fail-closed aggregate in `.github/workflows/build.yml`. It succeeds only when the internal `Build`, `Test`, `Qodana scope`, `Inspect code`, `Dependency submission PR validation`, `Verify plugin`, `Lint workflows`, and `Dependency Review` jobs all conclude successfully. The live `main protection` ruleset enforces that context strictly together with squash-only linear history, required review-thread resolution, and no bypass actors. `.github/workflows/repository-settings-drift.yml` performs scheduled fail-closed live readback and also runs when its checked-in policy or audit implementation changes on main.
+`Merge Gate` is the fail-closed aggregate in `.github/workflows/build.yml`. The checked-in `.github/merge-gate-policy.yml` defines its nine non-E2E components (PR scope, Build, Test, Qodana scope, Inspect code, Dependency submission PR validation, Verify plugin, Lint workflows and Dependency Review) plus conditional Starter / Driver E2E. All nine must succeed; E2E must succeed when required and be skipped when non-applicable. The live `main protection` ruleset requires the aggregate with squash-only linear history, review-thread resolution and no bypass actors; `requireBranchUpToDate: false` means base advancement alone does not impose native strict freshness. This does not waive exact-composition or semantic-interaction proof under agent recovery. `.github/workflows/repository-settings-drift.yml` performs scheduled fail-closed live readback and runs when its checked-in policy or audit implementation changes on main.
 
 Workflow trust-boundary rules:
 
@@ -309,18 +313,7 @@ For Leap architecture work, additionally review dependency direction, whether a 
 
 A PASS applies only to the reviewed HEAD SHA. Any HEAD movement invalidates it. Merge by squash only after fresh HEAD/main readback and exact-head approval. Post-merge workflows are reserved for checks or actions that require merged/default-branch state; ordinary product validation is not repeated merely because main advanced.
 
-## Crash-recoverable agent work
-
-For non-trivial repository work that may span sessions, follow `docs/engineering/agent-recovery.md`.
-
-Current GitHub Issue/branch/commit/PR/check/review/merge state is authoritative for execution recovery. A durable Issue checkpoint is a compact resume hint only. At session start, discover any existing production PR first, fresh-read authoritative state, reconcile the checkpoint, and derive one safe next action before mutating.
-
-After a material external mutation, verify the resulting GitHub postcondition before advancing the checkpoint. If a response or session is lost, never blindly repeat the mutation merely because the checkpoint is behind. Re-read and classify the result as matching, stale-but-reconcilable, retryable-absent, conflicting, or `UNKNOWN`.
-
-Checkpoint updates must not move the production PR HEAD. Any actual HEAD movement invalidates prior exact-HEAD evidence under this repository's normal merge gate. Deliberately stale checkpoints are a test technique only; normal work updates the checkpoint after every verified durable boundary.
-
-
-### Native Database Tools UX parity
+## 12. Native Database Tools UX parity
 
 P5 human smoke treats the pre-Leap product workflow as the UX baseline while allowing presentation/UI improvements. Internal architecture may change, but it must not introduce user-visible execution surfaces merely to expose implementation details.
 
