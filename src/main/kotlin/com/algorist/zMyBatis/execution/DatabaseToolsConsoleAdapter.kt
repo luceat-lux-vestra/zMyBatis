@@ -439,6 +439,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             return
         }
         if (!preExecutionCheck()) {
+            LOG.warn("zMyBatis: native execution refused (stage=before-console-editor)")
             fail(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
             return
         }
@@ -517,6 +518,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             return
         }
         if (!preExecutionCheck()) {
+            LOG.warn("zMyBatis: native execution refused (stage=before-console-document-mutation)")
             try {
                 onFailure(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
             } finally {
@@ -577,6 +579,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 return
             }
             if (!preExecutionCheck()) {
+                LOG.warn("zMyBatis: native execution refused (stage=after-script-model)")
                 restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
                 onFailure(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
                 return
