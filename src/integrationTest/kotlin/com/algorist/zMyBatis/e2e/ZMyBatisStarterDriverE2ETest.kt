@@ -373,6 +373,7 @@ class ZMyBatisStarterDriverE2ETest {
                 }
 
                 phaseBoundary("datasource_begin")
+                reportDatabaseToolsFixtureModuleInventory()
                 preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
                 phaseBoundary("datasource_ready")
 
