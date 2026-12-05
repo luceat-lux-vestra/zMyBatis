@@ -215,22 +215,25 @@ class StarterDatabaseE2EIsolationContractTest {
         )
 
         assertTrue(
-            "restart must retain its credential-bearing setup instead of the no-auth fixture",
-            scenario.contains("createRestartCredentialDataSourceThroughDatabaseTools(projectDir)") &&
-                !scenario.contains("preparePostgreSqlFixtureThroughDatabaseToolsApi("),
+            "restart must use the common API fixture with an explicitly password-authenticated disposable role",
+            scenario.contains("RestartPostgreSqlCredential.create().use") &&
+                scenario.contains("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir, credential = credential)") &&
+                scenario.contains("assertRestartCredentialReopened(projectDir, exactPersistedSourceId, credential)") &&
+                !e2e.contains("createRestartCredentialDataSourceThroughDatabaseTools"),
+        )
+        val fixture = source(
+            "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/PostgreSqlStarterFixture.kt",
         )
         assertTrue(
-            "only restart may use the remaining credential setup helper",
-            e2e.split("createRestartCredentialDataSourceThroughDatabaseTools(projectDir)").size - 1 == 1,
-        )
-        val restartSetup = e2e.substringAfter("private fun Driver.createRestartCredentialDataSourceThroughDatabaseTools(")
-            .substringBefore("@Test")
-        assertTrue(
-            "restart setup must actually supply credentials and verify persisted identity",
-            restartSetup.contains("@accessiblename='User:'") &&
-                restartSetup.contains("@accessiblename='Password:'") &&
-                restartSetup.contains("readPostgreSqlDataSourceId(projectDir)") &&
-                !restartSetup.contains("setAuthProviderId"),
+            "restart fixture must use persistent credentials and real authentication negative controls",
+            fixture.contains("setPasswordStorage") &&
+                fixture.contains("valueOf(\"PERSIST\")") &&
+                fixture.contains("store.setPassword(dataSource") &&
+                fixture.contains("getPasswordAsString() == credential.password") &&
+                fixture.contains("setOf(\"28P01\")") &&
+                fixture.contains("reject(null,") &&
+                fixture.contains("DROP ROLE") &&
+                e2e.contains("WHERE current_user = '\$POSTGRES_RESTART_USER'"),
         )
 
         val credentialPolicyStart = e2e.indexOf(

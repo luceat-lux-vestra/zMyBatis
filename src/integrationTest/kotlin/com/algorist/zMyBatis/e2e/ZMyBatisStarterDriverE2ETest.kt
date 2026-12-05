@@ -11,12 +11,8 @@ import com.intellij.driver.sdk.ui.Finder
 import com.intellij.driver.sdk.ui.components.ComponentData
 import com.intellij.driver.sdk.ui.components.UiComponent
 import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
-import com.intellij.driver.sdk.ui.components.common.databaseToolWindow
 import com.intellij.driver.sdk.ui.components.common.ideFrame
-import com.intellij.driver.sdk.ui.components.ultimate.dataSourcesAndDriversDialog
-import com.intellij.driver.sdk.ui.components.elements.JListUiComponent
 import com.intellij.driver.sdk.ui.components.elements.accessibleTable
-import com.intellij.driver.sdk.ui.components.elements.actionButton
 import com.intellij.driver.sdk.ui.components.elements.button
 import com.intellij.driver.sdk.ui.components.elements.dialog
 import com.intellij.driver.sdk.ui.components.elements.isDialogOpened
@@ -582,197 +578,203 @@ class ZMyBatisStarterDriverE2ETest {
 
     @Test
     fun restartedIdeReusesSameStarterConfigAndExactCandidateForPersistedExecution(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-restart-persisted-target-project"))
-        val firstZeroResult = 7401L
-        val reopenedZeroResult = 7402L
-        val boundInput = 41L
-        val boundDelta = 1L
-        writeRestartLifecycleMapperProject(
-            projectDir = projectDir,
-            firstZeroResult = firstZeroResult,
-            reopenedZeroResult = reopenedZeroResult,
-            boundDelta = boundDelta,
-        )
+        RestartPostgreSqlCredential.create().use { credential ->
+            val projectDir = copySampleProject(tempDir.resolve("action-restart-persisted-target-project"))
+            val firstZeroResult = 7401L
+            val reopenedZeroResult = 7402L
+            val boundInput = 41L
+            val boundDelta = 1L
+            writeRestartLifecycleMapperProject(
+                projectDir = projectDir,
+                firstZeroResult = firstZeroResult,
+                reopenedZeroResult = reopenedZeroResult,
+                boundDelta = boundDelta,
+            )
 
-        val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
-        val context = starterContext("action-restart-persisted-target", projectDir)
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
-        val configDir = context.paths.configDir
+            val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
+            val context = starterContext("action-restart-persisted-target", projectDir)
+            writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
+            val configDir = context.paths.configDir
+            var persistedSourceId: String? = null
 
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver(commandLine = ::openTestCaseProjectWithPersistentPasswordSafe)
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-                assertLoadedZMyBatisCandidate()
+            beginIdeLaunch()
+            context
+                .runIdeWithDriver(commandLine = ::openTestCaseProjectWithPersistentPasswordSafe)
+                .useDriverAndCloseIde {
+                    phaseBoundary("driver_connected")
+                    waitForIndicators(5.minutes)
+                    phaseBoundary("indicators_ready")
+                    assertLoadedZMyBatisCandidate()
 
-                service(ZMyBatisSettingsRemote::class).apply {
-                    setAutoFormatSql(false)
-                    setSqlPreview(false)
+                    service(ZMyBatisSettingsRemote::class).apply {
+                        setAutoFormatSql(false)
+                        setSqlPreview(false)
+                    }
+
+                    phaseBoundary("datasource_begin")
+                    persistedSourceId = preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir, credential = credential)
+                    phaseBoundary("datasource_ready")
+
+                    openFile("RestartLifecycleMapper.xml")
+                    invokeZMyBatisFromEditorPopup(
+                        fileName = "RestartLifecycleMapper.xml",
+                        statementMarker = "beforeRestart",
+                    )
+
+                    waitFor(
+                        message = "restart lifecycle first-launch target chooser or explicit zMyBatis refusal",
+                        timeout = 30.seconds,
+                    ) {
+                        openZMyBatisExecutionFailureTitle() != null ||
+                            ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+                    }
+                    assertNoZMyBatisExecutionFailure("restart lifecycle first-launch invocation")
+                    assertTrue(
+                        ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) },
+                        "first launch must select the exact datasource/schema target",
+                    )
+
+                    val dataSourceList = ui.popup().list()
+                    dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+                    dataSourceList.setFocus()
+                    dataSourceList.keyboard { right() }
+                    waitFor("restart lifecycle explicit public schema submenu", timeout = 3.minutes) {
+                        ui.popups().list().last().hasText("public")
+                    }
+                    ui.popups().list().last().waitOneText("public").click()
+
+                    waitFor(
+                        message = "restart lifecycle first-launch native result or explicit zMyBatis refusal",
+                        timeout = 2.minutes,
+                    ) {
+                        nativeResultContains(firstZeroResult.toString()) ||
+                            databaseCredentialsPromptOpened() ||
+                            openZMyBatisExecutionFailureTitle() != null
+                    }
+                    assertNoZMyBatisExecutionFailure("restart lifecycle first-launch delivery")
+                    assertFalse(
+                        databaseCredentialsPromptOpened(),
+                        "password-authenticated restart fixture must not require interactive Database Tools credentials",
+                    )
+                    assertTrue(
+                        nativeResultContains(firstZeroResult.toString()),
+                        "first launch must complete through the native Database Tools result path",
+                    )
+                    ui.waitForNoOpenedDialogs()
+                    phaseBoundary("body_complete")
                 }
+            phaseBoundary("ide_closed")
 
-                phaseBoundary("datasource_begin")
-                createRestartCredentialDataSourceThroughDatabaseTools(projectDir)
-                phaseBoundary("datasource_ready")
+            assertTrue(
+                Files.isDirectory(configDir),
+                "Starter config must survive the first clean IDE shutdown for the reopen proof",
+            )
+            assertEquals(
+                configDir,
+                context.paths.configDir,
+                "the second launch must reuse the exact same Starter config directory",
+            )
+            assertRestartCredentialStorePersisted(configDir)
+            val exactPersistedSourceId = checkNotNull(persistedSourceId)
+            assertEquals(exactPersistedSourceId, readPostgreSqlDataSourceId(projectDir))
 
-                openFile("RestartLifecycleMapper.xml")
-                invokeZMyBatisFromEditorPopup(
-                    fileName = "RestartLifecycleMapper.xml",
-                    statementMarker = "beforeRestart",
-                )
+            beginIdeLaunch()
+            context
+                .runIdeWithDriver(commandLine = ::openTestCaseProjectWithPersistentPasswordSafe)
+                .useDriverAndCloseIde {
+                    phaseBoundary("driver_connected")
+                    waitForIndicators(5.minutes)
+                    phaseBoundary("indicators_ready")
+                    assertLoadedZMyBatisCandidate()
 
-                waitFor(
-                    message = "restart lifecycle first-launch target chooser or explicit zMyBatis refusal",
-                    timeout = 30.seconds,
-                ) {
-                    openZMyBatisExecutionFailureTitle() != null ||
-                        ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+                    service(ZMyBatisSettingsRemote::class).apply {
+                        setAutoFormatSql(false)
+                        setSqlPreview(false)
+                    }
+
+                    assertRestartCredentialReopened(projectDir, exactPersistedSourceId, credential)
+                    openFile("RestartLifecycleMapper.xml")
+                    invokeZMyBatisFromEditorPopup(
+                        fileName = "RestartLifecycleMapper.xml",
+                        statementMarker = "afterRestart",
+                    )
+
+                    waitFor(
+                        message = "restart lifecycle reopened zero-binding result, unexpected chooser, or explicit refusal",
+                        timeout = 2.minutes,
+                    ) {
+                        nativeResultContains(reopenedZeroResult.toString()) ||
+                            ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
+                            databaseCredentialsPromptOpened() ||
+                            openZMyBatisExecutionFailureTitle() != null
+                    }
+                    assertNoZMyBatisExecutionFailure("restart lifecycle reopened zero-binding invocation")
+                    assertFalse(
+                        databaseCredentialsPromptOpened(),
+                        "reopened execution must not depend on session-only Database Tools credentials",
+                    )
+                    assertFalse(
+                        ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) },
+                        "persisted target must survive close/reopen without asking for datasource/schema again",
+                    )
+                    assertTrue(
+                        nativeResultContains(reopenedZeroResult.toString()),
+                        "reopened zero-binding execution must produce a fresh native result",
+                    )
+                    ui.waitForNoOpenedDialogs()
+
+                    invokeZMyBatisFromEditorPopup(
+                        fileName = "RestartLifecycleMapper.xml",
+                        statementMarker = "boundValue",
+                    )
+
+                    waitFor(
+                        message = "restart lifecycle reopened bound parameter dialog, unexpected chooser, or explicit refusal",
+                        timeout = 90.seconds,
+                    ) {
+                        ui.isDialogOpened("//div[@title='$PARAMETER_DIALOG_TITLE']") ||
+                            ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
+                            databaseCredentialsPromptOpened() ||
+                            openZMyBatisExecutionFailureTitle() != null
+                    }
+                    assertNoZMyBatisExecutionFailure("restart lifecycle reopened bound invocation")
+                    assertFalse(
+                        databaseCredentialsPromptOpened(),
+                        "reopened bound execution must not require interactive Database Tools credentials",
+                    )
+                    assertTrue(
+                        ui.isDialogOpened("//div[@title='$PARAMETER_DIALOG_TITLE']"),
+                        "reopened bound execution must reach parameter input on the persisted target",
+                    )
+                    assertFalse(
+                        ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) },
+                        "reopened bound execution must not silently switch or reselect the persisted target",
+                    )
+
+                    submitSingleParameterDialogValue(boundInput.toString())
+
+                    val expectedBoundResult = (boundInput + boundDelta).toString()
+                    waitFor(
+                        message = "restart lifecycle reopened bound native result or explicit zMyBatis refusal",
+                        timeout = 2.minutes,
+                    ) {
+                        nativeResultContains(expectedBoundResult) ||
+                            openZMyBatisExecutionFailureTitle() != null
+                    }
+                    assertNoZMyBatisExecutionFailure("restart lifecycle reopened bound delivery")
+                    assertTrue(
+                        nativeResultContains(expectedBoundResult),
+                        "reopened bound execution must land in the native Database Tools result path",
+                    )
+                    assertFalse(
+                        ui.isDialogOpened("//div[@title='zMyBatis: Query Result']"),
+                        "reopened bound execution must not regress to a zMyBatis-owned result modal",
+                    )
+                    ui.waitForNoOpenedDialogs()
+                    phaseBoundary("body_complete")
                 }
-                assertNoZMyBatisExecutionFailure("restart lifecycle first-launch invocation")
-                assertTrue(
-                    ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) },
-                    "first launch must select the exact datasource/schema target",
-                )
-
-                val dataSourceList = ui.popup().list()
-                dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
-                dataSourceList.setFocus()
-                dataSourceList.keyboard { right() }
-                waitFor("restart lifecycle explicit public schema submenu", timeout = 3.minutes) {
-                    ui.popups().list().last().hasText("public")
-                }
-                ui.popups().list().last().waitOneText("public").click()
-
-                waitFor(
-                    message = "restart lifecycle first-launch native result or explicit zMyBatis refusal",
-                    timeout = 2.minutes,
-                ) {
-                    nativeResultContains(firstZeroResult.toString()) ||
-                        databaseCredentialsPromptOpened() ||
-                        openZMyBatisExecutionFailureTitle() != null
-                }
-                assertNoZMyBatisExecutionFailure("restart lifecycle first-launch delivery")
-                assertFalse(
-                    databaseCredentialsPromptOpened(),
-                    "trust-backed PostgreSQL fixture must not require interactive Database Tools credentials",
-                )
-                assertTrue(
-                    nativeResultContains(firstZeroResult.toString()),
-                    "first launch must complete through the native Database Tools result path",
-                )
-                ui.waitForNoOpenedDialogs()
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
-
-        assertTrue(
-            Files.isDirectory(configDir),
-            "Starter config must survive the first clean IDE shutdown for the reopen proof",
-        )
-        assertEquals(
-            configDir,
-            context.paths.configDir,
-            "the second launch must reuse the exact same Starter config directory",
-        )
-        assertRestartCredentialStorePersisted(configDir)
-
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver(commandLine = ::openTestCaseProjectWithPersistentPasswordSafe)
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-                assertLoadedZMyBatisCandidate()
-
-                service(ZMyBatisSettingsRemote::class).apply {
-                    setAutoFormatSql(false)
-                    setSqlPreview(false)
-                }
-
-                openFile("RestartLifecycleMapper.xml")
-                invokeZMyBatisFromEditorPopup(
-                    fileName = "RestartLifecycleMapper.xml",
-                    statementMarker = "afterRestart",
-                )
-
-                waitFor(
-                    message = "restart lifecycle reopened zero-binding result, unexpected chooser, or explicit refusal",
-                    timeout = 2.minutes,
-                ) {
-                    nativeResultContains(reopenedZeroResult.toString()) ||
-                        ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
-                        databaseCredentialsPromptOpened() ||
-                        openZMyBatisExecutionFailureTitle() != null
-                }
-                assertNoZMyBatisExecutionFailure("restart lifecycle reopened zero-binding invocation")
-                assertFalse(
-                    databaseCredentialsPromptOpened(),
-                    "reopened execution must not depend on session-only Database Tools credentials",
-                )
-                assertFalse(
-                    ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) },
-                    "persisted target must survive close/reopen without asking for datasource/schema again",
-                )
-                assertTrue(
-                    nativeResultContains(reopenedZeroResult.toString()),
-                    "reopened zero-binding execution must produce a fresh native result",
-                )
-                ui.waitForNoOpenedDialogs()
-
-                invokeZMyBatisFromEditorPopup(
-                    fileName = "RestartLifecycleMapper.xml",
-                    statementMarker = "boundValue",
-                )
-
-                waitFor(
-                    message = "restart lifecycle reopened bound parameter dialog, unexpected chooser, or explicit refusal",
-                    timeout = 90.seconds,
-                ) {
-                    ui.isDialogOpened("//div[@title='$PARAMETER_DIALOG_TITLE']") ||
-                        ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
-                        databaseCredentialsPromptOpened() ||
-                        openZMyBatisExecutionFailureTitle() != null
-                }
-                assertNoZMyBatisExecutionFailure("restart lifecycle reopened bound invocation")
-                assertFalse(
-                    databaseCredentialsPromptOpened(),
-                    "reopened bound execution must not require interactive Database Tools credentials",
-                )
-                assertTrue(
-                    ui.isDialogOpened("//div[@title='$PARAMETER_DIALOG_TITLE']"),
-                    "reopened bound execution must reach parameter input on the persisted target",
-                )
-                assertFalse(
-                    ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) },
-                    "reopened bound execution must not silently switch or reselect the persisted target",
-                )
-
-                submitSingleParameterDialogValue(boundInput.toString())
-
-                val expectedBoundResult = (boundInput + boundDelta).toString()
-                waitFor(
-                    message = "restart lifecycle reopened bound native result or explicit zMyBatis refusal",
-                    timeout = 2.minutes,
-                ) {
-                    nativeResultContains(expectedBoundResult) ||
-                        openZMyBatisExecutionFailureTitle() != null
-                }
-                assertNoZMyBatisExecutionFailure("restart lifecycle reopened bound delivery")
-                assertTrue(
-                    nativeResultContains(expectedBoundResult),
-                    "reopened bound execution must land in the native Database Tools result path",
-                )
-                assertFalse(
-                    ui.isDialogOpened("//div[@title='zMyBatis: Query Result']"),
-                    "reopened bound execution must not regress to a zMyBatis-owned result modal",
-                )
-                ui.waitForNoOpenedDialogs()
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
+            phaseBoundary("ide_closed")
+        }
     }
 
     @Test
@@ -1178,109 +1180,6 @@ class ZMyBatisStarterDriverE2ETest {
             "cancelled direct-Java raw SQL must not enter native Database Tools history; " +
                 "historyFiles=$historyFiles",
         )
-    }
-
-    /**
-     * #582: a configured datasource is a test precondition, not a UI workflow.
-     * Reuse the existing locally pinned JDBC driver fixture (also used by the
-     * working DataGrip E2E) and bind it through Database Tools' own manager.
-     *
-     * Reference: DDEV's automatic datasource configuration and introspection
-     * (ddev/ddev-intellij-plugin b1badb9dc45f6710aa47605efa902bc9ee6950fb).
-     * LocalDataSourceManager.addDataSource and the native driver/session path
-     * are already exercised by NativePostgreSqlMaterializationRuntimeTest.
-     * The Driver transport can invoke suspend methods; keep introspection
-     * off the EDT and outside all locks. Do not write synthetic model XML.
-     */
-    // Credential persistence is a separate restart obligation, not a no-auth fixture.
-    // TODO(#582): migrate this last setup after the real credential registration API is verified.
-    private fun Driver.createRestartCredentialDataSourceThroughDatabaseTools(projectDir: Path): String {
-        ideFrame {
-            invokeAction("ActivateDatabaseToolWindow", now = false)
-            databaseToolWindow {
-                actionButton {
-                    and(byClass("ActionButton"), byAccessibleName("New"))
-                }.performAction()
-            }
-
-            val addList = ui.popup().list()
-            addList.waitOneText(
-                "Data Source",
-                message = "Database Tools New menu must expose Data Source",
-                timeout = 30.seconds,
-            ).click()
-            // The pinned user driver is already visible in the datasource submenu.
-            // The list model can expose offscreen/stale rows, so select a rendered
-            // text point on exactly one showing, enabled list, without scrolling.
-            val driverSelection = waitFor(
-                message = "unique visible pinned PostgreSQL datasource driver",
-                timeout = 30.seconds,
-                getter = {
-                    ui.xx(
-                        "//div[@class='HeavyWeightWindow']//div[" +
-                            "@javaclass='javax.swing.JList' or " +
-                            "contains(@classhierarchy, 'javax.swing.JList ') or " +
-                            "contains(@classhierarchy, ' javax.swing.JList ')]",
-                        JListUiComponent::class.java,
-                    ).list()
-                        .filter { list -> list.component.isShowing() && list.isEnabled() }
-                        .flatMap { list ->
-                            list.getAllTexts()
-                                .filter { it.text == POSTGRES_E2E_DRIVER_NAME }
-                                .map { text -> list to text }
-                        }
-                },
-                checker = { it.size == 1 },
-            ).single()
-            check(driverSelection.first.component.isShowing() && driverSelection.first.isEnabled()) {
-                "Pinned PostgreSQL driver list must still be actionable before selection"
-            }
-            driverSelection.second.click()
-
-            dataSourcesAndDriversDialog {
-                textField(
-                    "//div[contains(@visible_text, 'jdbc:postgresql:')]",
-                ).text = "jdbc:postgresql://127.0.0.1:5432/zmybatis?user=zmybatis"
-
-                textField(
-                    "//div[@accessiblename='User:' and @class='JBTextField']",
-                ).text = "zmybatis"
-                textField(
-                    "//div[@accessiblename='Password:' and @class='JBPasswordField']",
-                ).text = "zmybatis"
-
-                // Persist the configured datasource directly. Connectivity is proven by the
-                // downstream packaged zMyBatis execution against native Database Tools results
-                // and history, which is stronger product evidence than Database Tools' separate
-                // asynchronous Test Connection UI lifecycle.
-                okButton.click()
-            }
-        }
-        waitFor("Data Sources and Drivers dialog is closed", timeout = 30.seconds) {
-            !ui.isDialogOpened("//div[@title='Data Sources and Drivers']")
-        }
-
-        waitFor("Database Tools-created PostgreSQL datasource persisted", timeout = 30.seconds) {
-            runCatching { readPostgreSqlDataSourceId(projectDir) }.isSuccess
-        }
-        val dataSourceId = readPostgreSqlDataSourceId(projectDir)
-
-        ideFrame {
-            invokeAction("ActivateDatabaseToolWindow", now = false)
-            databaseToolWindow {
-                waitFor("DatabaseView.Refresh is accepted", timeout = 30.seconds) {
-                    runCatching {
-                        driver.invokeAction(
-                            "DatabaseView.Refresh",
-                            now = false,
-                            component = component,
-                        )
-                        true
-                    }.getOrDefault(false)
-                }
-            }
-        }
-        return dataSourceId
     }
 
     @Test
@@ -1865,9 +1764,9 @@ class ZMyBatisStarterDriverE2ETest {
             """
             <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
             <mapper namespace="fixture.RestartLifecycleMapper">
-            <select id="beforeRestart">SELECT $firstZeroResult AS RESULT_VALUE</select>
-            <select id="afterRestart">SELECT $reopenedZeroResult AS RESULT_VALUE</select>
-            <select id="boundValue">SELECT #{value,jdbcType=BIGINT}::BIGINT + $boundDelta AS RESULT_VALUE</select>
+            <select id="beforeRestart">SELECT $firstZeroResult AS RESULT_VALUE WHERE current_user = '$POSTGRES_RESTART_USER'</select>
+            <select id="afterRestart">SELECT $reopenedZeroResult AS RESULT_VALUE WHERE current_user = '$POSTGRES_RESTART_USER'</select>
+            <select id="boundValue">SELECT #{value,jdbcType=BIGINT}::BIGINT + $boundDelta AS RESULT_VALUE WHERE current_user = '$POSTGRES_RESTART_USER'</select>
             </mapper>
             """.trimIndent(),
         )

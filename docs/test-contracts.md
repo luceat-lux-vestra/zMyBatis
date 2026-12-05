@@ -177,9 +177,7 @@ schema, and the persisted datasource UUID and driver reference must match. Host-
 mapper action, target chooser, preview/approval, native result, history and shutdown assertions
 remain in the individual scenarios. The profile is test infrastructure, not a user-required
 custom driver. Shared provisioning does not replace independent actual host execution evidence.
-The trust-backed ordinary fixture uses no interactive authentication; the restart test separately
-retains its credential-bearing setup and Linux KeePass readback until the real credential
-registration path is migrated. No-auth is not evidence of credential persistence.
+The trust-backed ordinary fixture uses no interactive authentication; the restart test uses the same fixture in persistent credential mode, a scoped password-authenticated role with negative controls, and Linux KeePass plus reopened Database Tools readback. No-auth is not evidence of credential persistence.
 
 ## Separate DataGrip host evidence boundary
 

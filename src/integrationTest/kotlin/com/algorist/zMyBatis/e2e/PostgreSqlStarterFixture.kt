@@ -12,6 +12,11 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.sql.Connection
+import java.sql.SQLException
+import java.util.Properties
+import java.util.UUID
+import org.postgresql.Driver as PostgreSqlDriver
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -19,6 +24,8 @@ import kotlin.time.Duration.Companion.seconds
 internal const val POSTGRES_E2E_DRIVER_ID = "zmybatis-postgresql-fixture"
 internal const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis PostgreSQL fixture"
 internal const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
+internal const val POSTGRES_RESTART_USER = "zmybatis_restart"
+private const val POSTGRES_E2E_URL = "jdbc:postgresql://127.0.0.1:5432/zmybatis"
 
 // Test-only Driver proxies for the live datasource/schema model the shipping resolver reads.
 // Module ownership verified in actual IU-263.7307.353, CI 47512337981 / job 145650730783.
@@ -49,6 +56,9 @@ interface FixtureLocalDataSource {
     fun setUrlSmart(url: String)
     fun setUsername(username: String)
     fun setAuthProviderId(authProviderId: String)
+    fun getAuthProviderId(): String
+    fun setPasswordStorage(storage: FixturePasswordStorage)
+    fun getPasswordStorage(): FixturePasswordStorage
     fun setAutoSynchronize(enabled: Boolean)
     fun setWorkingDir(path: String)
 }
@@ -114,11 +124,148 @@ interface FixtureDasNamespace {
     fun getName(): String
 }
 
+// LocalDataSource.Storage lives with LocalDataSource; the two credential API
+// owners are generated from the actual SDK JARs by the integration-test build.
+@Remote("com.intellij.database.dataSource.LocalDataSource\$Storage", plugin = "com.intellij.database/intellij.database.core.impl")
+interface FixturePasswordStorage {
+    fun name(): String
+}
+
+@Remote("com.intellij.database.dataSource.LocalDataSource\$Storage", plugin = "com.intellij.database/intellij.database.core.impl")
+interface FixturePasswordStorageUtility {
+    fun valueOf(name: String): FixturePasswordStorage
+}
+
+@Remote("com.intellij.credentialStore.OneTimeString")
+interface FixtureOneTimeString
+
+@Remote("com.intellij.database.access.DatabaseCredentials", plugin = FIXTURE_DATABASE_CREDENTIALS_MODULE)
+interface FixtureDatabaseCredentialsUtility {
+    fun getInstance(): FixtureDatabaseCredentials
+}
+
+@Remote("com.intellij.database.access.DatabaseCredentials", plugin = FIXTURE_DATABASE_CREDENTIALS_MODULE)
+interface FixtureDatabaseCredentials {
+    fun setPassword(source: FixtureLocalDataSource, password: FixtureOneTimeString)
+}
+
+@Remote("com.intellij.database.dataSource.DatabaseCredentialsAuthProvider", plugin = FIXTURE_DATABASE_AUTH_PROVIDER_MODULE)
+interface FixtureDatabaseCredentialsAuthProvider {
+    fun getCredentials(source: FixtureLocalDataSource): FixtureCredentials?
+}
+
+@Remote("com.intellij.credentialStore.Credentials")
+interface FixtureCredentials {
+    fun getPasswordAsString(): String?
+}
+
+// Only the restart case uses this disposable non-superuser. CI installs a
+// first-match SCRAM HBA rule for this role; the ordinary fixtures remain trust.
+// A correct and two negative JDBC controls prove actual password dependency.
+internal class RestartPostgreSqlCredential private constructor(internal val password: String) : AutoCloseable {
+    override fun close() {
+        adminConnection().use { connection ->
+            connection.createStatement().use { it.execute("DROP ROLE $POSTGRES_RESTART_USER") }
+        }
+    }
+
+    companion object {
+        private fun connect(user: String, password: String?): Connection {
+            val properties = Properties().apply {
+                setProperty("user", user)
+                if (password != null) setProperty("password", password)
+            }
+            return checkNotNull(PostgreSqlDriver().connect(POSTGRES_E2E_URL, properties))
+        }
+
+        private fun adminConnection() = connect("zmybatis", null)
+
+        fun create(): RestartPostgreSqlCredential {
+            val password = System.getenv("ZMYBATIS_RESTART_FIXTURE_PASSWORD")
+                ?: UUID.randomUUID().toString().replace("-", "")
+            check(password.matches(Regex("[0-9a-f]{32}"))) {
+                "Restart fixture password must be a disposable synthetic hexadecimal value"
+            }
+            adminConnection().use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.execute("SET password_encryption = 'scram-sha-256'")
+                    try {
+                        statement.execute(
+                            "CREATE ROLE $POSTGRES_RESTART_USER LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE " +
+                                "NOREPLICATION PASSWORD '$password'",
+                        )
+                    } catch (failure: SQLException) {
+                        // Do not print the password-bearing DDL or attach its exception.
+                        error("Cannot create isolated restart fixture role; SQLSTATE=" + failure.sqlState)
+                    }
+                }
+            }
+            val credential = RestartPostgreSqlCredential(password)
+            try {
+                fun reject(candidate: String?, expectedStates: Set<String>) {
+                    try {
+                        connect(POSTGRES_RESTART_USER, candidate).use {
+                            error("Restart fixture accepted an invalid or missing password; check the scoped SCRAM HBA rule")
+                        }
+                    } catch (failure: SQLException) {
+                        check(failure.sqlState in expectedStates) {
+                            "Expected authentication failure, got SQLSTATE=" + failure.sqlState
+                        }
+                    }
+                }
+                reject(if (password == "0".repeat(32)) "1".repeat(32) else "0".repeat(32), setOf("28P01"))
+                reject(null, setOf("28P01", "08004"))
+                connect(POSTGRES_RESTART_USER, password).use { connection ->
+                    connection.createStatement().use { statement ->
+                        statement.executeQuery("SELECT current_user").use { rows ->
+                            check(rows.next() && rows.getString(1) == POSTGRES_RESTART_USER && !rows.next())
+                        }
+                    }
+                }
+                println("ZMYBATIS_E2E_RESTART_AUTH result=correct_password_pass_wrong_and_missing_rejected")
+                return credential
+            } catch (failure: Throwable) {
+                runCatching { credential.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            }
+        }
+    }
+}
+
+private fun Driver.assertRestartCredentialReadback(source: FixtureLocalDataSource, credential: RestartPostgreSqlCredential) {
+    check(source.getAuthProviderId() == "user-pass") { "Restart fixture must use Database Tools credentials auth" }
+    check(source.getPasswordStorage().name() == "PERSIST") { "Restart fixture must use persistent password storage" }
+    val stored = utility(FixtureDatabaseCredentialsAuthProvider::class).getCredentials(source)
+    check(stored?.getPasswordAsString() == credential.password) {
+        "Database Tools credential readback must match the disposable restart credential"
+    }
+}
+
+internal fun Driver.assertRestartCredentialReopened(
+    projectDir: Path,
+    expectedId: String,
+    credential: RestartPostgreSqlCredential,
+) = withContext {
+    val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(singleProject())
+    val sources = waitFor(
+        message = "restart: exact persisted Database Tools datasource is loaded",
+        timeout = 30.seconds,
+        getter = { facade.getDataSources().filter { it.getName() == POSTGRES_E2E_DATA_SOURCE_NAME } },
+        checker = { it.size == 1 },
+    )
+    val source = cast(checkNotNull(sources.single().getDelegateDataSource()), FixtureLocalDataSource::class)
+    check(source.getUniqueId() == expectedId)
+    check(readPostgreSqlDataSourceId(projectDir) == expectedId)
+    assertRestartCredentialReadback(source, credential)
+    println("ZMYBATIS_E2E_RESTART_AUTH phase=reopened_credential_readback_pass")
+}
+
 internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     projectDir: Path,
     driverId: String = POSTGRES_E2E_DRIVER_ID,
     dataSourceName: String = POSTGRES_E2E_DATA_SOURCE_NAME,
-) = withContext {
+    credential: RestartPostgreSqlCredential? = null,
+): String = withContext {
     val project = singleProject()
     val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
     val manager = utility(FixtureLocalDataSourceManagerUtility::class).getInstance(project)
@@ -143,16 +290,28 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
             setDatabaseDriver(configuredDriver)
             check(getDatabaseDriver().getId() == driverId)
             setDriverClass("org.postgresql.Driver")
-            setUrlSmart("jdbc:postgresql://127.0.0.1:5432/zmybatis?user=zmybatis")
-            setUsername("zmybatis")
-            // The disposable CI PostgreSQL listener is trust-authenticated.
-            // The restart/password-safe scenario deliberately retains its credential path.
-            setAuthProviderId("no-auth")
+            setUrlSmart(if (credential == null) "$POSTGRES_E2E_URL?user=zmybatis" else POSTGRES_E2E_URL)
+            setUsername(if (credential == null) "zmybatis" else POSTGRES_RESTART_USER)
+            setAuthProviderId(if (credential == null) "no-auth" else "user-pass")
+            if (credential != null) {
+                setPasswordStorage(utility(FixturePasswordStorageUtility::class).valueOf("PERSIST"))
+            }
             setWorkingDir(projectDir.toAbsolutePath().toString())
-            setAutoSynchronize(true)
+            // Do not begin automatic introspection before the password is stored.
+            setAutoSynchronize(credential == null)
             manager.addDataSource(this)
-            manager.fireDataSourceUpdated(this)
+            if (credential == null) manager.fireDataSourceUpdated(this)
         }
+    }
+    if (credential != null) {
+        val store = utility(FixtureDatabaseCredentialsUtility::class).getInstance()
+        store.setPassword(dataSource, new(FixtureOneTimeString::class, credential.password))
+        assertRestartCredentialReadback(dataSource, credential)
+        withContext(OnDispatcher.EDT) {
+            dataSource.setAutoSynchronize(true)
+            manager.fireDataSourceUpdated(dataSource)
+        }
+        println("ZMYBATIS_E2E_RESTART_AUTH phase=registration_readback_pass")
     }
     val fixtureId = checkNotNull(dataSource.getUniqueId()) { "Fixture datasource must have a stable UUID" }
     check(fixtureId.isNotBlank()) { "Fixture datasource UUID must not be blank" }
@@ -205,6 +364,7 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
         Files.isRegularFile(file) && readPostgreSqlDataSourceId(projectDir, driverId, dataSourceName) == fixtureId
     }
     println("ZMYBATIS_E2E_FIXTURE phase=identity_persisted")
+    fixtureId
 }
 
 internal fun readPostgreSqlDataSourceId(
