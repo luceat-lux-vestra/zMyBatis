@@ -2,10 +2,13 @@ package com.algorist.zMyBatis.e2e
 
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
+import com.intellij.driver.client.utility
 import com.intellij.driver.model.RemoteMouseButton
 import com.intellij.driver.sdk.arePluginsInitialized
 import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.isPluginLoaded
+import com.intellij.driver.sdk.Project
+import com.intellij.driver.sdk.singleProject
 import com.intellij.driver.sdk.openFile
 import com.intellij.driver.sdk.ui.Finder
 import com.intellij.driver.sdk.ui.components.ComponentData
@@ -62,6 +65,7 @@ import org.kodein.di.bindSingleton
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.util.UUID
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.io.path.Path as pathOf
 import kotlin.time.Duration.Companion.minutes
@@ -72,6 +76,43 @@ interface ZMyBatisSettingsRemote {
     fun getAutoFormatSql(): Boolean
     fun setAutoFormatSql(value: Boolean)
     fun setSqlPreview(value: Boolean)
+}
+
+// Test-only Driver proxies for the same live datasource/schema model the shipping resolver reads.
+@Remote("com.intellij.database.psi.DbPsiFacade", plugin = "com.intellij.database/intellij.database.core.impl")
+interface FixtureDbPsiFacadeUtility {
+    fun getInstance(project: Project): FixtureDbPsiFacade
+}
+
+@Remote("com.intellij.database.psi.DbPsiFacade", plugin = "com.intellij.database/intellij.database.core.impl")
+interface FixtureDbPsiFacade {
+    fun getDataSources(): List<FixtureDbDataSource>
+}
+
+@Remote("com.intellij.database.psi.DbDataSource", plugin = "com.intellij.database/intellij.database.core.impl")
+interface FixtureDbDataSource {
+    fun getName(): String
+    fun getDelegateDataSource(): FixtureLocalDataSource?
+}
+
+@Remote("com.intellij.database.dataSource.LocalDataSource", plugin = "com.intellij.database/intellij.database.connectivity")
+interface FixtureLocalDataSource {
+    fun getUniqueId(): String?
+}
+
+@Remote("com.intellij.database.util.DasUtil", plugin = "com.intellij.database/intellij.database.core.impl")
+interface FixtureDasUtil {
+    fun getSchemas(dataSource: FixtureDbDataSource): FixtureSchemaIterable
+}
+
+@Remote("com.intellij.util.containers.JBIterable")
+interface FixtureSchemaIterable {
+    fun toList(): List<FixtureDasNamespace>
+}
+
+@Remote("com.intellij.database.model.DasNamespace", plugin = "com.intellij.database/intellij.database.core.impl")
+interface FixtureDasNamespace {
+    fun getName(): String
 }
 
 @Remote("javax.swing.text.JTextComponent")
@@ -265,7 +306,7 @@ class ZMyBatisStarterDriverE2ETest {
         val projectDir = copySampleProject(tempDir.resolve("action-zero-binding-postgresql-project"))
         val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
         val context = starterContext("action-zero-binding-postgresql", projectDir)
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
+        val fixtureId = writeConfiguredPostgreSqlFixture(projectDir, context.paths.configDir, postgresJar)
 
         beginIdeLaunch()
         context
@@ -281,7 +322,7 @@ class ZMyBatisStarterDriverE2ETest {
                 }
 
                 phaseBoundary("datasource_begin")
-                createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                awaitConfiguredPostgreSqlFixture(fixtureId)
                 phaseBoundary("datasource_ready")
 
                 openFile("Query.xml")
@@ -1182,6 +1223,106 @@ class ZMyBatisStarterDriverE2ETest {
             "cancelled direct-Java raw SQL must not enter native Database Tools history; " +
                 "historyFiles=$historyFiles",
         )
+    }
+
+    /**
+     * #582 bounded readiness probe. Use the host's standard PostgreSQL driver definition
+     * with a pinned local JAR; no user driver, New menu or datasource-registration dialog.
+     * The XML config is only a prerequisite, never a claim that a live model exists.
+     * CI's isolated PostgreSQL uses trust authentication. Restart/credential scenarios
+     * deliberately remain on their existing path until separately reconciled.
+     */
+    private fun writeConfiguredPostgreSqlFixture(projectDir: Path, configDir: Path, postgresJar: Path): String {
+        val id = UUID.randomUUID().toString()
+        val driverJar = Files.createDirectories(configDir.resolve("jdbc-drivers")).resolve(postgresJar.fileName)
+        Files.copy(postgresJar, driverJar, StandardCopyOption.REPLACE_EXISTING)
+        val optionsDir = Files.createDirectories(configDir.resolve("options"))
+        Files.writeString(
+            optionsDir.resolve("databaseDrivers.xml"),
+            """
+            <application>
+              <component name="LocalDatabaseDriverManager" version="201">
+                <driver id="postgresql">
+                  <artifact use="false" />
+                  <option name="auto-sync" value="true" />
+                  <library><url>${driverJar.toUri().toASCIIString()}</url></library>
+                </driver>
+              </component>
+            </application>
+            """.trimIndent(),
+        )
+        val ideaDir = Files.createDirectories(projectDir.resolve(".idea"))
+        Files.writeString(
+            ideaDir.resolve("dataSources.xml"),
+            """
+            <project version="4">
+              <component name="DataSourceManagerImpl" format="xml" multifile-model="true">
+                <data-source source="LOCAL" name="$POSTGRES_E2E_DATA_SOURCE_NAME" uuid="$id">
+                  <driver-ref>postgresql</driver-ref>
+                  <synchronize>true</synchronize>
+                  <jdbc-driver>org.postgresql.Driver</jdbc-driver>
+                  <jdbc-url>jdbc:postgresql://127.0.0.1:5432/zmybatis?user=zmybatis</jdbc-url>
+                </data-source>
+              </component>
+            </project>
+            """.trimIndent(),
+        )
+        Files.writeString(
+            ideaDir.resolve("dataSources.local.xml"),
+            """
+            <project version="4">
+              <component name="dataSourceStorageLocal">
+                <data-source name="$POSTGRES_E2E_DATA_SOURCE_NAME" uuid="$id">
+                  <database-info product="" version="" jdbc-version="" driver-name="" driver-version="" dbms="POSTGRES" />
+                  <auth-provider>no-auth</auth-provider>
+                  <user-name>zmybatis</user-name>
+                  <schema-mapping>
+                    <introspection-scope>
+                      <node kind="database" qname="@"><node kind="schema" qname="@" /></node>
+                    </introspection-scope>
+                  </schema-mapping>
+                </data-source>
+              </component>
+            </project>
+            """.trimIndent(),
+        )
+        return id
+    }
+
+    private fun Driver.awaitConfiguredPostgreSqlFixture(fixtureId: String) {
+        val project = singleProject()
+        val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
+        val dataSource = waitFor(
+            message = "fixture: configured PostgreSQL datasource loaded with stable identity",
+            timeout = 30.seconds,
+            getter = {
+                facade.getDataSources().filter {
+                    it.getName() == POSTGRES_E2E_DATA_SOURCE_NAME &&
+                        it.getDelegateDataSource()?.getUniqueId() == fixtureId
+                }
+            },
+            checker = { it.size == 1 },
+        ).single()
+        println("ZMYBATIS_E2E_FIXTURE phase=datasource_loaded driver=postgresql")
+        ideFrame {
+            invokeAction("ActivateDatabaseToolWindow", now = false)
+            databaseToolWindow {
+                waitOneText(POSTGRES_E2E_DATA_SOURCE_NAME, timeout = 30.seconds).click()
+                // Unlike ordinary Refresh, Force Refresh clears the cached model and
+                // requests initial introspection of the selected configured datasource.
+                driver.invokeAction("DatabaseView.ForceRefresh", now = false, component = component)
+            }
+        }
+        val schemas = waitFor(
+            message = "fixture: live Database Tools model exposes one explicit public schema",
+            timeout = 3.minutes,
+            getter = {
+                utility(FixtureDasUtil::class).getSchemas(dataSource).toList().map { it.getName() }
+            },
+            checker = { names -> names.count { it == "public" } == 1 },
+        )
+        assertEquals(1, schemas.count { it == "public" })
+        println("ZMYBATIS_E2E_FIXTURE phase=explicit_schema_ready driver=postgresql schema=public")
     }
 
     private fun Driver.createPostgreSqlDataSourceThroughDatabaseTools(projectDir: Path): String {
