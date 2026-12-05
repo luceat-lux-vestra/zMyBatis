@@ -274,6 +274,151 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
         }
     }
 
+
+    private data class ScalarDifferentialCase(
+        val name: String,
+        val javaType: String,
+        val jdbcType: String,
+        val stockValue: Any?,
+        val callerValue: InputValue,
+        val expectedPostgreSqlType: String,
+    )
+
+    private data class ScalarObservation(val serverType: String, val textValue: String?)
+
+    // Observe uncast server types and values using independent stock parameter
+    // resolution. Keep the existing native/session and BIGINT regression tests.
+    fun testUncastScalarBindingsMatchStockMyBatisJdbcSemantics() {
+        val cases = listOf(
+            ScalarDifferentialCase("byte-min", "java.lang.Byte", "TINYINT", Byte.MIN_VALUE,
+                InputValue.IntegerValue(BigInteger.valueOf(Byte.MIN_VALUE.toLong())), "smallint"),
+            ScalarDifferentialCase("short-small", "java.lang.Short", "SMALLINT", 8.toShort(),
+                InputValue.IntegerValue(BigInteger.valueOf(8)), "smallint"),
+            ScalarDifferentialCase("short-max", "java.lang.Short", "SMALLINT", Short.MAX_VALUE,
+                InputValue.IntegerValue(BigInteger.valueOf(Short.MAX_VALUE.toLong())), "smallint"),
+            ScalarDifferentialCase("integer-min", "java.lang.Integer", "INTEGER", Int.MIN_VALUE,
+                InputValue.IntegerValue(BigInteger.valueOf(Int.MIN_VALUE.toLong())), "integer"),
+            ScalarDifferentialCase("integer-max", "java.lang.Integer", "INTEGER", Int.MAX_VALUE,
+                InputValue.IntegerValue(BigInteger.valueOf(Int.MAX_VALUE.toLong())), "integer"),
+            ScalarDifferentialCase("long-min", "java.lang.Long", "BIGINT", Long.MIN_VALUE,
+                InputValue.IntegerValue(BigInteger.valueOf(Long.MIN_VALUE)), "bigint"),
+            ScalarDifferentialCase("long-max", "java.lang.Long", "BIGINT", Long.MAX_VALUE,
+                InputValue.IntegerValue(BigInteger.valueOf(Long.MAX_VALUE)), "bigint"),
+            ScalarDifferentialCase("real-fraction", "java.lang.Float", "REAL", 11.25f,
+                InputValue.DecimalValue(BigDecimal("11.25")), "real"),
+            ScalarDifferentialCase("real-rounding", "java.lang.Float", "REAL", 0.1f,
+                InputValue.DecimalValue(BigDecimal("0.1")), "real"),
+            ScalarDifferentialCase("double-fraction", "java.lang.Double", "DOUBLE", 12.5,
+                InputValue.DecimalValue(BigDecimal("12.5")), "double precision"),
+            ScalarDifferentialCase("double-rounding", "java.lang.Double", "DOUBLE", 0.1,
+                InputValue.DecimalValue(BigDecimal("0.1")), "double precision"),
+            ScalarDifferentialCase("decimal-integral", "java.math.BigDecimal", "DECIMAL", BigDecimal("42"),
+                InputValue.DecimalValue(BigDecimal("42")), "numeric"),
+            ScalarDifferentialCase("decimal-scale", "java.math.BigDecimal", "DECIMAL", BigDecimal("13.7500"),
+                InputValue.DecimalValue(BigDecimal("13.7500")), "numeric"),
+            ScalarDifferentialCase("boolean", "java.lang.Boolean", "BOOLEAN", true,
+                InputValue.BooleanValue(true), "boolean"),
+            ScalarDifferentialCase("varchar-escaped", "java.lang.String", "VARCHAR", "oracle's \\ text",
+                InputValue.Text("oracle's \\ text"), "character varying"),
+            ScalarDifferentialCase("short-null", "java.lang.Short", "SMALLINT", null,
+                InputValue.NullValue, "smallint"),
+            ScalarDifferentialCase("real-null", "java.lang.Float", "REAL", null,
+                InputValue.NullValue, "real"),
+            ScalarDifferentialCase("double-null", "java.lang.Double", "DOUBLE", null,
+                InputValue.NullValue, "double precision"),
+            ScalarDifferentialCase("decimal-null", "java.math.BigDecimal", "DECIMAL", null,
+                InputValue.NullValue, "numeric"),
+            ScalarDifferentialCase("varchar-null", "java.lang.String", "VARCHAR", null,
+                InputValue.NullValue, "character varying"),
+        )
+        val fixture = registerPostgreSqlDataSource()
+        try {
+            val databaseId = MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.POSTGRESQL)
+            val target = materializationTarget(resolveDbDataSource(fixture.dataSource))
+            val divergences = mutableListOf<String>()
+            withOracleConnection(checkNotNull(fixture.dataSource.url)) { connection ->
+                // Independent controls prove that pg_typeof observes literal inference,
+                // not the type of an outer cast added for result presentation.
+                val negativeControls = mapOf("42" to "integer", "11.25" to "numeric", "'text'" to "unknown")
+                negativeControls.forEach { (literal, expectedType) ->
+                    val actual = connection.prepareStatement("SELECT pg_typeof($literal)::text").use(::singleTextResult)
+                    assertEquals("Untyped literal negative control", expectedType, actual)
+                }
+
+                cases.forEach { case ->
+                    val binding = "#{value,javaType=${case.javaType},jdbcType=${case.jdbcType}}"
+                    val script = "<script>SELECT pg_typeof($binding)::text, ($binding)::text</script>"
+                    var reference: ScalarObservation? = null
+                    var candidate: ScalarObservation? = null
+                    try {
+                        // Stock input is supplied directly by the independent case,
+                        // never by the candidate parameter object or captured bindings.
+                        val configuration = Configuration().apply { this.databaseId = databaseId.value }
+                        val statement = MappedStatement.Builder(
+                            configuration,
+                            "fixture.StockScalarOracle.query",
+                            XMLLanguageDriver().createSqlSource(configuration, script, Map::class.java),
+                            SqlCommandType.SELECT,
+                        ).build()
+                        val parameters = mapOf("value" to case.stockValue)
+                        val boundSql = statement.getBoundSql(parameters)
+                        check(boundSql.parameterMappings.size == 2)
+                        val handler = configuration.newParameterHandler(statement, parameters, boundSql)
+                        val stock = connection.prepareStatement(boundSql.sql).use {
+                            handler.setParameters(it)
+                            scalarObservation(it)
+                        }
+                        reference = stock
+                        check(stock.serverType == case.expectedPostgreSqlType) {
+                            "stock oracle type differs from the declared control: ${stock.serverType}"
+                        }
+                        check((stock.textValue == null) == (case.stockValue == null)) {
+                            "stock oracle null control failed"
+                        }
+
+                        val captured = prepareBindingExecution(
+                            script,
+                            listOf(Triple(case.javaType, "value", case.callerValue)),
+                            databaseId,
+                        )
+                        val plan = when (val frozen = PreparedExecutionPlanner.freeze(captured, target)) {
+                            is PreparedExecutionPlanResult.Ready -> frozen.plan
+                            is PreparedExecutionPlanResult.Failed -> error("plan: ${frozen.failure.code}")
+                        }
+                        val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan)) {
+                            is PreparedPlanSqlMaterializationResult.Ready -> materialized.artifact
+                            is PreparedPlanSqlMaterializationResult.Failed -> error("materialization: ${materialized.failure.code}")
+                        }
+                        candidate = connection.prepareStatement(artifact.executionSql).use(::scalarObservation)
+                        if (candidate != stock) {
+                            divergences += "${case.name}: stock=$stock candidate=$candidate"
+                        }
+                    } catch (failure: Exception) {
+                        divergences += "${case.name}: ${failure.javaClass.simpleName}: ${failure.message}"
+                    }
+                    println(
+                        "ZMYBATIS_POSTGRES_SCALAR_DIFFERENTIAL case=${case.name} " +
+                            "stockType=${reference?.serverType} candidateType=${candidate?.serverType} " +
+                            "match=${reference != null && reference == candidate}",
+                    )
+                }
+            }
+            check(divergences.isEmpty()) {
+                "PostgreSQL scalar differential mismatches:\n" + divergences.joinToString("\n")
+            }
+        } finally {
+            fixture.dispose()
+        }
+    }
+
+    private fun scalarObservation(statement: PreparedStatement): ScalarObservation =
+        statement.executeQuery().use { result ->
+            check(result.next()) { "scalar differential SELECT returned no row" }
+            val observation = ScalarObservation(checkNotNull(result.getString(1)), result.getString(2))
+            check(!result.next()) { "scalar differential SELECT returned multiple rows" }
+            observation
+        }
+
     private fun singleTextResult(statement: PreparedStatement): String =
         statement.executeQuery().use { result ->
             check(result.next()) { "differential SELECT returned no row" }

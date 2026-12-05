@@ -138,6 +138,12 @@ PostgreSQL sequences detects executed statements even after rollback; the mutati
 checks a real row. Exact-SQL JDBC positive controls validate the cancellation sensors after IDE
 shutdown, while the direct Java raw approved product invocation advances its own sentinel once.
 These are bounded server execution/side-effect proofs, not universal proof of zero native calls.
+The dedicated PostgreSQL runtime test also compares independent stock MyBatis JDBC bindings
+with the exact materialized artifact for a bounded uncast numeric, boolean, VARCHAR and typed-null
+corpus. PostgreSQL `pg_typeof` and text values are compared; independent untyped literal controls
+establish the discrimination. A mismatch fails the test, and each case reports its observed types.
+No temporal/binary or all-context equivalence is implied by this corpus.
+
 The multi-binding native result additionally requires a fresh grid, exact indexed row/column shape
 and values, and one evaluation of the scenario-specific database sequence predicate. Independent
 pgJDBC Describe checks the approved SQL's ordered column labels without executing it; those labels
