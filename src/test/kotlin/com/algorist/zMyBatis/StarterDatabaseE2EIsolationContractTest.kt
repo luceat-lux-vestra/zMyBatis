@@ -361,9 +361,30 @@ class StarterDatabaseE2EIsolationContractTest {
                 e2e.contains("DatabaseView.Refresh") &&
                 e2e.contains("waitOneText(\"public\")"),
         )
+        // Test Connection is a fixture precondition, never sufficient product evidence.
+        val fixtureSetup = e2e.substringAfter("private fun Driver.awaitConfiguredPostgreSqlFixture(")
+            .substringBefore("private fun Driver.createPostgreSqlDataSourceThroughDatabaseTools")
+        val zeroBinding = e2e.substringAfter("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(")
+            .substringBefore("@Test")
+        assertTrue(
+            "configured datasource probe must separate actual connection and explicit schema readiness from registered action/result evidence",
+            fixtureSetup.contains("testConnection()") &&
+                fixtureSetup.contains("isConnectionSuccessful()") &&
+                fixtureSetup.contains("downloadDriverFilesButton.present()") &&
+                fixtureSetup.contains("matchingDataSources()") &&
+                fixtureSetup.contains("tree.waitForSelectedPathContaining(") &&
+                fixtureSetup.contains("component = tree.component") &&
+                fixtureSetup.contains("getSchemas(sources.single())") &&
+                fixtureSetup.contains("names.count { it == \"public\" } == 1") &&
+                zeroBinding.contains("awaitConfiguredPostgreSqlFixture(fixtureId)") &&
+                zeroBinding.contains("invokeAction(\"zMyBatis.Execute\"") &&
+                zeroBinding.contains("TableResultView"),
+        )
         assertFalse(
-            "datasource creation must not treat Database Tools Test Connection as product readiness evidence",
-            e2e.contains("testConnection()"),
+            "connection readiness must not re-create a datasource or change its driver",
+            fixtureSetup.contains("createPostgreSqlDataSourceThroughDatabaseTools(") ||
+                fixtureSetup.contains("POSTGRES_E2E_DRIVER_NAME") ||
+                fixtureSetup.contains("byAccessibleName(\"New\")"),
         )
         assertTrue(
             "XML raw confirmation must retain real Java mapper caller authority while reusing the PostgreSQL process target",

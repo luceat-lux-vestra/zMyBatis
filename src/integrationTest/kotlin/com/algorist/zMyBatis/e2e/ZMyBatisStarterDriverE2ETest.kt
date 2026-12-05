@@ -2,7 +2,6 @@ package com.algorist.zMyBatis.e2e
 
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
-import com.intellij.driver.client.utility
 import com.intellij.driver.model.RemoteMouseButton
 import com.intellij.driver.sdk.arePluginsInitialized
 import com.intellij.driver.sdk.invokeAction
@@ -17,6 +16,7 @@ import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
 import com.intellij.driver.sdk.ui.components.common.databaseToolWindow
 import com.intellij.driver.sdk.ui.components.common.ideFrame
 import com.intellij.driver.sdk.ui.components.ultimate.dataSourcesAndDriversDialog
+import com.intellij.driver.sdk.ui.components.ultimate.databaseViewTree
 import com.intellij.driver.sdk.ui.components.elements.JListUiComponent
 import com.intellij.driver.sdk.ui.components.elements.accessibleTable
 import com.intellij.driver.sdk.ui.components.elements.actionButton
@@ -62,6 +62,7 @@ import org.junit.jupiter.api.io.TempDir
 import org.postgresql.Driver as PostgreSqlDriver
 import org.kodein.di.DI
 import org.kodein.di.bindSingleton
+import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -1289,35 +1290,69 @@ class ZMyBatisStarterDriverE2ETest {
         return id
     }
 
+    @Suppress("OPT_IN_USAGE") // Database Tools' documented Shift+Enter opens properties for the selected existing datasource.
     private fun Driver.awaitConfiguredPostgreSqlFixture(fixtureId: String) {
         val project = singleProject()
         val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
-        val dataSource = waitFor(
+
+        fun matchingDataSources(): List<FixtureDbDataSource> = facade.getDataSources().filter {
+            it.getName() == POSTGRES_E2E_DATA_SOURCE_NAME &&
+                it.getDelegateDataSource()?.getUniqueId() == fixtureId
+        }
+
+        waitFor(
             message = "fixture: configured PostgreSQL datasource loaded with stable identity",
             timeout = 30.seconds,
-            getter = {
-                facade.getDataSources().filter {
-                    it.getName() == POSTGRES_E2E_DATA_SOURCE_NAME &&
-                        it.getDelegateDataSource()?.getUniqueId() == fixtureId
-                }
-            },
+            getter = { matchingDataSources() },
             checker = { it.size == 1 },
-        ).single()
+        )
         println("ZMYBATIS_E2E_FIXTURE phase=datasource_loaded driver=postgresql")
         ideFrame {
             invokeAction("ActivateDatabaseToolWindow", now = false)
-            databaseToolWindow {
-                waitOneText(POSTGRES_E2E_DATA_SOURCE_NAME, timeout = 30.seconds).click()
-                // Unlike ordinary Refresh, Force Refresh clears the cached model and
-                // requests initial introspection of the selected configured datasource.
-                driver.invokeAction("DatabaseView.ForceRefresh", now = false, component = component)
+            val tree = databaseViewTree()
+            tree.waitForDataSourceContaining(POSTGRES_E2E_DATA_SOURCE_NAME)
+            tree.clickRow { it.contains(POSTGRES_E2E_DATA_SOURCE_NAME) }
+            tree.waitForSelectedPathContaining(POSTGRES_E2E_DATA_SOURCE_NAME)
+            // Exercise only the connection lifecycle of an already configured datasource.
+            // No creation menu, user driver switch, or credential/URL editing.
+            tree.keyboard { hotKey(KeyEvent.VK_SHIFT, KeyEvent.VK_ENTER) }
+            dataSourcesAndDriversDialog {
+                testConnection()
+                waitFor("fixture: PostgreSQL Test Connection outcome", timeout = 3.minutes) {
+                    isConnectionSuccessful() || downloadDriverFilesButton.present()
+                }
+                assertFalse(
+                    downloadDriverFilesButton.present(),
+                    "Configured standard PostgreSQL driver must use the locally supplied JDBC library",
+                )
+                assertTrue(isConnectionSuccessful(), "Existing datasource must establish a real Database Tools connection")
+                println("ZMYBATIS_E2E_FIXTURE phase=connection_verified driver=postgresql")
+                waitFor("fixture: Test Connection lifecycle completed", timeout = 30.seconds) {
+                    testConnectionButton.isEnabled()
+                }
+                driver.waitForIndicators(30.seconds, waitSmartLongEnough = true)
+                okButton.click()
             }
         }
+        waitFor("fixture: existing datasource properties closed", timeout = 30.seconds) {
+            !ui.isDialogOpened("//div[@title='Data Sources and Drivers']")
+        }
+        ideFrame {
+            val tree = databaseViewTree()
+            tree.waitForDataSourceContaining(POSTGRES_E2E_DATA_SOURCE_NAME)
+            tree.clickRow { it.contains(POSTGRES_E2E_DATA_SOURCE_NAME) }
+            tree.waitForSelectedPathContaining(POSTGRES_E2E_DATA_SOURCE_NAME)
+            // Pass the actual selected tree as action context, not its enclosing tool window.
+            driver.invokeAction("DatabaseView.Refresh", now = false, component = tree.component)
+        }
+
         val schemas = waitFor(
             message = "fixture: live Database Tools model exposes one explicit public schema",
             timeout = 3.minutes,
             getter = {
-                utility(FixtureDasUtil::class).getSchemas(dataSource).toList().map { it.getName() }
+                val sources = matchingDataSources()
+                check(sources.size == 1) { "Fixture datasource identity changed during connection setup" }
+                utility(FixtureDasUtil::class).getSchemas(sources.single()).toList().map { it.getName() }
             },
             checker = { names -> names.count { it == "public" } == 1 },
         )
