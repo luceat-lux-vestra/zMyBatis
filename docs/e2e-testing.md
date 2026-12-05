@@ -180,12 +180,12 @@ Do not move stable semantic matrices into this suite merely to label them E2E. P
 
 The maintained IU registered-action suite uses one PostgreSQL Database Tools stack for complementary
 production paths through the same execution-plan authority: the DB-neutral zero-binding plan executes
-through the explicit native text backend, the multi-binding case proves prepared execution plus
-zMyBatis result presentation, and raw-interpolation scenarios prove mandatory approval/non-retention
-without weakening exact-text safety. P5 adds representative promoted parity acceptance on top of
-those routing proofs.
+through the explicit native text backend, the multi-binding case proves supported bound-plan
+materialization and exact indexed native Database Tools result delivery, and raw-interpolation
+scenarios prove mandatory approval/non-retention without weakening exact-text safety.
+The bounded PostgreSQL differential corpus remains in the lower-level runtime task, not the UI suite.
 
 That IU proof does not automatically generalize to DataGrip. The separate DataGrip suite currently
-owns packaged-plugin/service loading and its explicitly maintained XML action boundary. P5 decides
-whether one prepared XML case can be kept reliable on the maintained DataGrip host; Java-source
-parity, every DBMS/dialect, and IDEA-only UX are not inferred from that host.
+owns packaged-plugin/service loading, typed XML refusal, and one XML materialized-native
+PostgreSQL result case. Java-source parity, broad history/lifecycle parity, every DBMS/dialect,
+and IDEA-only UX are not inferred from that host.
