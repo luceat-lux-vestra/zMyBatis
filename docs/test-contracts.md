@@ -138,8 +138,10 @@ PostgreSQL sequences detects executed statements even after rollback; the mutati
 checks a real row. Exact-SQL JDBC positive controls validate the cancellation sensors after IDE
 shutdown, while the direct Java raw approved product invocation advances its own sentinel once.
 These are bounded server execution/side-effect proofs, not universal proof of zero native calls.
-The multi-binding native result additionally requires a fresh grid, exact row/column shape and
-ordered labels/values, and one evaluation of the scenario-specific database sequence predicate.
+The multi-binding native result additionally requires a fresh grid, exact indexed row/column shape
+and values, and one evaluation of the scenario-specific database sequence predicate. Independent
+pgJDBC Describe checks the approved SQL's ordered column labels without executing it; those labels
+are not an automated claim about the Database Tools header renderer.
 Raw history scans every regular file without silently dropping read failures; this is a literal
 synthetic ASCII artifact check, not a general decoder of Database Tools history formats.
 

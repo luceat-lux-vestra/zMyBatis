@@ -28,7 +28,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
    - invokes `zMyBatis.Execute` for a mapper whose input expands to two ordered BIGINT bindings;
    - selects the exact datasource + explicit `public` schema and verifies ordered binding/approved artifact authority;
    - materializes the supported plan with no unconsumed binding markers;
-   - requires a fresh native Database Tools `TableResultView` with one row, two ordered named columns (`result_value`, `second_value`), exact indexed values `7`, `8`, and one evaluation of a unique PostgreSQL sequence predicate in the isolated target database;
+   - describes the exact approved SQL using independent pinned pgJDBC metadata and checks ordered PostgreSQL column labels (`result_value`, `second_value`) without executing it; requires a fresh native Database Tools `TableResultView` with exactly one indexed row and two ordered values `7`, `8`, and one evaluation of a unique PostgreSQL sequence predicate in the isolated target database; the JDBC labels do not establish the visible UI header renderer contract;
    - rejects a separate `zMyBatis: Query Result` modal.
 4. **Promoted ordinary-mapper metadata / built-in parameterType path**
    - carries the historical #510 R05 claim into the exact packaged registered action;

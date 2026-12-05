@@ -249,6 +249,19 @@ internal class PostgreSqlExecutionProbe private constructor(
     // A fresh scenario-specific sequence ties the result to this database.
     fun firstExecutionPredicate(): String = "$nextValue = 1"
 
+    // Independent PostgreSQL Describe via the pinned driver, without executing
+    // the approved SQL. The sentinel is checked separately before approval.
+    fun assertColumnLabels(sql: String, expected: List<String>) {
+        connect().use { connection ->
+            connection.prepareStatement(sql).use { statement ->
+                val metadata = checkNotNull(statement.metaData) { "PostgreSQL must describe the result columns" }
+                val labels = (1..metadata.columnCount).map { metadata.getColumnLabel(it) }
+                assertEquals(expected, labels, "Approved SQL must describe the expected ordered PostgreSQL column labels")
+            }
+        }
+        assertNotExecuted()
+    }
+
     private data class Observation(val lastValue: Long, val called: Boolean, val rowValue: Long?)
 
     private fun observe(): Observation = connect().use { connection ->
