@@ -49,6 +49,12 @@ import com.intellij.database.remote.jdbc.RemotePreparedStatement
 import com.intellij.database.dataSource.DatabaseConnectionCore
 import com.intellij.database.psi.DbDataSource
 import com.intellij.database.psi.DbPsiFacade
+import com.intellij.database.util.DasUtil
+import com.intellij.ide.plugins.PluginMainDescriptor
+import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.ide.plugins.cl.PluginAwareClassLoader
+import com.intellij.openapi.extensions.PluginId
+import com.intellij.util.containers.JBIterable
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.LightVirtualFile
@@ -85,6 +91,115 @@ import java.util.concurrent.atomic.AtomicReference
  * semantic round-trip. No retired prepared/modal backend participates in this proof.
  */
 class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
+
+    /**
+     * One-time SDK evidence for #582's separate-process Driver fixture. Follow
+     * JetBrains CheckClassLoadingAction: inspect actual plugin module loaders,
+     * without class initialization or reflective method invocation. This is
+     * API metadata evidence, not a replacement for JDBC or packaged UI proof.
+     */
+    @Suppress("UnstableApiUsage")
+    fun testDatabaseToolsFixtureApiInventory() {
+        val plugin = checkNotNull(PluginManagerCore.getPlugin(PluginId.getId("com.intellij.database"))) {
+            "Database Tools must be installed for fixture API inventory"
+        } as PluginMainDescriptor
+        val loaders = (listOf(plugin.pluginClassLoader) +
+            plugin.contentModules.map { it.pluginClassLoader }).filterNotNull().distinct()
+        check(loaders.isNotEmpty())
+
+        fun owner(type: Class<*>): String {
+            val loader = type.classLoader as? PluginAwareClassLoader
+            return if (loader == null) {
+                "platform"
+            } else {
+                listOfNotNull(loader.pluginId.idString, loader.moduleId).joinToString("/")
+            }
+        }
+
+        // Typed anchors already compiled against the exact SDK. The Kotlin file
+        // facade and its companion are JVM names, so discover them from the
+        // real installed plugin loaders rather than guessing a module id.
+        val typed = listOf(
+            DatabaseDriverManager::class.java,
+            DatabaseDriver::class.java,
+            DatabaseDriverImpl::class.java,
+            LocalDataSourceManager::class.java,
+            LocalDataSource::class.java,
+            DbPsiFacade::class.java,
+            DbDataSource::class.java,
+            DasUtil::class.java,
+            JBIterable::class.java,
+        ).associateBy { it.name }
+        val methods = linkedMapOf(
+            "com.intellij.database.dataSource.DatabaseDriverManager" to setOf("getInstance", "getDriver", "createDriver", "updateDriver"),
+            "com.intellij.database.dataSource.DatabaseDriver" to setOf("getId", "getDriverClass", "getAdditionalClasspathElements"),
+            "com.intellij.database.dataSource.DatabaseDriverImpl" to setOf("setDriverClass", "setSqlDialect", "setAdditionalClasspathElements", "setOption"),
+            "com.intellij.database.dataSource.LocalDataSourceManager" to setOf("getInstance", "createEmpty", "addDataSource", "fireDataSourceUpdated", "getDataSources"),
+            "com.intellij.database.dataSource.LocalDataSource" to setOf(
+                "getUniqueId", "setName", "setDatabaseDriver", "getDatabaseDriver",
+                "setDriverClass", "setUrlSmart", "setUrl", "setUsername", "setAuthProviderId",
+                "setAutoSynchronize", "setWorkingDir", "setSchemaControl", "setIntrospectionScope",
+                "setIntrospectionLevel", "setCheckOutdated",
+            ),
+            "com.intellij.database.psi.DbPsiFacade" to setOf("getInstance", "getDataSources", "findDataSource"),
+            "com.intellij.database.psi.DbDataSource" to setOf("getName", "getDelegateDataSource"),
+            "com.intellij.database.util.LoaderContext" to setOf("selectGeneralTask"),
+            "com.intellij.database.util.LoaderContext\$Companion" to setOf("selectGeneralTask"),
+            "com.intellij.database.util.DataSourceUtilKt" to setOf("performAutoIntrospection"),
+            "com.intellij.database.util.DasUtil" to setOf("getSchemas"),
+            "com.intellij.database.model.DasNamespace" to setOf("getName"),
+            "com.intellij.util.containers.JBIterable" to setOf("toList"),
+            "com.intellij.database.Dbms" to setOf("forConnection"),
+            "com.intellij.database.util.TreePatternUtils" to setOf("importPattern"),
+            "com.intellij.database.introspection.DBIntrospectionFeatures" to setOf("supportsMultilevelIntrospection"),
+            "com.intellij.database.introspection.DBIntrospectionConsts" to emptySet(),
+            "com.intellij.database.dataSource.SchemaControl" to emptySet(),
+        )
+        val unresolved = mutableListOf<String>()
+        for ((name, wanted) in methods) {
+            val candidates = typed[name]?.let { listOf(it) } ?: loaders.mapNotNull { loader ->
+                try {
+                    Class.forName(name, false, loader)
+                } catch (_: ClassNotFoundException) {
+                    null
+                } catch (error: LinkageError) {
+                    println("ZMYBATIS_FIXTURE_API class=$name status=LINKAGE_ERROR error=${error.javaClass.name}")
+                    null
+                }
+            }.distinct()
+            if (candidates.size != 1) {
+                // A companion may legitimately not exist (e.g. static factory).
+                // Keep the exact negative observation instead of guessing.
+                println("ZMYBATIS_FIXTURE_API class=$name status=${if (candidates.isEmpty()) "NOT_FOUND" else "AMBIGUOUS"} count=${candidates.size}")
+                unresolved += name
+                continue
+            }
+            val type = candidates.single()
+            val module = owner(type)
+            val jar = type.protectionDomain.codeSource?.location?.path?.substringAfterLast('/') ?: "unknown"
+            println("ZMYBATIS_FIXTURE_API class=$name module=$module jar=$jar")
+            val publicMethods = type.methods.filter { it.name in wanted }.sortedBy { it.toGenericString() }
+            for (method in publicMethods) {
+                println(
+                    "ZMYBATIS_FIXTURE_API_METHOD class=$name declaredBy=${method.declaringClass.name} " +
+                        "module=${owner(method.declaringClass)} signature=${method.toGenericString()}",
+                )
+            }
+            for (missing in wanted - publicMethods.map { it.name }.toSet()) {
+                println("ZMYBATIS_FIXTURE_API_METHOD class=$name method=$missing status=NOT_FOUND")
+            }
+            if (wanted.isEmpty()) {
+                for (field in type.fields.filter { it.name == "ALL_NAMESPACES" || it.name == "AUTOMATIC" }) {
+                    println("ZMYBATIS_FIXTURE_API_FIELD class=$name signature=${field.toGenericString()}")
+                }
+            }
+        }
+        println("ZMYBATIS_FIXTURE_API_SUMMARY classes=${methods.size} unresolved=${unresolved.joinToString(",").ifEmpty { "none" }}")
+        // All existing typed anchors must be observable. Optional companion and
+        // scope helpers are reported even if absent; consumers must reconcile
+        // the complete report before changing the Remote proxy contract.
+        assertTrue("Every existing typed Database Tools anchor must resolve", unresolved.none { it in typed })
+    }
 
     fun testNativeMaterializedCommonScalarEnvelopeThroughDatabaseToolsOwnedSession() {
         val fixture = registerPostgreSqlDataSource()
