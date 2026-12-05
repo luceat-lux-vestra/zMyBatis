@@ -1050,79 +1050,85 @@ class ZMyBatisStarterDriverE2ETest {
 
     @Test
     fun registeredMutationDeclarationForcesPreviewWhenSettingDisabled(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-postgresql-mutation-approval-project"))
-        val mapper = """
-            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-            <mapper namespace="fixture.QueryMapper">
-            <update id="ping">SELECT 0 AS RESULT_VALUE</update>
-            </mapper>
-        """.trimIndent()
-        Files.writeString(projectDir.resolve("PostgreSqlMutationQuery.xml"), mapper)
+        PostgreSqlExecutionProbe.create(withMutationTable = true).use { probe ->
+            probe.assertNotExecuted()
+            val projectDir = copySampleProject(tempDir.resolve("action-postgresql-mutation-approval-project"))
+            val mapper = """
+                <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+                <mapper namespace="fixture.QueryMapper">
+                <update id="ping">${probe.mutationSql}</update>
+                </mapper>
+            """.trimIndent()
+            Files.writeString(projectDir.resolve("PostgreSqlMutationQuery.xml"), mapper)
 
-        val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
-        val context = starterContext("action-postgresql-mutation-approval", projectDir)
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
+            val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
+            val context = starterContext("action-postgresql-mutation-approval", projectDir)
+            writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
+            beginIdeLaunch()
+            context
+                .runIdeWithDriver()
+                .useDriverAndCloseIde {
+                    phaseBoundary("driver_connected")
+                    waitForIndicators(5.minutes)
+                    phaseBoundary("indicators_ready")
 
-                service(ZMyBatisSettingsRemote::class).apply {
-                    setAutoFormatSql(false)
-                    setSqlPreview(false)
-                }
+                    service(ZMyBatisSettingsRemote::class).apply {
+                        setAutoFormatSql(false)
+                        setSqlPreview(false)
+                    }
 
-                phaseBoundary("datasource_begin")
-                preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
-                phaseBoundary("datasource_ready")
+                    phaseBoundary("datasource_begin")
+                    preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
+                    phaseBoundary("datasource_ready")
 
-                openFile("PostgreSqlMutationQuery.xml")
-                ui.codeEditorForFile("PostgreSqlMutationQuery.xml").clickOnPosition(3, 20)
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
+                    openFile("PostgreSqlMutationQuery.xml")
+                    ui.codeEditorForFile("PostgreSqlMutationQuery.xml").clickOnPosition(3, 20)
+                    ideFrame {
+                        invokeAction("zMyBatis.Execute", now = false)
+                    }
 
-                waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
-                    ui.popups().list().isNotEmpty()
-                }
-                val dataSourceList = ui.popup().list()
-                dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
-                dataSourceList.setFocus()
-                dataSourceList.keyboard { right() }
-                waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
-                    ui.popups().list().last().hasText("public")
-                }
-                ui.popups().list().last().waitOneText("public").click()
+                    waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
+                        ui.popups().list().isNotEmpty()
+                    }
+                    val dataSourceList = ui.popup().list()
+                    dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+                    dataSourceList.setFocus()
+                    dataSourceList.keyboard { right() }
+                    waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
+                        ui.popups().list().last().hasText("public")
+                    }
+                    ui.popups().list().last().waitOneText("public").click()
 
-                ui.dialog(title = "zMyBatis — SQL Preview") {
-                    assertEquals(
-                        "SELECT 0 AS RESULT_VALUE",
-                        textArea().text.trim(),
-                        "mutation declaration must force final-plan approval when sqlPreview=false",
+                    ui.dialog(title = "zMyBatis — SQL Preview") {
+                        assertEquals(
+                            probe.mutationSql,
+                            textArea().text.trim(),
+                            "mutation declaration must force final-plan approval when sqlPreview=false",
+                        )
+                        button("Cancel").click()
+                    }
+                    ui.waitForNoOpenedDialogs()
+                    probe.assertNotExecuted()
+
+                    val resultGridOpened = try {
+                        ui.accessibleTable {
+                            byType("com.intellij.database.run.ui.table.TableResultView")
+                        }.content()
+                        true
+                    } catch (_: com.intellij.driver.sdk.WaitForException) {
+                        false
+                    }
+                    assertFalse(
+                        resultGridOpened,
+                        "cancelling mandatory mutation approval must not execute the declared mutation",
                     )
-                    button("Cancel").click()
+                    phaseBoundary("body_complete")
                 }
-                ui.waitForNoOpenedDialogs()
-
-                val resultGridOpened = try {
-                    ui.accessibleTable {
-                        byType("com.intellij.database.run.ui.table.TableResultView")
-                    }.content()
-                    true
-                } catch (_: com.intellij.driver.sdk.WaitForException) {
-                    false
-                }
-                assertFalse(
-                    resultGridOpened,
-                    "cancelling mandatory mutation approval must not execute the declared mutation",
-                )
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
+            phaseBoundary("ide_closed")
+            probe.assertNotExecuted()
+            probe.proveJdbcPositiveControl(probe.mutationSql, 1L)
+        }
     }
 
     @Test
@@ -1184,205 +1190,216 @@ class ZMyBatisStarterDriverE2ETest {
 
     @Test
     fun registeredRawInterpolationForcesPreviewWhenSettingDisabled(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-raw-confirmation-postgresql-project"))
-        val rawToken = buildString {
-            append(36.toChar())
-            append("{value}")
-        }
-        Files.writeString(
-            projectDir.resolve("Query.xml"),
-            """
-            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd"><mapper namespace="fixture.QueryMapper">
-            <select id="ping">SELECT $rawToken AS RESULT_VALUE</select>
-            </mapper>
-            """.trimIndent(),
-        )
-        writeMapperInterface(projectDir, "java.lang.String")
-
-        val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
-        val context = starterContext("action-raw-confirmation-postgresql", projectDir)
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
-
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-                service(ZMyBatisSettingsRemote::class).apply {
-                    setAutoFormatSql(false)
-                    setSqlPreview(false)
-                }
-
-                phaseBoundary("datasource_begin")
-                preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
-                phaseBoundary("datasource_ready")
-
-                openFile("Query.xml")
-                ui.codeEditorForFile("Query.xml").clickOnPosition(2, 20)
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
-
-                waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
-                    ui.popups().list().isNotEmpty()
-                }
-                val dataSourceList = ui.popup().list()
-                dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
-                dataSourceList.setFocus()
-                dataSourceList.keyboard { right() }
-                waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
-                    ui.popups().list().last().hasText("public")
-                }
-                ui.popups().list().last().waitOneText("public").click()
-
-                ui.dialog(title = "Enter MyBatis Parameters") {
-                    textField().text = "7"
-                    rawConfirmation().click()
-                    button("OK").click()
-                }
-
-                ui.dialog(title = "zMyBatis — SQL Preview") {
-                    val previewSql = textArea().text
-                    assertTrue(
-                        previewSql.contains("SELECT 7 AS RESULT_VALUE"),
-                        "raw interpolation must force final-SQL preview even when sqlPreview=false, got: <$previewSql>",
-                    )
-                    button("Cancel").click()
-                }
-                ui.waitForNoOpenedDialogs()
-
-                val resultGridOpened = try {
-                    ui.accessibleTable {
-                        byType("com.intellij.database.run.ui.table.TableResultView")
-                    }.content()
-                    true
-                } catch (_: com.intellij.driver.sdk.WaitForException) {
-                    false
-                }
-                assertFalse(
-                    resultGridOpened,
-                    "cancelling the mandatory raw-interpolation preview must not execute the query",
-                )
-                phaseBoundary("body_complete")
+        PostgreSqlExecutionProbe.create().use { probe ->
+            probe.assertNotExecuted()
+            val projectDir = copySampleProject(tempDir.resolve("action-raw-confirmation-postgresql-project"))
+            val rawToken = buildString {
+                append(36.toChar())
+                append("{value}")
             }
-        phaseBoundary("ide_closed")
+            Files.writeString(
+                projectDir.resolve("Query.xml"),
+                """
+                <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd"><mapper namespace="fixture.QueryMapper">
+                <select id="ping">${probe.rawSql(rawToken)}</select>
+                </mapper>
+                """.trimIndent(),
+            )
+            writeMapperInterface(projectDir, "java.lang.String")
+
+            val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
+            val context = starterContext("action-raw-confirmation-postgresql", projectDir)
+            writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
+
+            beginIdeLaunch()
+            context
+                .runIdeWithDriver()
+                .useDriverAndCloseIde {
+                    phaseBoundary("driver_connected")
+                    waitForIndicators(5.minutes)
+                    phaseBoundary("indicators_ready")
+                    service(ZMyBatisSettingsRemote::class).apply {
+                        setAutoFormatSql(false)
+                        setSqlPreview(false)
+                    }
+
+                    phaseBoundary("datasource_begin")
+                    preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
+                    phaseBoundary("datasource_ready")
+
+                    openFile("Query.xml")
+                    ui.codeEditorForFile("Query.xml").clickOnPosition(2, 20)
+                    ideFrame {
+                        invokeAction("zMyBatis.Execute", now = false)
+                    }
+
+                    waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
+                        ui.popups().list().isNotEmpty()
+                    }
+                    val dataSourceList = ui.popup().list()
+                    dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+                    dataSourceList.setFocus()
+                    dataSourceList.keyboard { right() }
+                    waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
+                        ui.popups().list().last().hasText("public")
+                    }
+                    ui.popups().list().last().waitOneText("public").click()
+
+                    ui.dialog(title = "Enter MyBatis Parameters") {
+                        textField().text = "7"
+                        rawConfirmation().click()
+                        button("OK").click()
+                    }
+
+                    ui.dialog(title = "zMyBatis — SQL Preview") {
+                        val previewSql = textArea().text
+                        assertTrue(
+                            previewSql.trim() == probe.rawSql("7"),
+                            "raw interpolation must force final-SQL preview even when sqlPreview=false, got: <$previewSql>",
+                        )
+                        button("Cancel").click()
+                    }
+                    ui.waitForNoOpenedDialogs()
+                    probe.assertNotExecuted()
+
+                    val resultGridOpened = try {
+                        ui.accessibleTable {
+                            byType("com.intellij.database.run.ui.table.TableResultView")
+                        }.content()
+                        true
+                    } catch (_: com.intellij.driver.sdk.WaitForException) {
+                        false
+                    }
+                    assertFalse(
+                        resultGridOpened,
+                        "cancelling the mandatory raw-interpolation preview must not execute the query",
+                    )
+                    phaseBoundary("body_complete")
+                }
+            phaseBoundary("ide_closed")
+            probe.assertNotExecuted()
+            probe.proveJdbcPositiveControl(probe.rawSql("7"), 7L)
+        }
     }
 
     @Test
     fun registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-java-raw-postgresql-project"))
-        writeDirectJavaRawMapper(projectDir)
+        PostgreSqlExecutionProbe.create().use { probe ->
+            probe.assertNotExecuted()
+            val projectDir = copySampleProject(tempDir.resolve("action-java-raw-postgresql-project"))
+            writeDirectJavaRawMapper(projectDir, probe)
 
-        val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
-        val context = starterContext("action-java-raw-postgresql", projectDir)
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
+            val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
+            val context = starterContext("action-java-raw-postgresql", projectDir)
+            writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
 
-        val cancelledSql = "SELECT 45001 AS RESULT_VALUE"
-        val executedSql = "SELECT 45002 AS RESULT_VALUE"
+            val cancelledSql = probe.rawSql("45001")
+            val executedSql = probe.rawSql("45002")
 
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-                service(ZMyBatisSettingsRemote::class).apply {
-                    setAutoFormatSql(false)
-                    setSqlPreview(false)
-                }
+            beginIdeLaunch()
+            context
+                .runIdeWithDriver()
+                .useDriverAndCloseIde {
+                    phaseBoundary("driver_connected")
+                    waitForIndicators(5.minutes)
+                    phaseBoundary("indicators_ready")
+                    service(ZMyBatisSettingsRemote::class).apply {
+                        setAutoFormatSql(false)
+                        setSqlPreview(false)
+                    }
 
-                phaseBoundary("datasource_begin")
-                preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
-                phaseBoundary("datasource_ready")
+                    phaseBoundary("datasource_begin")
+                    preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
+                    phaseBoundary("datasource_ready")
 
-                openFile("JavaRawQueryMapper.java")
-                ui.codeEditorForFile("JavaRawQueryMapper.java").clickOn("ping")
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
+                    openFile("JavaRawQueryMapper.java")
+                    ui.codeEditorForFile("JavaRawQueryMapper.java").clickOn("ping")
+                    ideFrame {
+                        invokeAction("zMyBatis.Execute", now = false)
+                    }
 
-                waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
-                    ui.popups().list().isNotEmpty()
-                }
-                val dataSourceList = ui.popup().list()
-                dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
-                dataSourceList.setFocus()
-                dataSourceList.keyboard { right() }
-                waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
-                    ui.popups().list().last().hasText("public")
-                }
-                ui.popups().list().last().waitOneText("public").click()
+                    waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
+                        ui.popups().list().isNotEmpty()
+                    }
+                    val dataSourceList = ui.popup().list()
+                    dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+                    dataSourceList.setFocus()
+                    dataSourceList.keyboard { right() }
+                    waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
+                        ui.popups().list().last().hasText("public")
+                    }
+                    ui.popups().list().last().waitOneText("public").click()
 
-                submitRawParameterDialogValue("45001")
+                    submitRawParameterDialogValue("45001")
 
-                ui.dialog(title = "zMyBatis — SQL Preview") {
-                    assertEquals(
-                        cancelledSql,
-                        textArea().text.trim(),
-                        "direct Java raw interpolation must force the exact final SQL preview when sqlPreview=false",
-                    )
-                    button("Cancel").click()
-                }
-                ui.waitForNoOpenedDialogs()
+                    ui.dialog(title = "zMyBatis — SQL Preview") {
+                        assertEquals(
+                            cancelledSql,
+                            textArea().text.trim(),
+                            "direct Java raw interpolation must force the exact final SQL preview when sqlPreview=false",
+                        )
+                        button("Cancel").click()
+                    }
+                    ui.waitForNoOpenedDialogs()
+                    probe.assertNotExecuted()
 
-                val resultGridOpened = try {
-                    ui.accessibleTable {
-                        byType("com.intellij.database.run.ui.table.TableResultView")
-                    }.content()
-                    true
-                } catch (_: com.intellij.driver.sdk.WaitForException) {
-                    false
-                }
-                assertFalse(
-                    resultGridOpened,
-                    "cancelling direct Java raw approval must not execute the query",
-                )
-
-                openFile("JavaRawQueryMapper.java")
-                ui.codeEditorForFile("JavaRawQueryMapper.java").clickOn("ping")
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
-
-                submitRawParameterDialogValue("45002")
-
-                ui.dialog(title = "zMyBatis — SQL Preview") {
-                    assertEquals(
-                        executedSql,
-                        textArea().text.trim(),
-                        "raw Java input must never be retained across registered-action invocations; " +
-                            "approved preview must equal the exact SQL submitted to Database Tools",
-                    )
-                    button("Execute").click()
-                }
-
-                waitFor(
-                    message = "PostgreSQL Database Tools result grid contains the direct Java raw value",
-                    timeout = 2.minutes,
-                ) {
-                    try {
+                    val resultGridOpened = try {
                         ui.accessibleTable {
                             byType("com.intellij.database.run.ui.table.TableResultView")
-                        }.content().values.any { row ->
-                            row.values.any { cell -> cell.trim() == "45002" }
-                        }
+                        }.content()
+                        true
                     } catch (_: com.intellij.driver.sdk.WaitForException) {
                         false
                     }
-                }
-                ui.waitForNoOpenedDialogs()
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
+                    assertFalse(
+                        resultGridOpened,
+                        "cancelling direct Java raw approval must not execute the query",
+                    )
 
-        assertNativePostgreSqlHistoryContainsAndExcludes(
-            configDir = context.paths.configDir,
-            requiredSql = executedSql,
-            forbiddenSql = cancelledSql,
-        )
+                    openFile("JavaRawQueryMapper.java")
+                    ui.codeEditorForFile("JavaRawQueryMapper.java").clickOn("ping")
+                    ideFrame {
+                        invokeAction("zMyBatis.Execute", now = false)
+                    }
+
+                    submitRawParameterDialogValue("45002")
+
+                    ui.dialog(title = "zMyBatis — SQL Preview") {
+                        assertEquals(
+                            executedSql,
+                            textArea().text.trim(),
+                            "raw Java input must never be retained across registered-action invocations; " +
+                                "approved preview must equal the exact SQL submitted to Database Tools",
+                        )
+                        button("Execute").click()
+                    }
+
+                    waitFor(
+                        message = "PostgreSQL Database Tools result grid contains the direct Java raw value",
+                        timeout = 2.minutes,
+                    ) {
+                        try {
+                            ui.accessibleTable {
+                                byType("com.intellij.database.run.ui.table.TableResultView")
+                            }.content().values.any { row ->
+                                row.values.any { cell -> cell.trim() == "45002" }
+                            }
+                        } catch (_: com.intellij.driver.sdk.WaitForException) {
+                            false
+                        }
+                    }
+                    ui.waitForNoOpenedDialogs()
+                    phaseBoundary("body_complete")
+                }
+            phaseBoundary("ide_closed")
+
+            assertNativePostgreSqlHistoryContainsAndExcludes(
+                configDir = context.paths.configDir,
+                requiredSql = executedSql,
+                forbiddenSql = cancelledSql,
+            )
+            probe.assertExecutedOnce()
+        }
     }
 
     @Test
@@ -1703,7 +1720,7 @@ class ZMyBatisStarterDriverE2ETest {
         )
     }
 
-    private fun writeDirectJavaRawMapper(projectDir: Path) {
+    private fun writeDirectJavaRawMapper(projectDir: Path, probe: PostgreSqlExecutionProbe) {
         // The Starter sample is intentionally build-tool-free. Minimal source stubs give Java PSI
         // resolvable MyBatis annotation FQNs; real MyBatis 3.6.0 annotation resolution is already
         // covered by JavaAnnotationSourceCaptureAdapterProjectFixtureTest.
@@ -1746,7 +1763,7 @@ class ZMyBatisStarterDriverE2ETest {
             import org.apache.ibatis.annotations.Select;
 
             public interface JavaRawQueryMapper {
-                @Select(value = "SELECT $rawToken AS RESULT_VALUE")
+                @Select(value = "${probe.rawSql(rawToken)}")
                 Object ping(@Param(value = "value") String value);
             }
             """.trimIndent(),

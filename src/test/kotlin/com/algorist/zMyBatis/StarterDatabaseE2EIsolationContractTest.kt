@@ -355,7 +355,7 @@ class StarterDatabaseE2EIsolationContractTest {
         assertTrue(
             "direct Java annotation raw proof must exercise the registered action, non-retention, exact approval, native result, and native history",
             e2e.contains("registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql") &&
-                e2e.contains("writeDirectJavaRawMapper(projectDir)") &&
+                e2e.contains("writeDirectJavaRawMapper(projectDir, probe)") &&
                 e2e.contains("public interface JavaRawQueryMapper") &&
                 e2e.contains("@Select(value =") &&
                 e2e.contains("@Param(value = \"value\")") &&

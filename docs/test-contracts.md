@@ -133,7 +133,11 @@ Raw interpolation is represented explicitly in the parameter contract and `Prepa
 Statement kind remains confirmation evidence, not SQL authorization. The immutable approved
 `PreparedExecutionPlan` is the execution authority; cancellation terminates the invocation, and
 packaged Starter/Driver scenarios prove XML/direct-Java raw confirmation behavior without weakening
-the approved-plan/native delivery boundary.
+the approved-plan/native delivery boundary. Independent pgJDBC observation of unique disposable
+PostgreSQL sequences detects executed statements even after rollback; the mutation case also
+checks a real row. Exact-SQL JDBC positive controls validate the cancellation sensors after IDE
+shutdown, while the direct Java raw approved product invocation advances its own sentinel once.
+These are bounded server execution/side-effect proofs, not universal proof of zero native calls.
 
 ## Preview and execution boundary
 

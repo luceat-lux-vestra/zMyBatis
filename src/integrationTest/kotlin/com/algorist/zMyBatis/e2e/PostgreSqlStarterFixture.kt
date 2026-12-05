@@ -232,6 +232,110 @@ internal class RestartPostgreSqlCredential private constructor(internal val pass
     }
 }
 
+// Independent server-side observation for existing cancellation scenarios.
+// A sequence increment survives rollback; unchanged row state alone cannot
+// distinguish cancelled approval from executed-and-rolled-back DML.
+internal class PostgreSqlExecutionProbe private constructor(
+    private val sequence: String,
+    private val table: String?,
+) : AutoCloseable {
+    private val nextValue = "nextval('$sequence')"
+
+    val mutationSql: String
+        get() = "UPDATE ${checkNotNull(table)} SET observed_value = $nextValue WHERE id = 1 RETURNING observed_value AS RESULT_VALUE"
+
+    fun rawSql(value: String): String = "SELECT $value + $nextValue - 1 AS RESULT_VALUE"
+
+    private data class Observation(val lastValue: Long, val called: Boolean, val rowValue: Long?)
+
+    private fun observe(): Observation = connect().use { connection ->
+        connection.createStatement().use { statement ->
+            val (lastValue, called) = statement.executeQuery("SELECT last_value, is_called FROM $sequence").use { rows ->
+                check(rows.next()) { "Execution probe sequence must exist" }
+                val value = rows.getLong(1) to rows.getBoolean(2)
+                check(!rows.next())
+                value
+            }
+            val rowValue = table?.let { name ->
+                statement.executeQuery("SELECT observed_value FROM $name WHERE id = 1").use { rows ->
+                    check(rows.next()) { "Execution probe row must exist" }
+                    val value = rows.getLong(1)
+                    check(!rows.next())
+                    value
+                }
+            }
+            Observation(lastValue, called, rowValue)
+        }
+    }
+
+    fun assertNotExecuted() {
+        assertEquals(
+            Observation(1L, false, table?.let { 0L }),
+            observe(),
+            "Cancelled approval must leave the server execution sentinel and any mutation row unchanged",
+        )
+    }
+
+    fun assertExecutedOnce() {
+        assertEquals(
+            Observation(1L, true, table?.let { 1L }),
+            observe(),
+            "Positive control must advance the sentinel once and commit the expected mutation when present",
+        )
+    }
+
+    // Independent JDBC positive control runs the exact synthetic SQL only after
+    // the cancellation assertion at IDE shutdown. Not a product execution claim.
+    fun proveJdbcPositiveControl(sql: String, expectedResult: Long) {
+        connect().use { connection ->
+            check(connection.autoCommit) { "JDBC control must commit its disposable mutation" }
+            connection.createStatement().use { statement ->
+                statement.executeQuery(sql).use { rows ->
+                    check(rows.next())
+                    assertEquals(expectedResult, rows.getLong(1))
+                    check(!rows.next())
+                }
+            }
+        }
+        assertExecutedOnce()
+    }
+
+    override fun close() {
+        connect().use { connection ->
+            connection.autoCommit = false
+            connection.createStatement().use { statement ->
+                table?.let { statement.execute("DROP TABLE $it") }
+                statement.execute("DROP SEQUENCE $sequence")
+            }
+            connection.commit()
+        }
+    }
+
+    companion object {
+        private fun connect(): Connection = checkNotNull(
+            PostgreSqlDriver().connect(POSTGRES_E2E_URL, Properties().apply { setProperty("user", "zmybatis") }),
+        )
+
+        fun create(withMutationTable: Boolean = false): PostgreSqlExecutionProbe {
+            val suffix = UUID.randomUUID().toString().replace("-", "")
+            val sequence = "public.zmybatis_probe_seq_$suffix"
+            val table = if (withMutationTable) "public.zmybatis_probe_row_$suffix" else null
+            connect().use { connection ->
+                connection.autoCommit = false
+                connection.createStatement().use { statement ->
+                    statement.execute("CREATE SEQUENCE $sequence START WITH 1 INCREMENT BY 1 CACHE 1")
+                    if (table != null) {
+                        statement.execute("CREATE TABLE $table (id integer PRIMARY KEY, observed_value bigint NOT NULL)")
+                        statement.execute("INSERT INTO $table VALUES (1, 0)")
+                    }
+                }
+                connection.commit()
+            }
+            return PostgreSqlExecutionProbe(sequence, table)
+        }
+    }
+}
+
 private fun Driver.assertRestartCredentialReadback(source: FixtureLocalDataSource, credential: RestartPostgreSqlCredential) {
     check(source.getAuthProviderId() == "user-pass") { "Restart fixture must use Database Tools credentials auth" }
     check(source.getPasswordStorage().name() == "PERSIST") { "Restart fixture must use persistent password storage" }
