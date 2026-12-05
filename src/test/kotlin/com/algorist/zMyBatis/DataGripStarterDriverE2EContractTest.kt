@@ -18,7 +18,7 @@ class DataGripStarterDriverE2EContractTest {
         assertTrue(e2e.contains("registeredXmlBoundExecutionUsesNativeDatabaseToolsResultOnDataGrip"))
         assertTrue(e2e.contains("<bind name=\"value\" value=\"41L\"/>"))
         assertTrue(e2e.contains("SELECT #{value,jdbcType=BIGINT}::BIGINT AS RESULT_VALUE"))
-        assertTrue(e2e.contains("SELECT 41::BIGINT AS RESULT_VALUE"))
+        assertTrue(e2e.contains("SELECT CAST('41' AS bigint)::BIGINT AS RESULT_VALUE"))
         assertTrue(e2e.contains("com.intellij.database.run.ui.table.TableResultView"))
         assertTrue(e2e.contains("scenario=xml-bound-native-postgresql result=PASS action_registered=true "))
         assertTrue(e2e.contains("native_result=true clean_shutdown=true"))

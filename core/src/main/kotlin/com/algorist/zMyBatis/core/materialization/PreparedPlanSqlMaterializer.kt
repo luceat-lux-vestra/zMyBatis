@@ -203,7 +203,8 @@ private object PostgreSqlPreparedPlanSqlMaterializer {
             return BindingRenderResult.MetadataUnsupported
         }
         return if (value in spec.minInteger!!..spec.maxInteger!!) {
-            BindingRenderResult.Ready(value.toString())
+            // Preserve the proven LongTypeHandler wire type even without SQL context.
+            BindingRenderResult.Ready(if (spec == BIGINT_SPEC) "CAST('$value' AS bigint)" else value.toString())
         } else {
             BindingRenderResult.ValueUnsupported
         }

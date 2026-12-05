@@ -840,8 +840,8 @@ class ZMyBatisStarterDriverE2ETest {
                         executableSql.count { it == '?' },
                         "registered multi-binding execution must approve the exact native SQL artifact",
                     )
-                    assertTrue(executableSql.contains("SELECT 7::BIGINT AS RESULT_VALUE"))
-                    assertTrue(executableSql.contains("7::BIGINT + 1 AS SECOND_VALUE"))
+                    assertTrue(executableSql.contains("SELECT CAST('7' AS bigint)::BIGINT AS RESULT_VALUE"))
+                    assertTrue(executableSql.contains("CAST('7' AS bigint)::BIGINT + 1 AS SECOND_VALUE"))
                     assertEquals(
                         2,
                         Regex("""#\d+ property=value""").findAll(preview).count(),
@@ -934,7 +934,7 @@ class ZMyBatisStarterDriverE2ETest {
                         "\n\nBinding metadata (values materialized in SQL above):",
                     )
                     assertEquals(
-                        "SELECT 41::BIGINT AS RESULT_VALUE",
+                        "SELECT CAST('41' AS bigint)::BIGINT AS RESULT_VALUE",
                         executableSql,
                         "built-in parameterType metadata must materialize the exact native SQL artifact",
                     )

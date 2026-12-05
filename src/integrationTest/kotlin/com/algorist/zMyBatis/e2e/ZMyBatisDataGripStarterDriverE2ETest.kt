@@ -239,7 +239,7 @@ class ZMyBatisDataGripStarterDriverE2ETest {
                         "\n\nBinding metadata (values materialized in SQL above):",
                     )
                     assertEquals(
-                        "SELECT 41::BIGINT AS RESULT_VALUE",
+                        "SELECT CAST('41' AS bigint)::BIGINT AS RESULT_VALUE",
                         executableSql,
                         "DataGrip XML bound acceptance must approve the exact native SQL artifact",
                     )

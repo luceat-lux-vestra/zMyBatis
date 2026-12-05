@@ -49,7 +49,7 @@ class PreparedPlanSqlMaterializerTest {
         val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan))
 
         assertEquals(
-            "SELECT 41::BIGINT AS id, E'O''Reilly\\\\path'::VARCHAR AS label, CAST(NULL AS varchar)::VARCHAR AS nullable_value",
+            "SELECT CAST('41' AS bigint)::BIGINT AS id, E'O''Reilly\\\\path'::VARCHAR AS label, CAST(NULL AS varchar)::VARCHAR AS nullable_value",
             artifact.executionSql,
         )
         assertEquals(plan.executionTargetId, artifact.executionTargetId)
@@ -67,7 +67,7 @@ class PreparedPlanSqlMaterializerTest {
         )
 
         assertEquals(
-            "SELECT '?' AS literal, payload ? 'key' AS has_key, 73::BIGINT AS id /* ? */ -- ?\n",
+            "SELECT '?' AS literal, payload ? 'key' AS has_key, CAST('73' AS bigint)::BIGINT AS id /* ? */ -- ?\n",
             artifact.executionSql,
         )
     }
@@ -144,7 +144,7 @@ class PreparedPlanSqlMaterializerTest {
                   7::smallint,
                   8::smallint,
                   9::integer,
-                  42::bigint,
+                  CAST('42' AS bigint)::bigint,
                   11.25::real,
                   12.5::double precision,
                   13.75::numeric,
@@ -158,6 +158,16 @@ class PreparedPlanSqlMaterializerTest {
             """.trimIndent(),
             artifact.executionSql,
         )
+    }
+
+    @Test
+    fun bigintPreservesTypeWithoutContextIncludingSignedBoundaries() {
+        for (value in listOf(42L, -42L, Long.MIN_VALUE, Long.MAX_VALUE)) {
+            val artifact = ready(NativeExecutionPlanMaterializer.materialize(
+                plan(sql = "SELECT pg_typeof(?)::text", bindings = listOf(bigint(0, value))),
+            ))
+            assertEquals("SELECT pg_typeof(CAST('$value' AS bigint))::text", artifact.executionSql)
+        }
     }
 
     @Test

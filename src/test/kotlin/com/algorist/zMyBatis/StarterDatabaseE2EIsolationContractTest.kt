@@ -450,14 +450,14 @@ class StarterDatabaseE2EIsolationContractTest {
                 e2e.contains("executableSql.count { it == '?' }") &&
                 e2e.contains("Regex(\"\"\"#\\d+ property=value\"\"\")") &&
                 e2e.contains("com.intellij.database.run.ui.table.TableResultView") &&
-                e2e.contains("SELECT 7::BIGINT AS RESULT_VALUE") &&
+                e2e.contains("SELECT CAST('7' AS bigint)::BIGINT AS RESULT_VALUE") &&
                 e2e.contains("retired zMyBatis result modal"),
         )
         assertTrue(
             "P5 packaged parity must prove built-in parameterType metadata reaches native materialized execution",
             e2e.contains("registeredActionExecutesBuiltInParameterTypeThroughNativeResult") &&
                 e2e.contains("parameterType=\"long\"") &&
-                e2e.contains("SELECT 41::BIGINT AS RESULT_VALUE") &&
+                e2e.contains("SELECT CAST('41' AS bigint)::BIGINT AS RESULT_VALUE") &&
                 e2e.contains("#1 property=value") &&
                 e2e.contains("javaType=java.lang.Long") &&
                 e2e.contains("handler=org.apache.ibatis.type.LongTypeHandler") &&
