@@ -35,11 +35,8 @@ import com.algorist.zMyBatis.core.source.StatementKind
 import com.algorist.zMyBatis.core.source.StatementSourceGraph
 import com.algorist.zMyBatis.mybatis.MyBatisInvocationContractFactory
 import com.algorist.zMyBatis.mybatis.MyBatisPreparationEngine
-import com.intellij.credentialStore.OneTimeString
-import com.intellij.database.access.DatabaseCredentials
 import com.intellij.database.console.JdbcConsole
 import com.intellij.database.dataSource.DatabaseAuthProviderNames
-import com.intellij.database.dataSource.DatabaseCredentialsAuthProvider
 import com.intellij.database.dataSource.DatabaseDriver
 import com.intellij.database.dataSource.DatabaseDriverImpl
 import com.intellij.database.dataSource.DatabaseDriverManager
@@ -88,43 +85,6 @@ import java.util.concurrent.atomic.AtomicReference
  * semantic round-trip. No retired prepared/modal backend participates in this proof.
  */
 class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
-
-    // Bounded #582 diagnostic: verify the real SDK credential API before introducing
-    // remote Starter proxies. This is not a password-safe restart or PostgreSQL auth proof.
-    fun testCredentialRegistrationApiForRestartFixture() {
-        val fixture = registerPostgreSqlDataSource()
-        val source = fixture.dataSource
-        val password = UUID.randomUUID().toString()
-        val credentials = DatabaseCredentials.getInstance()
-        try {
-            check(source.authProviderId == DatabaseAuthProviderNames.CREDENTIALS_ID)
-            source.setPasswordStorage(LocalDataSource.Storage.PERSIST)
-            credentials.setPassword(source, OneTimeString(password))
-            check(source.getPasswordStorage() == LocalDataSource.Storage.PERSIST)
-            check(DatabaseCredentialsAuthProvider.getCredentials(source)?.getPasswordAsString() == password) {
-                "Database Tools credential readback must match the synthetic fixture credential"
-            }
-            // Print only SDK class provenance, never credentials or their representations.
-            listOf(
-                DatabaseCredentials::class.java,
-                DatabaseCredentialsAuthProvider::class.java,
-                LocalDataSource.Storage::class.java,
-                OneTimeString::class.java,
-            ).forEach { type ->
-                println(
-                    "ZMYBATIS_CREDENTIAL_API class=${type.name} " +
-                        "origin=${type.protectionDomain.codeSource?.location} loader=${type.classLoader}",
-                )
-            }
-            println("ZMYBATIS_CREDENTIAL_API result=registration_readback_pass")
-        } finally {
-            try {
-                credentials.setPassword(source, null)
-            } finally {
-                fixture.dispose()
-            }
-        }
-    }
 
     fun testNativeMaterializedCommonScalarEnvelopeThroughDatabaseToolsOwnedSession() {
         val fixture = registerPostgreSqlDataSource()

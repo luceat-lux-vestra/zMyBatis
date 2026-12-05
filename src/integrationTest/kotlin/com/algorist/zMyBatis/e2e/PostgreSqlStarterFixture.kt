@@ -126,12 +126,12 @@ interface FixtureDasNamespace {
 
 // LocalDataSource.Storage lives with LocalDataSource; the two credential API
 // owners are generated from the actual SDK JARs by the integration-test build.
-@Remote("com.intellij.database.dataSource.LocalDataSource\$Storage", plugin = "com.intellij.database/intellij.database.core.impl")
+@Remote($$"com.intellij.database.dataSource.LocalDataSource$Storage", plugin = "com.intellij.database/intellij.database.core.impl")
 interface FixturePasswordStorage {
     fun name(): String
 }
 
-@Remote("com.intellij.database.dataSource.LocalDataSource\$Storage", plugin = "com.intellij.database/intellij.database.core.impl")
+@Remote($$"com.intellij.database.dataSource.LocalDataSource$Storage", plugin = "com.intellij.database/intellij.database.core.impl")
 interface FixturePasswordStorageUtility {
     fun valueOf(name: String): FixturePasswordStorage
 }
