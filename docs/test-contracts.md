@@ -133,7 +133,11 @@ Raw interpolation is represented explicitly in the parameter contract and `Prepa
 Statement kind remains confirmation evidence, not SQL authorization. The immutable approved
 `PreparedExecutionPlan` is the execution authority; cancellation terminates the invocation, and
 packaged Starter/Driver scenarios prove XML/direct-Java raw confirmation behavior without weakening
-the approved-plan/native delivery boundary.
+the approved-plan/native delivery boundary. Independent pgJDBC observation of unique disposable
+PostgreSQL sequences detects executed statements even after rollback; the mutation case also
+checks a real row. Exact-SQL JDBC positive controls validate the cancellation sensors after IDE
+shutdown, while the direct Java raw approved product invocation advances its own sentinel once.
+These are bounded server execution/side-effect proofs, not universal proof of zero native calls.
 
 ## Preview and execution boundary
 
@@ -167,6 +171,17 @@ prepared-cancellation evidence.
 Automated persistence/lifecycle evidence covers only current v3 state. Development-only v2 persistence was never distributed and has no compatibility reader.
 
 The tests prove project-scoped v3 persistence, stable datasource UUID + explicit schema identity, stale-source pruning without console creation, exact target re-resolution, cache target matching, source-key REUSE ownership, terminal lease release, shutdown gating, disposal, and immutable artifact delivery. Structural evidence verifies that the shipping adapter checks a matching cached console before constructing a replacement and carries lease release through the execution terminal callback. These lower-level fixtures still do not claim scheduler fairness or host-specific native console behavior.
+
+## Starter PostgreSQL fixture responsibility
+
+The nine ordinary IDEA DB scenarios and the bounded DataGrip DB scenario share
+`PostgreSqlStarterFixture.kt`: a pinned local pgJDBC profile is bound through actual Database
+Tools APIs in the separate IDE process, introspection must expose an explicit live `public`
+schema, and the persisted datasource UUID and driver reference must match. Host-specific
+mapper action, target chooser, preview/approval, native result, history and shutdown assertions
+remain in the individual scenarios. The profile is test infrastructure, not a user-required
+custom driver. Shared provisioning does not replace independent actual host execution evidence.
+The trust-backed ordinary fixture uses no interactive authentication; the restart test uses the same fixture in persistent credential mode, a scoped password-authenticated role with negative controls, and Linux KeePass plus reopened Database Tools readback. No-auth is not evidence of credential persistence.
 
 ## Separate DataGrip host evidence boundary
 

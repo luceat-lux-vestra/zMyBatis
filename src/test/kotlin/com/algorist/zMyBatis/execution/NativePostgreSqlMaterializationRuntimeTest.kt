@@ -55,14 +55,23 @@ import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.util.ui.classpath.SimpleClasspathElementFactory
+import org.apache.ibatis.mapping.MappedStatement
+import org.apache.ibatis.mapping.SqlCommandType
+import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver
+import org.apache.ibatis.session.Configuration
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.Connection
+import java.sql.Driver
+import java.sql.PreparedStatement
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -207,6 +216,84 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
     }
 
 
+    // A cast-heavy SELECT can hide a lost parameter type. Compare the same uncast
+    // mapper statement and input through stock MyBatis/JDBC and the exact approved
+    // SQL-text artifact. No product execution backend is introduced by this test.
+    fun testUncastBigintBindingMatchesStockMyBatisJdbcType() {
+        val fixture = registerPostgreSqlDataSource()
+        try {
+            val input = 42L
+            val script = "<script>SELECT pg_typeof(#{id,javaType=java.lang.Long,jdbcType=BIGINT})::text</script>"
+            val databaseId = MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.POSTGRESQL)
+            val captured = prepareBindingExecution(
+                script = script,
+                parameterDefinitions = listOf(
+                    Triple("java.lang.Long", "id", InputValue.IntegerValue(BigInteger.valueOf(input))),
+                ),
+                effectiveDatabaseId = databaseId,
+            )
+            val target = materializationTarget(resolveDbDataSource(fixture.dataSource))
+            val plan = when (val frozen = PreparedExecutionPlanner.freeze(captured, target)) {
+                is PreparedExecutionPlanResult.Ready -> frozen.plan
+                is PreparedExecutionPlanResult.Failed -> error("differential plan failed: ${frozen.failure.code}")
+            }
+            val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan)) {
+                is PreparedPlanSqlMaterializationResult.Ready -> materialized.artifact
+                is PreparedPlanSqlMaterializationResult.Failed ->
+                    error("differential materialization failed: ${materialized.failure.code}")
+            }
+
+            // Independent stock MyBatis parameter resolution: neither the SQL nor the
+            // mapping/value evidence comes from the zMyBatis prepared execution.
+            val configuration = Configuration().apply { this.databaseId = databaseId.value }
+            val stockStatement = MappedStatement.Builder(
+                configuration,
+                "fixture.StockMaterializationOracle.query",
+                XMLLanguageDriver().createSqlSource(configuration, script, Map::class.java),
+                SqlCommandType.SELECT,
+            ).build()
+            val stockParameters = mapOf("id" to input)
+            val boundSql = stockStatement.getBoundSql(stockParameters)
+            assertEquals(1, boundSql.parameterMappings.size)
+            assertEquals("org.apache.ibatis.type.LongTypeHandler", boundSql.parameterMappings.single().typeHandler.javaClass.name)
+            val parameterHandler = configuration.newParameterHandler(stockStatement, stockParameters, boundSql)
+
+            withOracleConnection(checkNotNull(fixture.dataSource.url)) { connection ->
+                val reference = connection.prepareStatement(boundSql.sql).use { statement ->
+                    parameterHandler.setParameters(statement)
+                    singleTextResult(statement)
+                }
+                val negative = connection.prepareStatement("SELECT pg_typeof(42)::text").use(::singleTextResult)
+                assertEquals("Stock Long binding must reach PostgreSQL as bigint", "bigint", reference)
+                assertEquals("Negative control must distinguish an untyped literal", "integer", negative)
+                val candidate = connection.prepareStatement(artifact.executionSql).use(::singleTextResult)
+                assertEquals("Materialized uncast BIGINT must preserve stock JDBC type", reference, candidate)
+            }
+        } finally {
+            fixture.dispose()
+        }
+    }
+
+    private fun singleTextResult(statement: PreparedStatement): String =
+        statement.executeQuery().use { result ->
+            check(result.next()) { "differential SELECT returned no row" }
+            val value = checkNotNull(result.getString(1)) { "differential SELECT returned null" }
+            check(!result.next()) { "differential SELECT returned multiple rows" }
+            value
+        }
+
+    private fun withOracleConnection(url: String, block: (Connection) -> Unit) {
+        val jar = Path.of(checkNotNull(System.getProperty("zmybatis.postgresql.materialization.driverJar")))
+        check(Files.isRegularFile(jar)) { "pinned PostgreSQL driver artifact is missing" }
+        URLClassLoader(arrayOf(jar.toUri().toURL()), ClassLoader.getPlatformClassLoader()).use { loader ->
+            val driverType = loader.loadClass("org.postgresql.Driver")
+            check(driverType.classLoader === loader) { "oracle must use the pinned local driver" }
+            val driver = driverType.getDeclaredConstructor().newInstance() as Driver
+            checkNotNull(driver.connect(url, Properties())) { "oracle JDBC connection unavailable" }.use(block)
+        }
+    }
+
+
     private fun prepareCapturedBindingExecution(
         byteValue: Byte,
         shortValue: Short,
@@ -225,13 +312,6 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
         items: List<String>,
         effectiveDatabaseId: MyBatisDatabaseId? = null,
     ): PreparedExecution {
-        val fileId = SourceFileId("fixture/NativeMaterializationRuntimeMapper.java")
-        val revision = SourceRevision("native-materialization-runtime-r1")
-        val sourceSnapshot = SourceSnapshot(
-            fileId,
-            revision,
-            "authoritative-native-materialization-runtime-source",
-        )
         val parameterDefinitions = listOf(
             Triple("java.lang.Byte", "byteValue", InputValue.IntegerValue(BigInteger.valueOf(byteValue.toLong()))),
             Triple("java.lang.Short", "shortValue", InputValue.IntegerValue(BigInteger.valueOf(shortValue.toLong()))),
@@ -259,12 +339,6 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 "items",
                 InputValue.ListValue(items.map { InputValue.Text(it) }),
             ),
-        )
-        val parameterTypes = parameterDefinitions.map { JavaTypeIdentity(it.first) }
-        val statementId = JavaStatementId(
-            fileId,
-            "fixture.NativeMaterializationRuntimeMapper",
-            MethodSignature("query", parameterTypes),
         )
         val script = """
             <script>
@@ -295,6 +369,27 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 )
             </script>
         """.trimIndent()
+        return prepareBindingExecution(script, parameterDefinitions, effectiveDatabaseId)
+    }
+
+    private fun prepareBindingExecution(
+        script: String,
+        parameterDefinitions: List<Triple<String, String, InputValue>>,
+        effectiveDatabaseId: MyBatisDatabaseId?,
+    ): PreparedExecution {
+        val fileId = SourceFileId("fixture/NativeMaterializationRuntimeMapper.java")
+        val revision = SourceRevision("native-materialization-runtime-r1")
+        val sourceSnapshot = SourceSnapshot(
+            fileId,
+            revision,
+            "authoritative-native-materialization-runtime-source",
+        )
+        val parameterTypes = parameterDefinitions.map { JavaTypeIdentity(it.first) }
+        val statementId = JavaStatementId(
+            fileId,
+            "fixture.NativeMaterializationRuntimeMapper",
+            MethodSignature("query", parameterTypes),
+        )
         val source = PreparationSource.JavaAnnotation(
             JavaAnnotationStatementCapture(
                 sourceGraph = StatementSourceGraph(

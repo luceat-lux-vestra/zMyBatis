@@ -175,6 +175,17 @@ jobs:
             sleep 1
           done
           docker exec zmybatis-postgres-e2e             psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select version()'
+          # Require a password only for the disposable restart role. Ordinary
+          # fixtures and the native materialization proof retain their trust path.
+          docker exec --user postgres zmybatis-postgres-e2e sh -eu -c '
+            hba=$(psql -U zmybatis -d zmybatis -Atc "SHOW hba_file")
+            { printf "%s\n" "host zmybatis zmybatis_restart all scram-sha-256"; cat "$hba"; } > "$hba.restart-fixture"
+            mv "$hba.restart-fixture" "$hba"
+            psql -U zmybatis -d zmybatis -Atc "SELECT pg_reload_conf()" | grep -qx t
+          '
+          restart_password=$(openssl rand -hex 16)
+          echo "::add-mask::$restart_password"
+          printf 'ZMYBATIS_RESTART_FIXTURE_PASSWORD=%s\n' "$restart_password" >> "$GITHUB_ENV"
 
       - name: Run PostgreSQL native materialization proof
         if: ${{ github.event_name != 'push' }}
@@ -190,7 +201,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true integrationTest --stacktrace 2>&1 | tee e2e.log
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true integrationTest --stacktrace 2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
 
       - name: Surface real-database IDE diagnostics
         if: ${{ failure() && github.event_name != 'push' }}
@@ -216,8 +227,31 @@ jobs:
           path: e2e-artifact-manifest.txt
           if-no-files-found: error
 
-      - name: Upload E2E failure diagnostics
+      - name: Redact disposable restart fixture credential from diagnostics
+        id: redact-restart-diagnostics
         if: ${{ failure() && github.event_name != 'push' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          value = os.environ.get("ZMYBATIS_RESTART_FIXTURE_PASSWORD", "").encode()
+          if value:
+              roots = [Path("build/reports/tests/integrationTest"), Path("build/test-results/integrationTest")]
+              paths = [Path("e2e.log"), Path("postgres-materialization.log")]
+              paths += list(Path("out/ide-tests/tests").glob("**/log/idea.log"))
+              for root in roots:
+                  paths += list(root.rglob("*"))
+              for path in paths:
+                  if path.is_file():
+                      data = path.read_bytes()
+                      if value in data:
+                          path.write_bytes(data.replace(value, b"*" * len(value)))
+          PY
+
+      - name: Upload E2E failure diagnostics
+        if: ${{ failure() && github.event_name != 'push' && steps.redact-restart-diagnostics.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-failure-diagnostics

@@ -18,7 +18,7 @@ class DataGripStarterDriverE2EContractTest {
         assertTrue(e2e.contains("registeredXmlBoundExecutionUsesNativeDatabaseToolsResultOnDataGrip"))
         assertTrue(e2e.contains("<bind name=\"value\" value=\"41L\"/>"))
         assertTrue(e2e.contains("SELECT #{value,jdbcType=BIGINT}::BIGINT AS RESULT_VALUE"))
-        assertTrue(e2e.contains("SELECT 41::BIGINT AS RESULT_VALUE"))
+        assertTrue(e2e.contains("SELECT CAST('41' AS bigint)::BIGINT AS RESULT_VALUE"))
         assertTrue(e2e.contains("com.intellij.database.run.ui.table.TableResultView"))
         assertTrue(e2e.contains("scenario=xml-bound-native-postgresql result=PASS action_registered=true "))
         assertTrue(e2e.contains("native_result=true clean_shutdown=true"))
@@ -37,12 +37,16 @@ class DataGripStarterDriverE2EContractTest {
             "static XML bind literal must not submit a synthetic caller object",
             e2e.contains("dataGripTextArea().text = \"\"\"{\"value\":999}\"\"\""),
         )
-        assertTrue(e2e.contains("DataGrip 2026.3 exposes the activated host surface as \"Database Explorer\""))
-        assertTrue(e2e.contains("//div[@visible_text='PostgreSQL']"))
-        assertTrue(e2e.contains("invokeAction(\"DatabaseView.Refresh\", now = false)"))
+        assertTrue(
+            "DataGrip must provision its own exact profile through the shared API fixture",
+            e2e.contains("preparePostgreSqlFixtureThroughDatabaseToolsApi(") &&
+                e2e.contains("zmybatis-datagrip-postgresql-fixture"),
+        )
         assertFalse(
-            "DataGrip host proof must not reuse the IU-only Database Tool Window locator",
-            e2e.contains("databaseToolWindow"),
+            "DataGrip host proof must not depend on host-specific datasource creation UI",
+            e2e.contains("databaseToolWindow") ||
+                e2e.contains("dataSourcesAndDriversDialog") ||
+                e2e.contains("DatabaseView.Refresh"),
         )
         assertFalse(
             "bounded DataGrip proof must not claim direct-Java source parity",

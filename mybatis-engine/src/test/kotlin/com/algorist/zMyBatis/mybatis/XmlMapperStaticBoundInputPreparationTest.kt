@@ -79,7 +79,7 @@ class XmlMapperStaticBoundInputPreparationTest {
                 throw AssertionError("native materialization failed: ${result.failure}")
         }
 
-        assertEquals("SELECT 42::BIGINT AS RESULT_VALUE", normalize(artifact.executionSql))
+        assertEquals("SELECT CAST('42' AS bigint)::BIGINT AS RESULT_VALUE", normalize(artifact.executionSql))
         assertEquals(targetId, artifact.executionTargetId)
         assertEquals(ConventionalMyBatisDatabaseIds.POSTGRESQL, artifact.databaseId)
         assertEquals(prepared.statementId, plan.statementId)
