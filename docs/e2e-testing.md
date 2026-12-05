@@ -28,7 +28,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
    - invokes `zMyBatis.Execute` for a mapper whose input expands to two ordered BIGINT bindings;
    - selects the exact datasource + explicit `public` schema and verifies ordered binding/approved artifact authority;
    - materializes the supported plan with no unconsumed binding markers;
-   - requires both values in the native Database Tools `TableResultView`;
+   - requires a fresh native Database Tools `TableResultView` with one row, two ordered named columns (`result_value`, `second_value`), exact indexed values `7`, `8`, and one evaluation of a unique PostgreSQL sequence predicate in the isolated target database;
    - rejects a separate `zMyBatis: Query Result` modal.
 4. **Promoted ordinary-mapper metadata / built-in parameterType path**
    - carries the historical #510 R05 claim into the exact packaged registered action;
@@ -56,7 +56,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
    - opens a real Java mapper method with direct `@Select` plus explicit `@Param` provenance and invokes the registered `zMyBatis.Execute` action from that source;
    - uses the same maintained PostgreSQL datasource/explicit-schema lifecycle and keeps `sqlPreview=false` so raw interpolation itself must force approval;
    - cancels one exact raw artifact and checks that it creates neither a native result grid nor native query-history entry and does not advance the server sequence;
-   - invokes the same method again, proves the prior raw value was not retained, approves a different exact SQL artifact, observes its native result value, verifies exactly one server-side sequence increment after IDE shutdown, and verifies only the executed artifact reaches Database Tools history;
+   - invokes the same method again, proves the prior raw value was not retained, approves a different exact SQL artifact, observes its native result value, verifies exactly one server-side sequence increment after IDE shutdown, and verifies literal executed SQL bytes exist and cancelled SQL bytes do not exist across every regular history file (read errors fail the test);
    - the build-tool-free Starter sample supplies minimal source stubs for the MyBatis annotation FQNs so Java PSI can resolve the direct annotation; real MyBatis 3.6.0 annotation resolution remains independently covered by the Java source-adapter project fixture.
 10. **Registered-action fail-closed no-datasource path**
    - opens the mapper fixture in a fresh IDE process without any datasource;

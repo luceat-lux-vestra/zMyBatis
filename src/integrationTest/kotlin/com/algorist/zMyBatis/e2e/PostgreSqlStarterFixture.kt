@@ -246,6 +246,9 @@ internal class PostgreSqlExecutionProbe private constructor(
 
     fun rawSql(value: String): String = "SELECT $value + $nextValue - 1 AS RESULT_VALUE"
 
+    // A fresh scenario-specific sequence ties the result to this database.
+    fun firstExecutionPredicate(): String = "$nextValue = 1"
+
     private data class Observation(val lastValue: Long, val called: Boolean, val rowValue: Long?)
 
     private fun observe(): Observation = connect().use { connection ->

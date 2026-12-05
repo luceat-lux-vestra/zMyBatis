@@ -363,6 +363,12 @@ class StarterDatabaseE2EIsolationContractTest {
                 e2e.contains("assertNativePostgreSqlHistoryContainsAndExcludes"),
         )
 
+        assertTrue(
+            "native raw history evidence must not silently omit unreadable files",
+            e2e.contains("historyFiles.map { file -> Files.readString(file, Charsets.ISO_8859_1) }") &&
+                !e2e.contains("historyFiles.mapNotNull"),
+        )
+
         val javaRawScenarioStart = e2e.indexOf(
             "fun registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql",
         )
