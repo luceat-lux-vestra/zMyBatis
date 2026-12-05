@@ -78,28 +78,31 @@ interface ZMyBatisSettingsRemote {
     fun setSqlPreview(value: Boolean)
 }
 
-// Test-only Driver proxies for the same live datasource/schema model the shipping resolver reads.
-@Remote("com.intellij.database.psi.DbPsiFacade", plugin = "com.intellij.database/intellij.database.core.impl")
+// Test-only Driver proxies for the live datasource/schema model the shipping resolver reads.
+// Module ownership verified in actual IU-263.7307.353, CI 47512337981 / job 145650730783.
+// JVM signatures verified in CI 47509977198 / job 145643450992.
+@Remote("com.intellij.database.psi.DbPsiFacade", plugin = "com.intellij.database/intellij.database")
 interface FixtureDbPsiFacadeUtility {
     fun getInstance(project: Project): FixtureDbPsiFacade
 }
 
-@Remote("com.intellij.database.psi.DbPsiFacade", plugin = "com.intellij.database/intellij.database.core.impl")
+@Remote("com.intellij.database.psi.DbPsiFacade", plugin = "com.intellij.database/intellij.database")
 interface FixtureDbPsiFacade {
     fun getDataSources(): List<FixtureDbDataSource>
 }
 
-@Remote("com.intellij.database.psi.DbDataSource", plugin = "com.intellij.database/intellij.database.core.impl")
+@Remote("com.intellij.database.psi.DbDataSource", plugin = "com.intellij.database/intellij.database")
 interface FixtureDbDataSource {
     fun getName(): String
     fun getDelegateDataSource(): FixtureLocalDataSource?
 }
 
-@Remote("com.intellij.database.dataSource.LocalDataSource", plugin = "com.intellij.database/intellij.database.connectivity")
+@Remote("com.intellij.database.dataSource.LocalDataSource", plugin = "com.intellij.database/intellij.database.core.impl")
 interface FixtureLocalDataSource {
     fun getUniqueId(): String?
     fun setName(name: String)
     fun setDatabaseDriver(driver: FixtureDatabaseDriver)
+    fun getDatabaseDriver(): FixtureDatabaseDriver
     fun setDriverClass(driverClass: String)
     fun setUrlSmart(url: String)
     fun setUsername(username: String)
@@ -122,14 +125,17 @@ interface FixtureDatabaseDriverManager {
 }
 
 @Remote("com.intellij.database.dataSource.DatabaseDriver", plugin = "com.intellij.database/intellij.database.core.impl")
-interface FixtureDatabaseDriver
+interface FixtureDatabaseDriver {
+    fun getId(): String
+    fun getDriverClass(): String
+}
 
-@Remote("com.intellij.database.dataSource.LocalDataSourceManager", plugin = "com.intellij.database/intellij.database.core.impl")
+@Remote("com.intellij.database.dataSource.LocalDataSourceManager", plugin = "com.intellij.database/intellij.database.connectivity.impl")
 interface FixtureLocalDataSourceManagerUtility {
     fun getInstance(project: Project): FixtureLocalDataSourceManager
 }
 
-@Remote("com.intellij.database.dataSource.LocalDataSourceManager", plugin = "com.intellij.database/intellij.database.core.impl")
+@Remote("com.intellij.database.dataSource.LocalDataSourceManager", plugin = "com.intellij.database/intellij.database.connectivity.impl")
 interface FixtureLocalDataSourceManager {
     fun createEmpty(): FixtureLocalDataSource
     fun addDataSource(dataSource: FixtureLocalDataSource)
@@ -144,14 +150,14 @@ interface FixtureLoaderContextUtility {
     fun selectGeneralTask(project: Project, dataSource: FixtureLocalDataSource): FixtureLoaderContext
 }
 
-@Remote("com.intellij.database.util.DataSourceUtilKt", plugin = "com.intellij.database/intellij.database.core.impl")
+@Remote("com.intellij.database.util.DataSourceUtilKt", plugin = "com.intellij.database/intellij.database.connectivity")
 interface FixtureDataSourceIntrospection {
     // The coroutine's result is not a product assertion; the live Das schema
     // and the downstream native query independently determine readiness.
     fun performAutoIntrospection(context: FixtureLoaderContext, force: Boolean): Ref?
 }
 
-@Remote("com.intellij.database.util.DasUtil", plugin = "com.intellij.database/intellij.database.core.impl")
+@Remote("com.intellij.database.util.DasUtil", plugin = "com.intellij.database/intellij.database")
 interface FixtureDasUtil {
     fun getSchemas(dataSource: FixtureDbDataSource): FixtureSchemaIterable
 }
@@ -161,7 +167,7 @@ interface FixtureSchemaIterable {
     fun toList(): List<FixtureDasNamespace>
 }
 
-@Remote("com.intellij.database.model.DasNamespace", plugin = "com.intellij.database/intellij.database.core.impl")
+@Remote("com.intellij.database.model.DasNamespace", plugin = "com.intellij.database/intellij.database")
 interface FixtureDasNamespace {
     fun getName(): String
 }
@@ -373,7 +379,6 @@ class ZMyBatisStarterDriverE2ETest {
                 }
 
                 phaseBoundary("datasource_begin")
-                reportDatabaseToolsFixtureModuleInventory()
                 preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
                 phaseBoundary("datasource_ready")
 
@@ -1298,15 +1303,21 @@ class ZMyBatisStarterDriverE2ETest {
         ) {
             "Fixture JDBC profile must be loaded by Database Tools from the existing pinned local configuration"
         }
+        check(configuredDriver.getId() == POSTGRES_E2E_DRIVER_ID)
+        check(configuredDriver.getDriverClass() == "org.postgresql.Driver")
         println("ZMYBATIS_E2E_FIXTURE phase=driver_loaded")
         check(facade.getDataSources().none { it.getName() == POSTGRES_E2E_DATA_SOURCE_NAME }) {
             "Fresh isolated fixture must not already contain the named datasource"
         }
 
         val dataSource = withContext(OnDispatcher.EDT) {
-            manager.createEmpty().apply {
+            // DriverImpl carries the caller plugin ID into returned proxies.
+            // Rebind the returned LocalDataSource from connectivity.impl to its
+            // actual core.impl module before calling its methods.
+            cast(manager.createEmpty(), FixtureLocalDataSource::class).apply {
                 setName(POSTGRES_E2E_DATA_SOURCE_NAME)
                 setDatabaseDriver(configuredDriver)
+                check(getDatabaseDriver().getId() == POSTGRES_E2E_DRIVER_ID)
                 setDriverClass("org.postgresql.Driver")
                 setUrlSmart("jdbc:postgresql://127.0.0.1:5432/zmybatis?user=zmybatis")
                 setUsername("zmybatis")
@@ -1324,7 +1335,9 @@ class ZMyBatisStarterDriverE2ETest {
 
         fun matchingDataSources(): List<FixtureDbDataSource> = facade.getDataSources().filter {
             it.getName() == POSTGRES_E2E_DATA_SOURCE_NAME &&
-                it.getDelegateDataSource()?.getUniqueId() == fixtureId
+                it.getDelegateDataSource()?.let { delegate ->
+                    cast(delegate, FixtureLocalDataSource::class).getUniqueId() == fixtureId
+                } == true
         }
 
         waitFor(
@@ -1339,8 +1352,10 @@ class ZMyBatisStarterDriverE2ETest {
         // menu action whose completion only proves dispatch. Driver's default
         // dispatcher is not EDT; the outer session retains the remote references.
         val loader = utility(FixtureLoaderContextUtility::class).selectGeneralTask(project, dataSource)
-        utility(FixtureDataSourceIntrospection::class).performAutoIntrospection(loader, true)
-        println("ZMYBATIS_E2E_FIXTURE phase=introspection_completed")
+        val syncResult = checkNotNull(
+            utility(FixtureDataSourceIntrospection::class).performAutoIntrospection(loader, true),
+        ) { "Database Tools introspection must return its SyncResult" }
+        println("ZMYBATIS_E2E_FIXTURE phase=introspection_completed result=${syncResult.asString}")
 
         val schemas = waitFor(
             message = "fixture: live Database Tools model exposes one explicit public schema",
