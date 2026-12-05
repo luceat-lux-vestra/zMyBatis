@@ -149,6 +149,8 @@ dependencies {
     }
 
     testImplementation(libs.junit)
+    // Test-only independent stock JDBC oracle; production dependency graph is unchanged.
+    testImplementation(libs.mybatis)
     testImplementation(platform(libs.jackson2Bom))
     testImplementation(platform(libs.jackson3Bom))
     testImplementation(platform(libs.otelBom))
