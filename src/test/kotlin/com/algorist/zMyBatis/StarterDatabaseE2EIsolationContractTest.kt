@@ -214,53 +214,23 @@ class StarterDatabaseE2EIsolationContractTest {
                 scenario.contains("reopened bound execution must not require interactive Database Tools credentials"),
         )
 
-        val dataSourceHelperStart = e2e.indexOf(
-            "private fun Driver.createPostgreSqlDataSourceThroughDatabaseTools",
-        )
-        val dataSourceHelperEnd = e2e.indexOf(
-            "private fun readPostgreSqlDataSourceId",
-            dataSourceHelperStart,
+        assertTrue(
+            "restart must retain its credential-bearing setup instead of the no-auth fixture",
+            scenario.contains("createRestartCredentialDataSourceThroughDatabaseTools(projectDir)") &&
+                !scenario.contains("preparePostgreSqlFixtureThroughDatabaseToolsApi("),
         )
         assertTrue(
-            "PostgreSQL Database Tools datasource helper must remain present",
-            dataSourceHelperStart >= 0 && dataSourceHelperEnd > dataSourceHelperStart,
+            "only restart may use the remaining credential setup helper",
+            e2e.split("createRestartCredentialDataSourceThroughDatabaseTools(projectDir)").size - 1 == 1,
         )
-        val dataSourceHelper = e2e.substring(dataSourceHelperStart, dataSourceHelperEnd)
+        val restartSetup = e2e.substringAfter("private fun Driver.createRestartCredentialDataSourceThroughDatabaseTools(")
+            .substringBefore("@Test")
         assertTrue(
-            "datasource driver selection must use a unique showing/enabled list and rendered pinned-driver text",
-            dataSourceHelper.contains("JListUiComponent::class.java") &&
-                dataSourceHelper.contains("list.component.isShowing() && list.isEnabled()") &&
-                dataSourceHelper.contains("list.getAllTexts()") &&
-                dataSourceHelper.contains("it.text == POSTGRES_E2E_DRIVER_NAME") &&
-                dataSourceHelper.contains("checker = { it.size == 1 }") &&
-                dataSourceHelper.contains("driverSelection.first.component.isShowing()") &&
-                dataSourceHelper.contains("driverSelection.second.click()"),
-        )
-        assertFalse(
-            "datasource driver selection must not depend on window position, model-only rows, or a second driver switch",
-            dataSourceHelper.contains("ui.popups().list().size >= 2") ||
-                dataSourceHelper.contains("ui.popups().list().last()") ||
-                dataSourceHelper.contains("list.items") ||
-                dataSourceHelper.contains("clickItem(") ||
-                dataSourceHelper.contains("custom pinned PostgreSQL driver popup"),
-        )
-        assertTrue(
-            "persisted datasource must reference the exact configured local driver, not just a display name",
-            e2e.contains("getElementsByTagName(\"driver-ref\")") &&
-                e2e.contains("driverRefs.item(0).textContent.trim() == POSTGRES_E2E_DRIVER_ID") &&
-                e2e.contains("id=\"\$POSTGRES_E2E_DRIVER_ID\""),
-        )
-        assertTrue(
-            "Database Tools datasource creation must keep the maintained user/password UI path",
-            dataSourceHelper.contains("@accessiblename='User:'") &&
-                dataSourceHelper.contains("@accessiblename='Password:'"),
-        )
-        assertFalse(
-            "datasource creation must not mutate authentication mode just to satisfy restart infrastructure",
-            dataSourceHelper.contains("No auth") ||
-                dataSourceHelper.contains("databaseAuthenticationCombo") ||
-                dataSourceHelper.contains("byAccessibleName(\"User & Password\")") ||
-                dataSourceHelper.contains("@visible_text='Authentication:'"),
+            "restart setup must actually supply credentials and verify persisted identity",
+            restartSetup.contains("@accessiblename='User:'") &&
+                restartSetup.contains("@accessiblename='Password:'") &&
+                restartSetup.contains("readPostgreSqlDataSourceId(projectDir)") &&
+                !restartSetup.contains("setAuthProviderId"),
         )
 
         val credentialPolicyStart = e2e.indexOf(
@@ -339,64 +309,45 @@ class StarterDatabaseE2EIsolationContractTest {
                 e2e.contains("jdbc:h2:") ||
                 e2e.contains("connectAndPrimeH2DatabaseToolsSchemaMetadata"),
         )
+        val fixture = source(
+            "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/PostgreSqlStarterFixture.kt",
+        )
+        // The shared fixture provisions real Database Tools objects. Product
+        // assertions remain in each host's scenario; source checks are not runtime proof.
         assertTrue(
-            "zero-binding and multi-binding native-result proofs must reuse the maintained PostgreSQL datasource creation path",
-            e2e.contains("registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools") &&
-                e2e.contains("registeredActionExecutesMultiBindingPlanThroughNativeResult") &&
-                e2e.contains("createPostgreSqlDataSourceThroughDatabaseTools(projectDir)") &&
-                e2e.contains("POSTGRES_E2E_DATA_SOURCE_NAME") &&
-                e2e.contains("waitOneText(\"public\")"),
+            "all nine non-restart IDEA DB scenarios must use the API fixture",
+            e2e.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 9 &&
+                !e2e.contains("createPostgreSqlDataSourceThroughDatabaseTools("),
         )
         assertTrue(
-            "PostgreSQL proof must use a pinned local pgJDBC driver and a real PostgreSQL URL",
-            e2e.contains("LocalDatabaseDriverManager") &&
-                e2e.contains("driver-class=\"org.postgresql.Driver\"") &&
-                e2e.contains("jdbc:postgresql://127.0.0.1:5432/zmybatis"),
+            "fixture must use the local pgJDBC profile and persisted exact driver identity",
+            fixture.contains("LocalDatabaseDriverManager") &&
+                fixture.contains("driver-class=\"org.postgresql.Driver\"") &&
+                fixture.contains("jdbc:postgresql://127.0.0.1:5432/zmybatis") &&
+                fixture.contains("getElementsByTagName(\"driver-ref\")") &&
+                fixture.contains("driverRefs.item(0).textContent.trim() == driverId"),
         )
-        assertTrue(
-            "PostgreSQL proof must create, persist, refresh, and select explicit public through maintained UI actions",
-            e2e.contains("ActivateDatabaseToolWindow") &&
-                e2e.contains("dataSourcesAndDriversDialog") &&
-                e2e.contains("readPostgreSqlDataSourceId(projectDir)") &&
-                e2e.contains("DatabaseView.Refresh") &&
-                e2e.contains("waitOneText(\"public\")"),
-        )
-        // Structural scope guard: runtime success still requires actual schema and native result.
-        val fixtureSetup = e2e.substringAfter("private fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(")
-            .substringBefore("private fun Driver.createPostgreSqlDataSourceThroughDatabaseTools")
         val zeroBinding = e2e.substringAfter("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(")
             .substringBefore("@Test")
         assertTrue(
-            "API fixture must bind the existing pinned driver, register a real datasource and observe its live explicit schema",
-            fixtureSetup.contains("getDriver(POSTGRES_E2E_DRIVER_ID)") &&
-                fixtureSetup.contains("manager.createEmpty()") &&
-                fixtureSetup.contains("setDatabaseDriver(configuredDriver)") &&
-                fixtureSetup.contains("manager.addDataSource(this)") &&
-                fixtureSetup.contains("manager.fireDataSourceUpdated(this)") &&
-                fixtureSetup.contains("performAutoIntrospection(loader, true)") &&
-                fixtureSetup.contains("getSchemas(sources.single())") &&
-                fixtureSetup.contains("names.count { it == \"public\" } == 1") &&
-                fixtureSetup.contains("readPostgreSqlDataSourceId(projectDir) == fixtureId") &&
-                zeroBinding.contains("writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)") &&
-                zeroBinding.contains("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)") &&
+            "representative native result must still exercise registered action, explicit schema, preview and result",
+            zeroBinding.contains("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)") &&
                 zeroBinding.contains("invokeAction(\"zMyBatis.Execute\"") &&
+                zeroBinding.contains("waitOneText(\"public\")") &&
                 zeroBinding.contains("TableResultView"),
         )
         assertFalse(
-            "API fixture must not require datasource creation or connection settings UI",
-            fixtureSetup.contains("createPostgreSqlDataSourceThroughDatabaseTools(") ||
-                fixtureSetup.contains("dataSourcesAndDriversDialog") ||
-                fixtureSetup.contains("testConnection()") ||
-                fixtureSetup.contains("DatabaseView.Refresh") ||
-                fixtureSetup.contains("DatabaseView.ForceRefresh") ||
-                fixtureSetup.contains("Files.writeString("),
+            "shared fixture must not use host-specific datasource creation UI or fabricate a datasource model",
+            fixture.contains("dataSourcesAndDriversDialog") ||
+                fixture.contains("DatabaseView.Refresh") ||
+                fixture.contains("DatabaseView.ForceRefresh") ||
+                fixture.contains("dataSources.local.xml"),
         )
         assertTrue(
-            "XML raw confirmation must retain real Java mapper caller authority while reusing the PostgreSQL process target",
+            "XML raw confirmation must retain real Java mapper caller authority",
             e2e.contains("registeredRawInterpolationForcesPreviewWhenSettingDisabled") &&
                 e2e.contains("writeMapperInterface(projectDir, \"java.lang.String\")") &&
-                e2e.contains("action-raw-confirmation-postgresql") &&
-                e2e.contains("createPostgreSqlDataSourceThroughDatabaseTools(projectDir)"),
+                e2e.contains("action-raw-confirmation-postgresql"),
         )
         assertTrue(
             "direct Java annotation raw proof must exercise the registered action, non-retention, exact approval, native result, and native history",

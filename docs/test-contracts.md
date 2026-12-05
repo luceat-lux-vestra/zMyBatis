@@ -168,6 +168,19 @@ Automated persistence/lifecycle evidence covers only current v3 state. Developme
 
 The tests prove project-scoped v3 persistence, stable datasource UUID + explicit schema identity, stale-source pruning without console creation, exact target re-resolution, cache target matching, source-key REUSE ownership, terminal lease release, shutdown gating, disposal, and immutable artifact delivery. Structural evidence verifies that the shipping adapter checks a matching cached console before constructing a replacement and carries lease release through the execution terminal callback. These lower-level fixtures still do not claim scheduler fairness or host-specific native console behavior.
 
+## Starter PostgreSQL fixture responsibility
+
+The nine ordinary IDEA DB scenarios and the bounded DataGrip DB scenario share
+`PostgreSqlStarterFixture.kt`: a pinned local pgJDBC profile is bound through actual Database
+Tools APIs in the separate IDE process, introspection must expose an explicit live `public`
+schema, and the persisted datasource UUID and driver reference must match. Host-specific
+mapper action, target chooser, preview/approval, native result, history and shutdown assertions
+remain in the individual scenarios. The profile is test infrastructure, not a user-required
+custom driver. Shared provisioning does not replace independent actual host execution evidence.
+The trust-backed ordinary fixture uses no interactive authentication; the restart test separately
+retains its credential-bearing setup and Linux KeePass readback until the real credential
+registration path is migrated. No-auth is not evidence of credential persistence.
+
 ## Separate DataGrip host evidence boundary
 
 #478 adds DataGrip as an explicit, independently visible host proof rather than reusing IDEA Ultimate evidence.

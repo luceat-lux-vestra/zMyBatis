@@ -37,12 +37,16 @@ class DataGripStarterDriverE2EContractTest {
             "static XML bind literal must not submit a synthetic caller object",
             e2e.contains("dataGripTextArea().text = \"\"\"{\"value\":999}\"\"\""),
         )
-        assertTrue(e2e.contains("DataGrip 2026.3 exposes the activated host surface as \"Database Explorer\""))
-        assertTrue(e2e.contains("//div[@visible_text='PostgreSQL']"))
-        assertTrue(e2e.contains("invokeAction(\"DatabaseView.Refresh\", now = false)"))
+        assertTrue(
+            "DataGrip must provision its own exact profile through the shared API fixture",
+            e2e.contains("preparePostgreSqlFixtureThroughDatabaseToolsApi(") &&
+                e2e.contains("zmybatis-datagrip-postgresql-fixture"),
+        )
         assertFalse(
-            "DataGrip host proof must not reuse the IU-only Database Tool Window locator",
-            e2e.contains("databaseToolWindow"),
+            "DataGrip host proof must not depend on host-specific datasource creation UI",
+            e2e.contains("databaseToolWindow") ||
+                e2e.contains("dataSourcesAndDriversDialog") ||
+                e2e.contains("DatabaseView.Refresh"),
         )
         assertFalse(
             "bounded DataGrip proof must not claim direct-Java source parity",

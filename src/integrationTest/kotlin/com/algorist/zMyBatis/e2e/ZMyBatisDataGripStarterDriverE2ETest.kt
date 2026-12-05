@@ -11,7 +11,6 @@ import com.intellij.driver.sdk.ui.components.ComponentData
 import com.intellij.driver.sdk.ui.components.UiComponent
 import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
 import com.intellij.driver.sdk.ui.components.common.ideFrame
-import com.intellij.driver.sdk.ui.components.ultimate.dataSourcesAndDriversDialog
 import com.intellij.driver.sdk.ui.components.elements.accessibleTable
 import com.intellij.driver.sdk.ui.components.elements.button
 import com.intellij.driver.sdk.ui.components.elements.dialog
@@ -19,7 +18,6 @@ import com.intellij.driver.sdk.ui.components.elements.isDialogOpened
 import com.intellij.driver.sdk.ui.components.elements.list
 import com.intellij.driver.sdk.ui.components.elements.popup
 import com.intellij.driver.sdk.ui.components.elements.popups
-import com.intellij.driver.sdk.ui.components.elements.textField
 import com.intellij.driver.sdk.ui.components.elements.waitForNoOpenedDialogs
 import com.intellij.driver.sdk.ui.ui
 import com.intellij.driver.sdk.waitFor
@@ -49,7 +47,6 @@ import org.postgresql.Driver as PostgreSqlDriver
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.io.path.Path as pathOf
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -84,6 +81,7 @@ class ZMyBatisDataGripStarterDriverE2ETest {
 
     companion object {
         private val DATAGRIP_RELEASE = requireNotNull(System.getProperty("zmybatis.ide.release")) { "Gradle must select the exact DataGrip release" }
+        private const val POSTGRES_E2E_DRIVER_ID = "zmybatis-datagrip-postgresql-fixture"
         private const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis DataGrip PostgreSQL fixture"
         private const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
         private val pluginArchive: Path = pathOf(
@@ -200,7 +198,9 @@ class ZMyBatisDataGripStarterDriverE2ETest {
             "datagrip-xml-prepared-postgresql",
             projectDir,
         )
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
+        writePostgreSqlDatabaseToolsDriverFixture(
+            context.paths.configDir, postgresJar, POSTGRES_E2E_DRIVER_ID, POSTGRES_E2E_DRIVER_NAME,
+        )
 
         context
             .runIdeWithDriver()
@@ -213,7 +213,9 @@ class ZMyBatisDataGripStarterDriverE2ETest {
                     setSqlPreview(true)
                 }
 
-                createPostgreSqlDataSourceThroughDatabaseTools(projectDir)
+                preparePostgreSqlFixtureThroughDatabaseToolsApi(
+                    projectDir, POSTGRES_E2E_DRIVER_ID, POSTGRES_E2E_DATA_SOURCE_NAME,
+                )
 
                 openFile("DataGripPreparedQuery.xml")
                 ui.codeEditorForFile("DataGripPreparedQuery.xml").clickOnPosition(3, 20)
@@ -273,125 +275,6 @@ class ZMyBatisDataGripStarterDriverE2ETest {
             "ZMYBATIS_HOST_EVIDENCE host=DATAGRIP release=$DATAGRIP_RELEASE " +
                 "scenario=xml-bound-native-postgresql result=PASS action_registered=true " +
                 "native_result=true clean_shutdown=true duration_ms=${elapsedMs(startedAt)}",
-        )
-    }
-
-    private fun Driver.createPostgreSqlDataSourceThroughDatabaseTools(projectDir: Path) {
-        ideFrame {
-            invokeAction("ActivateDatabaseToolWindow", now = false)
-
-            // DataGrip 2026.3 exposes the activated host surface as "Database Explorer".
-            // The shared IU Driver helper searches for accessible name "Database Tool Window",
-            // which is not present on this host. Use the visible built-in Create Data Source card
-            // instead of widening production code or depending on the IU-only locator.
-            x(
-                "//div[@visible_text='PostgreSQL']",
-                UiComponent::class.java,
-            ).click()
-
-            dataSourcesAndDriversDialog {
-                button {
-                    and(
-                        byClass("ComboBoxButton"),
-                        contains(byAccessibleName("PostgreSQL")),
-                    )
-                }.click()
-                waitFor("custom pinned DataGrip PostgreSQL driver popup", timeout = 30.seconds) {
-                    ui.popups().list().lastOrNull()?.hasText(POSTGRES_E2E_DRIVER_NAME) == true
-                }
-                ui.popups().list().last().waitOneText(
-                    POSTGRES_E2E_DRIVER_NAME,
-                    message = "custom pinned DataGrip PostgreSQL driver must be selectable",
-                    timeout = 30.seconds,
-                ).click()
-                textField(
-                    "//div[contains(@visible_text, 'jdbc:postgresql:')]",
-                ).text = "jdbc:postgresql://127.0.0.1:5432/zmybatis?user=zmybatis"
-                textField(
-                    "//div[@accessiblename='User:' and @class='JBTextField']",
-                ).text = "zmybatis"
-                textField(
-                    "//div[@accessiblename='Password:' and @class='JBPasswordField']",
-                ).text = "zmybatis"
-                okButton.click()
-            }
-        }
-
-        waitFor("DataGrip Data Sources and Drivers dialog is closed", timeout = 30.seconds) {
-            !ui.isDialogOpened("//div[@title='Data Sources and Drivers']")
-        }
-        waitFor("DataGrip PostgreSQL datasource persisted", timeout = 30.seconds) {
-            runCatching { readPostgreSqlDataSourceId(projectDir) }.isSuccess
-        }
-
-        ideFrame {
-            invokeAction("ActivateDatabaseToolWindow", now = false)
-            waitFor("DataGrip DatabaseView.Refresh is accepted", timeout = 30.seconds) {
-                runCatching {
-                    invokeAction("DatabaseView.Refresh", now = false)
-                    true
-                }.getOrDefault(false)
-            }
-        }
-    }
-
-    private fun readPostgreSqlDataSourceId(projectDir: Path): String {
-        val dataSourcesFile = projectDir.resolve(".idea/dataSources.xml")
-        check(Files.isRegularFile(dataSourcesFile)) {
-            "DataGrip Database Tools must persist .idea/dataSources.xml before target binding"
-        }
-
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-            setFeature("http://xml.org/sax/features/external-general-entities", false)
-            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-            isXIncludeAware = false
-            isExpandEntityReferences = false
-        }
-        val document = Files.newInputStream(dataSourcesFile).use { input ->
-            factory.newDocumentBuilder().parse(input)
-        }
-        val dataSources = document.getElementsByTagName("data-source")
-        for (index in 0 until dataSources.length) {
-            val attributes = dataSources.item(index).attributes
-            if (attributes.getNamedItem("name")?.nodeValue == POSTGRES_E2E_DATA_SOURCE_NAME) {
-                val uuid = attributes.getNamedItem("uuid")?.nodeValue
-                check(!uuid.isNullOrBlank()) {
-                    "DataGrip PostgreSQL datasource must have a stable UUID"
-                }
-                return uuid
-            }
-        }
-        error("DataGrip PostgreSQL datasource '$POSTGRES_E2E_DATA_SOURCE_NAME' was not persisted")
-    }
-
-    private fun writePostgreSqlDatabaseToolsDriverFixture(configDir: Path, postgresJar: Path) {
-        val driverDir = Files.createDirectories(configDir.resolve("jdbc-drivers"))
-        val driverJar = driverDir.resolve(postgresJar.fileName)
-        Files.copy(postgresJar, driverJar, StandardCopyOption.REPLACE_EXISTING)
-
-        val optionsDir = Files.createDirectories(configDir.resolve("options"))
-        Files.writeString(
-            optionsDir.resolve("databaseDrivers.xml"),
-            """
-            <application>
-              <component name="LocalDatabaseDriverManager" version="201">
-                <driver
-                    id="zmybatis-datagrip-postgresql-fixture"
-                    name="$POSTGRES_E2E_DRIVER_NAME"
-                    dialect="PostgreSQL"
-                    driver-class="org.postgresql.Driver"
-                    icon="AllIcons.Providers.Postgresql">
-                  <artifact use="false" />
-                  <option name="auto-sync" value="true" />
-                  <option name="schema-control" value="AUTOMATIC" />
-                  <library>
-                    <url>${driverJar.toUri().toASCIIString()}</url>
-                  </library>
-                </driver>
-              </component>
-            </application>
-            """.trimIndent(),
         )
     }
 
