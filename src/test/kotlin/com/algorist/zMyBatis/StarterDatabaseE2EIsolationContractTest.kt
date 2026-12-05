@@ -227,6 +227,18 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         val dataSourceHelper = e2e.substring(dataSourceHelperStart, dataSourceHelperEnd)
         assertTrue(
+            "datasource type selection must wait for one actual list with one exact PostgreSQL item",
+            dataSourceHelper.contains("JListUiComponent::class.java") &&
+                dataSourceHelper.contains("list.items.count { it == \"PostgreSQL\" } == 1") &&
+                dataSourceHelper.contains("checker = { it.size == 1 }") &&
+                dataSourceHelper.contains("dataSourceTypeList.clickItem(\"PostgreSQL\")"),
+        )
+        assertFalse(
+            "datasource type selection must not use heavyweight window count or positional nested list lookup",
+            dataSourceHelper.contains("ui.popups().list().size >= 2") ||
+                dataSourceHelper.contains("ui.popups().list().last().list()"),
+        )
+        assertTrue(
             "Database Tools datasource creation must keep the maintained user/password UI path",
             dataSourceHelper.contains("@accessiblename='User:'") &&
                 dataSourceHelper.contains("@accessiblename='Password:'"),

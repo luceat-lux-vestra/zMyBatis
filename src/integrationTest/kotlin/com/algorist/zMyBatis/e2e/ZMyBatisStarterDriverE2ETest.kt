@@ -14,6 +14,7 @@ import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
 import com.intellij.driver.sdk.ui.components.common.databaseToolWindow
 import com.intellij.driver.sdk.ui.components.common.ideFrame
 import com.intellij.driver.sdk.ui.components.ultimate.dataSourcesAndDriversDialog
+import com.intellij.driver.sdk.ui.components.elements.JListUiComponent
 import com.intellij.driver.sdk.ui.components.elements.accessibleTable
 import com.intellij.driver.sdk.ui.components.elements.actionButton
 import com.intellij.driver.sdk.ui.components.elements.button
@@ -1197,15 +1198,24 @@ class ZMyBatisStarterDriverE2ETest {
                 message = "Database Tools New menu must expose Data Source",
                 timeout = 30.seconds,
             ).click()
-            waitFor("Database Tools datasource type submenu", timeout = 30.seconds) {
-                ui.popups().list().size >= 2
-            }
-            val dataSourceTypeList = ui.popups().list().last().list()
-            dataSourceTypeList.setFocus()
-            dataSourceTypeList.keyboard {
-                typeText("PostgreSQL")
-                enter()
-            }
+            // A heavyweight window count does not prove a datasource list is present:
+            // tooltips and other popup windows can also match that count. Resolve the actual
+            // list by its model contents, then click the exact item using Driver's list fixture.
+            val dataSourceTypeList = waitFor(
+                message = "unique Database Tools PostgreSQL datasource type list",
+                timeout = 30.seconds,
+                getter = {
+                    ui.xx(
+                        "//div[@class='HeavyWeightWindow']//div[" +
+                            "@javaclass='javax.swing.JList' or " +
+                            "contains(@classhierarchy, 'javax.swing.JList ') or " +
+                            "contains(@classhierarchy, ' javax.swing.JList ')]",
+                        JListUiComponent::class.java,
+                    ).list().filter { list -> list.items.count { it == "PostgreSQL" } == 1 }
+                },
+                checker = { it.size == 1 },
+            ).single()
+            dataSourceTypeList.clickItem("PostgreSQL")
 
             dataSourcesAndDriversDialog {
                 button {
