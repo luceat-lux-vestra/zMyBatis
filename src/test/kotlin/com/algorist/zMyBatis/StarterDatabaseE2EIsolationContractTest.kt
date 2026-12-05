@@ -361,30 +361,35 @@ class StarterDatabaseE2EIsolationContractTest {
                 e2e.contains("DatabaseView.Refresh") &&
                 e2e.contains("waitOneText(\"public\")"),
         )
-        // Test Connection is a fixture precondition, never sufficient product evidence.
-        val fixtureSetup = e2e.substringAfter("private fun Driver.awaitConfiguredPostgreSqlFixture(")
+        // Structural scope guard: runtime success still requires actual schema and native result.
+        val fixtureSetup = e2e.substringAfter("private fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(")
             .substringBefore("private fun Driver.createPostgreSqlDataSourceThroughDatabaseTools")
         val zeroBinding = e2e.substringAfter("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(")
             .substringBefore("@Test")
         assertTrue(
-            "configured datasource probe must separate actual connection and explicit schema readiness from registered action/result evidence",
-            fixtureSetup.contains("testConnection()") &&
-                fixtureSetup.contains("isConnectionSuccessful()") &&
-                fixtureSetup.contains("downloadDriverFilesButton.present()") &&
-                fixtureSetup.contains("matchingDataSources()") &&
-                fixtureSetup.contains("tree.waitForSelectedPathContaining(") &&
-                fixtureSetup.contains("component = tree.component") &&
+            "API fixture must bind the existing pinned driver, register a real datasource and observe its live explicit schema",
+            fixtureSetup.contains("getDriver(POSTGRES_E2E_DRIVER_ID)") &&
+                fixtureSetup.contains("manager.createEmpty()") &&
+                fixtureSetup.contains("setDatabaseDriver(configuredDriver)") &&
+                fixtureSetup.contains("manager.addDataSource(this)") &&
+                fixtureSetup.contains("manager.fireDataSourceUpdated(this)") &&
+                fixtureSetup.contains("performAutoIntrospection(loader, true)") &&
                 fixtureSetup.contains("getSchemas(sources.single())") &&
                 fixtureSetup.contains("names.count { it == \"public\" } == 1") &&
-                zeroBinding.contains("awaitConfiguredPostgreSqlFixture(fixtureId)") &&
+                fixtureSetup.contains("readPostgreSqlDataSourceId(projectDir) == fixtureId") &&
+                zeroBinding.contains("writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)") &&
+                zeroBinding.contains("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)") &&
                 zeroBinding.contains("invokeAction(\"zMyBatis.Execute\"") &&
                 zeroBinding.contains("TableResultView"),
         )
         assertFalse(
-            "connection readiness must not re-create a datasource or change its driver",
+            "API fixture must not require datasource creation or connection settings UI",
             fixtureSetup.contains("createPostgreSqlDataSourceThroughDatabaseTools(") ||
-                fixtureSetup.contains("POSTGRES_E2E_DRIVER_NAME") ||
-                fixtureSetup.contains("byAccessibleName(\"New\")"),
+                fixtureSetup.contains("dataSourcesAndDriversDialog") ||
+                fixtureSetup.contains("testConnection()") ||
+                fixtureSetup.contains("DatabaseView.Refresh") ||
+                fixtureSetup.contains("DatabaseView.ForceRefresh") ||
+                fixtureSetup.contains("Files.writeString("),
         )
         assertTrue(
             "XML raw confirmation must retain real Java mapper caller authority while reusing the PostgreSQL process target",
