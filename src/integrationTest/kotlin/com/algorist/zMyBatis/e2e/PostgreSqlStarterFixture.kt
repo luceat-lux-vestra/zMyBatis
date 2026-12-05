@@ -528,6 +528,13 @@ internal fun readPostgreSqlDataSourceId(
     error("Database Tools-created PostgreSQL datasource '$dataSourceName' was not persisted")
 }
 
+private fun xmlFixtureValue(value: String): String =
+    value.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+
 internal fun writePostgreSqlDatabaseToolsDriverFixture(
     configDir: Path,
     postgresJar: Path,
@@ -545,8 +552,8 @@ internal fun writePostgreSqlDatabaseToolsDriverFixture(
         <application>
           <component name="LocalDatabaseDriverManager" version="201">
             <driver
-                id="$driverId"
-                name="$driverName"
+                id="${xmlFixtureValue(driverId)}"
+                name="${xmlFixtureValue(driverName)}"
                 dialect="PostgreSQL"
                 driver-class="org.postgresql.Driver"
                 icon="AllIcons.Providers.Postgresql">
@@ -554,7 +561,7 @@ internal fun writePostgreSqlDatabaseToolsDriverFixture(
               <option name="auto-sync" value="true" />
               <option name="schema-control" value="AUTOMATIC" />
               <library>
-                <url>${driverJar.toUri().toASCIIString()}</url>
+                <url>${xmlFixtureValue(driverJar.toUri().toASCIIString())}</url>
               </library>
             </driver>
           </component>

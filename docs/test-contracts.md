@@ -84,6 +84,8 @@ those automated contracts.
 
 PR #117 removed the shipping action's known INFO-level interpolation of resolved parameter values, extracted/dialog values, and rendered SQL. #458 extends that boundary to mapper/source identities, datasource/schema display names, console titles, persisted target-selection identifiers, and platform exception-message detail. `SensitiveLoggingContractTest` follows the production source boundary rather than one class: it scans logging-call windows across `src/main/kotlin` for direct interpolation of the maintained sensitive aliases/object properties and exception-message forms, while explicitly allowing metadata-only `size`/`length`, stage, and failure-type evidence. Expected Database Tools failures retain typed class identity without unused raw detail payloads; genuine fatal throwables remain attached only to fatal diagnostics and are rethrown.
 
+The restriction applies to shipping production logging. Isolated tests may retain synthetic fixture expected/actual values and diagnostic exceptions under the AGENTS.md test-only exception; credentials, other secrets and user/customer data remain prohibited even in test artifacts.
+
 This test is deliberately narrower than a semantic information-flow proof. It can falsify the maintained regression classes and catches those sensitive forms if logging responsibility moves between production Kotlin classes, but it cannot prove safety for arbitrary future aliases, reflection, third-party logging, or runtime-generated sinks. Review remains responsible for applying the product privacy contract to new variables and new logging surfaces.
 
 ## Contract-driven input provenance evidence boundary

@@ -84,6 +84,9 @@ sourceSets {
 
 // Resolve the two credential proxy owners from the actual configured SDK, not from
 // a guessed Database Tools module name. Only integration-test compilation needs this.
+// This is a candidate owner lookup for the configured SDK layout, not a general plugin
+// descriptor/linkage resolver. The actual Driver registration and credential readback
+// on each exact SDK are the required runtime authority; a future layout must pass them.
 abstract class GenerateStarterCredentialModuleIds : DefaultTask() {
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)

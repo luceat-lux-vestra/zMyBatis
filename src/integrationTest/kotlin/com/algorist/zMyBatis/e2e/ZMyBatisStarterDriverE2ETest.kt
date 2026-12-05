@@ -846,17 +846,25 @@ class ZMyBatisStarterDriverE2ETest {
                             executableSql.count { it == '?' },
                             "registered multi-binding execution must approve the exact native SQL artifact",
                         )
-                        assertTrue(executableSql.contains("SELECT CAST('7' AS bigint)::BIGINT AS RESULT_VALUE"))
-                        assertTrue(executableSql.contains("CAST('7' AS bigint)::BIGINT + 1 AS SECOND_VALUE"))
-                        assertTrue(executableSql.endsWith("WHERE ${probe.firstExecutionPredicate()}"))
-                        probe.assertColumnLabels(executableSql, listOf("result_value", "second_value"))
                         assertEquals(
-                            2,
-                            Regex("""#\d+ property=value""").findAll(preview).count(),
-                            "materialized preview must retain both ordered binding metadata entries",
+                            "SELECT CAST('7' AS bigint)::BIGINT AS RESULT_VALUE, " +
+                                "CAST('7' AS bigint)::BIGINT + 1 AS SECOND_VALUE WHERE ${probe.firstExecutionPredicate()}",
+                            executableSql,
+                            "materialized preview must retain the complete approved SQL",
                         )
-                        assertTrue(preview.contains("jdbcType=BIGINT"))
-                        assertTrue(preview.contains("handler=org.apache.ibatis.type.LongTypeHandler"))
+                        probe.assertColumnLabels(executableSql, listOf("result_value", "second_value"))
+                        val metadata = preview.substringAfter(
+                            "\n\nBinding metadata (values materialized in SQL above):\n",
+                            missingDelimiterValue = "",
+                        ).lines()
+                        assertEquals(2, metadata.size, "materialized preview must retain exactly two bindings")
+                        metadata.forEachIndexed { index, entry ->
+                            assertTrue(
+                                entry.startsWith("#${index + 1} property=value javaType=") &&
+                                    entry.endsWith(" jdbcType=BIGINT handler=org.apache.ibatis.type.LongTypeHandler"),
+                                "binding ${index + 1} must retain its ordinal, property, JDBC type and handler",
+                            )
+                        }
                         probe.assertNotExecuted()
                         button("Execute").click()
                     }

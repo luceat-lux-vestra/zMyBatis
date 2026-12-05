@@ -458,7 +458,9 @@ class StarterDatabaseE2EIsolationContractTest {
             "bound PostgreSQL proof must materialize multiple bindings and land in the native Database Tools grid",
             e2e.contains("registeredActionExecutesMultiBindingPlanThroughNativeResult") &&
                 e2e.contains("executableSql.count { it == '?' }") &&
-                e2e.contains("Regex(\"\"\"#\\d+ property=value\"\"\")") &&
+                e2e.contains("materialized preview must retain the complete approved SQL") &&
+                e2e.contains("metadata.forEachIndexed") &&
+                e2e.contains("must retain its ordinal, property, JDBC type and handler") &&
                 e2e.contains("com.intellij.database.run.ui.table.TableResultView") &&
                 e2e.contains("SELECT CAST('7' AS bigint)::BIGINT AS RESULT_VALUE") &&
                 e2e.contains("retired zMyBatis result modal"),
