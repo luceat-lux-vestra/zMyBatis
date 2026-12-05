@@ -162,6 +162,7 @@ class ZMyBatisStarterDriverE2ETest {
 
     companion object {
         private val IDE_RELEASE = requireNotNull(System.getProperty("zmybatis.ide.release")) { "Gradle must select the exact IDEA release" }
+        private const val POSTGRES_E2E_DRIVER_ID = "zmybatis-postgresql-fixture"
         private const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis PostgreSQL fixture"
         private const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
         private const val EXECUTE_ACTION_TEXT = "Execute (zMyBatis)"
@@ -1198,11 +1199,11 @@ class ZMyBatisStarterDriverE2ETest {
                 message = "Database Tools New menu must expose Data Source",
                 timeout = 30.seconds,
             ).click()
-            // A heavyweight window count does not prove a datasource list is present:
-            // tooltips and other popup windows can also match that count. Resolve the actual
-            // list by its model contents, then click the exact item using Driver's list fixture.
-            val dataSourceTypeList = waitFor(
-                message = "unique Database Tools PostgreSQL datasource type list",
+            // The pinned user driver is already visible in the datasource submenu.
+            // The list model can expose offscreen/stale rows, so select a rendered
+            // text point on exactly one showing, enabled list, without scrolling.
+            val driverSelection = waitFor(
+                message = "unique visible pinned PostgreSQL datasource driver",
                 timeout = 30.seconds,
                 getter = {
                     ui.xx(
@@ -1211,27 +1212,22 @@ class ZMyBatisStarterDriverE2ETest {
                             "contains(@classhierarchy, 'javax.swing.JList ') or " +
                             "contains(@classhierarchy, ' javax.swing.JList ')]",
                         JListUiComponent::class.java,
-                    ).list().filter { list -> list.items.count { it == "PostgreSQL" } == 1 }
+                    ).list()
+                        .filter { list -> list.component.isShowing() && list.isEnabled() }
+                        .flatMap { list ->
+                            list.getAllTexts()
+                                .filter { it.text == POSTGRES_E2E_DRIVER_NAME }
+                                .map { text -> list to text }
+                        }
                 },
                 checker = { it.size == 1 },
             ).single()
-            dataSourceTypeList.clickItem("PostgreSQL")
+            check(driverSelection.first.component.isShowing() && driverSelection.first.isEnabled()) {
+                "Pinned PostgreSQL driver list must still be actionable before selection"
+            }
+            driverSelection.second.click()
 
             dataSourcesAndDriversDialog {
-                button {
-                    and(
-                        byClass("ComboBoxButton"),
-                        contains(byAccessibleName("PostgreSQL")),
-                    )
-                }.click()
-                waitFor("custom pinned PostgreSQL driver popup", timeout = 30.seconds) {
-                    ui.popups().list().lastOrNull()?.hasText(POSTGRES_E2E_DRIVER_NAME) == true
-                }
-                ui.popups().list().last().waitOneText(
-                    POSTGRES_E2E_DRIVER_NAME,
-                    message = "custom pinned PostgreSQL driver must be selectable",
-                    timeout = 30.seconds,
-                ).click()
                 textField(
                     "//div[contains(@visible_text, 'jdbc:postgresql:')]",
                 ).text = "jdbc:postgresql://127.0.0.1:5432/zmybatis?user=zmybatis"
@@ -1297,6 +1293,13 @@ class ZMyBatisStarterDriverE2ETest {
         for (index in 0 until dataSources.length) {
             val attributes = dataSources.item(index).attributes
             if (attributes.getNamedItem("name")?.nodeValue == POSTGRES_E2E_DATA_SOURCE_NAME) {
+                val dataSource = dataSources.item(index) as org.w3c.dom.Element
+                val driverRefs = dataSource.getElementsByTagName("driver-ref")
+                check(driverRefs.length == 1 &&
+                    driverRefs.item(0).textContent.trim() == POSTGRES_E2E_DRIVER_ID
+                ) {
+                    "Database Tools-created PostgreSQL datasource must use the pinned fixture driver"
+                }
                 val uuid = attributes.getNamedItem("uuid")?.nodeValue
                 check(!uuid.isNullOrBlank()) {
                     "Database Tools-created PostgreSQL datasource must have a stable UUID"
@@ -2029,7 +2032,7 @@ class ZMyBatisStarterDriverE2ETest {
             <application>
               <component name="LocalDatabaseDriverManager" version="201">
                 <driver
-                    id="zmybatis-postgresql-fixture"
+                    id="$POSTGRES_E2E_DRIVER_ID"
                     name="$POSTGRES_E2E_DRIVER_NAME"
                     dialect="PostgreSQL"
                     driver-class="org.postgresql.Driver"

@@ -227,16 +227,28 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         val dataSourceHelper = e2e.substring(dataSourceHelperStart, dataSourceHelperEnd)
         assertTrue(
-            "datasource type selection must wait for one actual list with one exact PostgreSQL item",
+            "datasource driver selection must use a unique showing/enabled list and rendered pinned-driver text",
             dataSourceHelper.contains("JListUiComponent::class.java") &&
-                dataSourceHelper.contains("list.items.count { it == \"PostgreSQL\" } == 1") &&
+                dataSourceHelper.contains("list.component.isShowing() && list.isEnabled()") &&
+                dataSourceHelper.contains("list.getAllTexts()") &&
+                dataSourceHelper.contains("it.text == POSTGRES_E2E_DRIVER_NAME") &&
                 dataSourceHelper.contains("checker = { it.size == 1 }") &&
-                dataSourceHelper.contains("dataSourceTypeList.clickItem(\"PostgreSQL\")"),
+                dataSourceHelper.contains("driverSelection.first.component.isShowing()") &&
+                dataSourceHelper.contains("driverSelection.second.click()"),
         )
         assertFalse(
-            "datasource type selection must not use heavyweight window count or positional nested list lookup",
+            "datasource driver selection must not depend on window position, model-only rows, or a second driver switch",
             dataSourceHelper.contains("ui.popups().list().size >= 2") ||
-                dataSourceHelper.contains("ui.popups().list().last().list()"),
+                dataSourceHelper.contains("ui.popups().list().last()") ||
+                dataSourceHelper.contains("list.items") ||
+                dataSourceHelper.contains("clickItem(") ||
+                dataSourceHelper.contains("custom pinned PostgreSQL driver popup"),
+        )
+        assertTrue(
+            "persisted datasource must reference the exact configured local driver, not just a display name",
+            e2e.contains("getElementsByTagName(\"driver-ref\")") &&
+                e2e.contains("driverRefs.item(0).textContent.trim() == POSTGRES_E2E_DRIVER_ID") &&
+                e2e.contains("id=\"\$POSTGRES_E2E_DRIVER_ID\""),
         )
         assertTrue(
             "Database Tools datasource creation must keep the maintained user/password UI path",
