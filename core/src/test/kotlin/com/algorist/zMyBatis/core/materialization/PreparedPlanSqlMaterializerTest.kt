@@ -49,7 +49,7 @@ class PreparedPlanSqlMaterializerTest {
         val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan))
 
         assertEquals(
-            "SELECT CAST('41' AS bigint)::BIGINT AS id, E'O''Reilly\\\\path'::VARCHAR AS label, CAST(NULL AS varchar)::VARCHAR AS nullable_value",
+            "SELECT CAST('41' AS bigint)::BIGINT AS id, CAST(E'O''Reilly\\\\path' AS varchar)::VARCHAR AS label, CAST(NULL AS varchar)::VARCHAR AS nullable_value",
             artifact.executionSql,
         )
         assertEquals(plan.executionTargetId, artifact.executionTargetId)
@@ -141,15 +141,15 @@ class PreparedPlanSqlMaterializerTest {
         assertEquals(
             """
                 SELECT
-                  7::smallint,
-                  8::smallint,
+                  CAST('7' AS smallint)::smallint,
+                  CAST('8' AS smallint)::smallint,
                   9::integer,
                   CAST('42' AS bigint)::bigint,
-                  11.25::real,
-                  12.5::double precision,
-                  13.75::numeric,
+                  CAST('11.25' AS real)::real,
+                  CAST('12.5' AS double precision)::double precision,
+                  CAST('13.75' AS numeric)::numeric,
                   TRUE::boolean,
-                  E'captured-proof'::varchar,
+                  CAST(E'captured-proof' AS varchar)::varchar,
                   encode(decode('010203', 'hex')::bytea, 'hex'),
                   DATE '2026-11-18'::date,
                   TIME '12:34:56'::time,
@@ -168,6 +168,29 @@ class PreparedPlanSqlMaterializerTest {
             ))
             assertEquals("SELECT pg_typeof(CAST('$value' AS bigint))::text", artifact.executionSql)
         }
+    }
+
+    @Test
+    fun admittedScalarTypesRemainExplicitWithoutSqlContext() {
+        val bindings = listOf(
+            binding(0, InputValue.IntegerValue(BigInteger.valueOf(-128)), "java.lang.Byte", "TINYINT", "org.apache.ibatis.type.ByteTypeHandler"),
+            binding(1, InputValue.IntegerValue(BigInteger.valueOf(32767)), "java.lang.Short", "SMALLINT", "org.apache.ibatis.type.ShortTypeHandler"),
+            binding(2, InputValue.IntegerValue(BigInteger.valueOf(Int.MIN_VALUE.toLong())), "java.lang.Integer", "INTEGER", "org.apache.ibatis.type.IntegerTypeHandler"),
+            binding(3, InputValue.DecimalValue(BigDecimal("0.1")), "java.lang.Float", "REAL", "org.apache.ibatis.type.FloatTypeHandler"),
+            binding(4, InputValue.DecimalValue(BigDecimal("0.1")), "java.lang.Double", "DOUBLE", "org.apache.ibatis.type.DoubleTypeHandler"),
+            binding(5, InputValue.DecimalValue(BigDecimal("42")), "java.math.BigDecimal", "DECIMAL", "org.apache.ibatis.type.BigDecimalTypeHandler"),
+            binding(6, InputValue.DecimalValue(BigDecimal("13.7500")), "java.math.BigDecimal", "DECIMAL", "org.apache.ibatis.type.BigDecimalTypeHandler"),
+            varchar(7, "O'Reilly\\path"),
+        )
+        val artifact = ready(NativeExecutionPlanMaterializer.materialize(
+            plan(sql = "SELECT ?, ?, ?, ?, ?, ?, ?, ?", bindings = bindings),
+        ))
+        assertEquals(
+            "SELECT CAST('-128' AS smallint), CAST('32767' AS smallint), -2147483648, " +
+                "CAST('0.1' AS real), CAST('0.1' AS double precision), CAST('42' AS numeric), " +
+                "CAST('13.7500' AS numeric), CAST(E'O''Reilly\\\\path' AS varchar)",
+            artifact.executionSql,
+        )
     }
 
     @Test

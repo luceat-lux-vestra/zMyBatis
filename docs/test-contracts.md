@@ -143,6 +143,11 @@ with the exact materialized artifact for a bounded uncast numeric, boolean, VARC
 corpus. PostgreSQL `pg_typeof` and text values are compared; independent untyped literal controls
 establish the discrimination. A mismatch fails the test, and each case reports its observed types.
 No temporal/binary or all-context equivalence is implied by this corpus.
+The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
+confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
+numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving
+casts use the existing stock binding specification and retain E-string escaping. The unchanged
+20-case oracle is the acceptance authority for the corrected candidate, not the rendering unit test.
 
 The multi-binding native result additionally requires a fresh grid, exact indexed row/column shape
 and values, and one evaluation of the scenario-specific database sequence predicate. Independent
