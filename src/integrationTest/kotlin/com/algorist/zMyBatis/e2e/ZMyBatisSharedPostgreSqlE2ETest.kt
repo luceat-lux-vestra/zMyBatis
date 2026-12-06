@@ -202,8 +202,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                     // Multiple matching grids still fail closed; the pre-action guard and
                     // the server-side execution sentinel independently reject stale proof.
                     val rows = visibleNativeResults()
-                        .filter { grid -> grid.values.any { row -> row.values.any { it.trim() == expectedValue } } }
-                        .singleOrNull()
+                        .singleOrNull { grid -> grid.values.any { row -> row.values.any { it.trim() == expectedValue } } }
                     rows?.size == 1 && rows.values.single().size == 1 &&
                         rows.values.single().values.single().trim() == expectedValue
                 } catch (_: com.intellij.driver.sdk.WaitForException) {

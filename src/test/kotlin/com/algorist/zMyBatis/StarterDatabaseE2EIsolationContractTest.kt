@@ -380,8 +380,7 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("assertEquals(expectedSql, textArea().text.trim()") &&
                 shared.contains("TableResultView") &&
                 shared.contains("it.component.isShowing()") &&
-                shared.contains(".filter { grid -> grid.values.any { row -> row.values.any { it.trim() == expectedValue } } }") &&
-                shared.contains(".singleOrNull()") &&
+                shared.contains(".singleOrNull { grid -> grid.values.any { row -> row.values.any { it.trim() == expectedValue } } }") &&
                 shared.contains("stale visible native result must not satisfy a new claim") &&
                 shared.contains("probe.assertNotExecuted()") &&
                 shared.contains("probe.assertExecutedOnce()") &&
