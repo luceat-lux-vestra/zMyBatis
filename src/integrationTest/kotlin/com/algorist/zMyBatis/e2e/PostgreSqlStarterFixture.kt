@@ -284,6 +284,9 @@ internal class PostgreSqlExecutionProbe private constructor(
         }
     }
 
+    // Independent sequence readback; no SQL execution is performed by the observer.
+    fun executionCount(): Long = observe().let { if (it.called) it.lastValue else 0L }
+
     fun assertNotExecuted() {
         assertEquals(
             Observation(1L, false, table?.let { 0L }),

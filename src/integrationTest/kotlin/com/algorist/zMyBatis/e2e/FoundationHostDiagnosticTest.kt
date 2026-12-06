@@ -1,0 +1,455 @@
+package com.algorist.zMyBatis.e2e
+
+import com.algorist.zMyBatis.e2e.foundation.Candidate
+import com.algorist.zMyBatis.e2e.foundation.Claims
+import com.algorist.zMyBatis.e2e.foundation.Host
+import com.algorist.zMyBatis.e2e.foundation.HostSession
+import com.algorist.zMyBatis.e2e.foundation.HostSessionPlan
+import com.algorist.zMyBatis.e2e.foundation.HostState
+import com.algorist.zMyBatis.e2e.foundation.RunMode
+import com.algorist.zMyBatis.e2e.foundation.Scenario
+import com.algorist.zMyBatis.e2e.foundation.SessionResources
+import com.algorist.zMyBatis.e2e.foundation.TargetIdentity
+import com.algorist.zMyBatis.e2e.foundation.verifyFreshResult
+import com.intellij.driver.client.Driver
+import com.intellij.driver.client.Remote
+import com.intellij.driver.client.impl.RefWrapper
+import com.intellij.driver.sdk.Project
+import com.intellij.driver.sdk.VirtualFile
+import com.intellij.driver.sdk.arePluginsInitialized
+import com.intellij.driver.sdk.getModules
+import com.intellij.driver.sdk.getOrderEntries
+import com.intellij.driver.sdk.indicatorsRunningOrDumbMode
+import com.intellij.driver.sdk.invokeAction
+import com.intellij.driver.sdk.openFile
+import com.intellij.driver.sdk.plugins.maven.importMavenProject
+import com.intellij.driver.sdk.singleProject
+import com.intellij.driver.sdk.ui.AccessibleNameCellRendererReader
+import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
+import com.intellij.driver.sdk.ui.components.common.ideFrame
+import com.intellij.driver.sdk.ui.components.elements.JTableUiComponent
+import com.intellij.driver.sdk.ui.components.elements.button
+import com.intellij.driver.sdk.ui.components.elements.dialog
+import com.intellij.driver.sdk.ui.components.elements.isDialogOpened
+import com.intellij.driver.sdk.ui.components.elements.list
+import com.intellij.driver.sdk.ui.components.elements.popup
+import com.intellij.driver.sdk.ui.components.elements.popups
+import com.intellij.driver.sdk.ui.components.elements.waitForNoOpenedDialogs
+import com.intellij.driver.sdk.ui.ui
+import com.intellij.driver.sdk.waitFor
+import com.intellij.driver.sdk.waitForIndicators
+import com.intellij.ide.starter.ci.CIServer
+import com.intellij.ide.starter.di.di
+import com.intellij.ide.starter.driver.engine.BackgroundRun
+import com.intellij.ide.starter.driver.engine.runIdeWithDriver
+import com.intellij.ide.starter.ide.IDETestContext
+import com.intellij.ide.starter.models.IdeInfo
+import com.intellij.ide.starter.models.TestCase
+import com.intellij.ide.starter.plugins.PluginConfigurator
+import com.intellij.ide.starter.project.LocalProjectInfo
+import com.intellij.ide.starter.runner.Starter
+import com.intellij.tools.ide.starter.product.datagrip.DataGrip
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.api.parallel.Isolated
+import org.kodein.di.DI
+import org.kodein.di.bindSingleton
+import org.postgresql.Driver as PostgreSqlDriver
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
+import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+@Remote("com.intellij.openapi.application.ApplicationInfo")
+interface FoundationApplicationInfo {
+    fun getInstance(): FoundationApplicationInfo
+    fun getBuild(): FoundationBuildNumber
+}
+
+@Remote("com.intellij.openapi.util.BuildNumber")
+interface FoundationBuildNumber {
+    fun getProductCode(): String
+    fun asString(): String
+}
+
+@Remote("com.intellij.psi.JavaPsiFacade", plugin = "com.intellij.java")
+interface FoundationJavaPsiFacade {
+    fun getInstance(project: Project): FoundationJavaPsiFacade
+    fun findClass(qualifiedName: String, scope: FoundationSearchScope): FoundationPsiClass?
+}
+
+@Remote("com.intellij.psi.search.GlobalSearchScope")
+interface FoundationSearchScope {
+    fun allScope(project: Project): FoundationSearchScope
+}
+
+@Remote("com.intellij.psi.PsiClass", plugin = "com.intellij.java")
+interface FoundationPsiClass {
+    fun getContainingFile(): FoundationPsiFile?
+}
+
+@Remote("com.intellij.psi.PsiFile")
+interface FoundationPsiFile {
+    fun getVirtualFile(): VirtualFile?
+}
+
+private data class DiagnosticInput(val archive: Path, val candidate: Candidate, val selected: Set<String>) {
+    companion object {
+        private fun required(name: String): String =
+            requireNotNull(System.getenv(name)?.takeIf(String::isNotBlank)) { "Missing explicit diagnostic input: $name" }
+
+        fun read(): DiagnosticInput {
+            check(System.getenv("GITHUB_ACTIONS") != "true") { "Local-only diagnostic; not an authoritative CI path" }
+            val archive = Path.of(required("ZMYBATIS_E2E_PLUGIN_ARCHIVE"))
+            require(archive.isAbsolute && Files.isRegularFile(archive))
+            val candidate = Candidate(required("ZMYBATIS_E2E_CANDIDATE_VERSION"), required("ZMYBATIS_E2E_CANDIDATE_SHA256"))
+            val ids = required("ZMYBATIS_FOUNDATION_SCENARIOS").split(',').map(String::trim)
+            require(ids.none(String::isBlank) && ids.distinct().size == ids.size)
+            check(archiveDigest(archive) == candidate.archiveSha256) { "Archive digest mismatch before launch" }
+            return DiagnosticInput(archive, candidate, ids.toSet())
+        }
+    }
+}
+
+private fun archiveDigest(archive: Path): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    Files.newInputStream(archive).use { stream ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return HexFormat.of().formatHex(digest.digest())
+}
+
+/** The diagnostic owns one complete ordered plan in a single JUnit method; no scope override. */
+@Isolated
+class FoundationHostDiagnosticTest {
+    @Test
+    fun selectedHostScenarios(@TempDir tempDir: Path) {
+        val host = Host.valueOf(requireNotNull(System.getProperty("zmybatis.foundation.host")))
+        val input = DiagnosticInput.read()
+        val registry = listOf(
+            Scenario<StarterHostSession>("cold-refusal", host, HostState.NO_TARGET, setOf("typed-refusal", "no-execution")) { session, claims ->
+                session.coldRefusal(claims)
+            },
+            Scenario<StarterHostSession>("native-select", host, HostState.CONFIGURED,
+                setOf("exact-preview", "fresh-native-result"), setOf("post-close-execution")) { session, claims ->
+                session.nativeSelect(claims)
+            },
+        )
+        val phases = FoundationPhases(host)
+        val report = HostSessionPlan(host, input.candidate, registry).run(RunMode.TARGETED, input.selected) { resources ->
+            StarterHostSession.open(host, input, tempDir, resources, phases)
+        }
+        phases.mark("complete")
+        // Only the selected diagnostic scope; never emit the legacy routine/merge-gate success markers.
+        println("ZMYBATIS_FOUNDATION_DIAGNOSTIC host=${report.host} mode=${report.mode} " +
+            "candidate=${report.candidate.version} archive_sha256=${report.candidate.archiveSha256} " +
+            "scenarios=${report.scenarios.joinToString(",")} result=PASS")
+    }
+}
+
+private class FoundationPhases(private val host: Host) {
+    private val started = System.nanoTime()
+    fun mark(phase: String) {
+        println("ZMYBATIS_FOUNDATION_PHASE host=$host phase=$phase elapsed_ms=${(System.nanoTime() - started) / 1_000_000}")
+    }
+}
+
+/** Test-only Starter adapter; scenarios never acquire their own process or recreate the datasource. */
+private class StarterHostSession private constructor(
+    override val host: Host,
+    override val candidate: Candidate,
+    private val run: BackgroundRun,
+    private val projectDir: Path,
+    private val mapper: String,
+    private val sql: String,
+    private val probe: PostgreSqlExecutionProbe,
+    private val phases: FoundationPhases,
+) : HostSession {
+    private val processId = run.process.id
+    private var target: TargetIdentity? = null
+
+    private fun <T> inHost(action: Driver.() -> T): T {
+        check(run.process.isAlive && run.process.id == processId) { "Host process changed or terminated" }
+        return run.driver.withContext {
+            check(isConnected)
+            val project = singleProject()
+            check(Path.of(project.getBasePath()).toAbsolutePath().normalize() == projectDir.toAbsolutePath().normalize())
+            action(this)
+        }
+    }
+
+    private fun Driver.configuredTarget(): TargetIdentity {
+        val sources = utility(FixtureDbPsiFacadeUtility::class).getInstance(singleProject()).getDataSources()
+        val source = sources.single()
+        check(source.getName() == POSTGRES_E2E_DATA_SOURCE_NAME)
+        val delegate = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
+        val id = checkNotNull(delegate.getUniqueId())
+        check(delegate.getDatabaseDriver().getId() == POSTGRES_E2E_DRIVER_ID)
+        check(readPostgreSqlDataSourceId(projectDir) == id)
+        val schemas = utility(FixtureDasUtil::class).getSchemas(source).toList().map { it.getName() }
+        check(schemas.count { it == "public" } == 1)
+        return TargetIdentity(id, "public")
+    }
+
+    override fun observeState(): HostState = inHost {
+        val project = singleProject()
+        waitFor("foundation project idle", timeout = 2.minutes) { !indicatorsRunningOrDumbMode(project) }
+        ui.waitForNoOpenedDialogs()
+        check(ui.popups().list().isEmpty()) { "Unexpected popup at session boundary" }
+        val sources = utility(FixtureDbPsiFacadeUtility::class).getInstance(project).getDataSources()
+        if (target == null) {
+            check(sources.isEmpty()) { "Cold session already has a datasource" }
+            HostState.NO_TARGET
+        } else {
+            check(configuredTarget() == target) { "Configured datasource identity changed" }
+            val settings = service(ZMyBatisSettingsRemote::class)
+            check(!settings.getAutoFormatSql() && settings.getSqlPreview())
+            HostState.CONFIGURED
+        }
+    }
+
+    override fun configureTarget() {
+        check(target == null && observeState() == HostState.NO_TARGET)
+        phases.mark("target_begin")
+        inHost {
+            service(ZMyBatisSettingsRemote::class).apply {
+                setAutoFormatSql(false)
+                setSqlPreview(true)
+            }
+            val id = preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
+            target = TargetIdentity(id, "public")
+            check(configuredTarget() == target)
+        }
+        phases.mark("target_ready")
+    }
+
+    private fun Driver.invokeMapper() {
+        openFile(mapper)
+        ui.codeEditorForFile(Path.of(mapper).fileName.toString()).clickOnPosition(3, 20)
+        ideFrame { invokeAction("zMyBatis.Execute", now = false) }
+    }
+
+    fun coldRefusal(claims: Claims) {
+        phases.mark("cold_refusal_begin")
+        inHost {
+            probe.assertNotExecuted()
+            invokeMapper()
+            claims.observe("typed-refusal") {
+                ui.dialog(title = "zMyBatis: Execution Target Unavailable") { button("OK").click() }
+                ui.waitForNoOpenedDialogs()
+                check(ui.popups().list().isEmpty())
+            }
+            claims.observe("no-execution") {
+                check(visibleResults().isEmpty())
+                probe.assertNotExecuted()
+            }
+        }
+        phases.mark("cold_refusal_end")
+    }
+
+    fun nativeSelect(claims: Claims) {
+        phases.mark("native_select_begin")
+        claims.afterClose("post-close-execution") { probe.assertExecutedOnce() }
+        inHost {
+            val expectedTarget = checkNotNull(target)
+            val expected = listOf(listOf("731"))
+            val before = visibleResults()
+            val executionsBefore = probe.executionCount()
+            check(executionsBefore == 0L && expected !in before)
+            invokeMapper()
+            waitFor("fixture datasource chooser or refusal", timeout = 30.seconds) {
+                executionFailure() != null || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+            }
+            check(executionFailure() == null)
+            val list = ui.popup().list()
+            list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+            list.setFocus()
+            list.keyboard { right() }
+            waitFor("explicit public schema", timeout = 3.minutes) {
+                ui.popups().list().lastOrNull()?.hasText("public") == true
+            }
+            ui.popups().list().last().waitOneText("public").click()
+            claims.observe("exact-preview") {
+                ui.dialog(title = "zMyBatis — SQL Preview") {
+                    check(textArea().text.trim() == sql) { "Preview does not match independently constructed SQL" }
+                    probe.assertNotExecuted()
+                    button("Execute").click()
+                }
+            }
+            claims.observe("fresh-native-result") {
+                waitFor("exact native result or explicit refusal", timeout = 2.minutes) {
+                    executionFailure() != null || try {
+                        visibleResults().count { it == expected } == 1
+                    } catch (_: com.intellij.driver.sdk.WaitForException) {
+                        false
+                    }
+                }
+                check(executionFailure() == null) { "Product refused native execution" }
+                // Registry identity + unique DB sequence prove this configured fixture;
+                // actual native console UUID/schema readback remains a separate migration obligation.
+                verifyFreshResult(expectedTarget, configuredTarget(), expected, before, visibleResults(),
+                    executionsBefore, probe.executionCount())
+                probe.assertExecutedOnce()
+                ui.waitForNoOpenedDialogs()
+            }
+        }
+        phases.mark("native_select_end")
+    }
+
+    private fun Driver.visibleResults(): List<List<List<String>>> =
+        ui.xx(JTableUiComponent::class.java) { byType("com.intellij.database.run.ui.table.TableResultView") }
+            .list().filter { it.component.isShowing() }.map { table ->
+                table.replaceCellRendererReader {
+                    new(AccessibleNameCellRendererReader::class, rdTarget = (it as RefWrapper).getRef().rdTarget)
+                }
+                table.content().toSortedMap().values.map { row -> row.toSortedMap().values.map(String::trim) }
+            }
+
+    private fun Driver.executionFailure(): String? = listOf(
+        "zMyBatis: Execution Context Unavailable",
+        "zMyBatis: Mapper Source Resolution Interrupted",
+        "zMyBatis: Mapper Source Not Executable",
+        "zMyBatis: Execution Target Unavailable",
+        "zMyBatis: Database Console Unavailable",
+        "zMyBatis: Database Console Selection Unavailable",
+        "zMyBatis: Execution Refused",
+        "zMyBatis: Query Result",
+    ).firstOrNull { ui.isDialogOpened("//div[@title='$it']") }
+
+    companion object {
+        fun open(host: Host, input: DiagnosticInput, tempDir: Path, resources: SessionResources,
+                 phases: FoundationPhases): StarterHostSession {
+            phases.mark("fixture_begin")
+            val projectDir = Files.createDirectory(tempDir.resolve("project"))
+            if (host == Host.IDEA) copyMavenFixture(projectDir)
+            val probe = PostgreSqlExecutionProbe.create()
+            resources.ownFixture { probe.close(); phases.mark("fixture_closed") }
+            val sql = "SELECT 731 AS RESULT_VALUE WHERE ${probe.firstExecutionPredicate()}"
+            val mapper = if (host == Host.IDEA) "src/main/resources/mappers/FoundationProbeMapper.xml" else "FoundationProbeMapper.xml"
+            Files.writeString(projectDir.resolve(mapper), """
+                <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+                <mapper namespace="fixture.FoundationProbeMapper">
+                  <select id="ping">
+                    $sql
+                  </select>
+                </mapper>
+            """.trimIndent())
+            phases.mark("fixture_ready")
+            phases.mark("starter_context_begin")
+            val context = when (host) {
+                Host.IDEA -> IdeaStarterFixture.starterContext("foundation-idea-diagnostic", projectDir)
+                Host.DATAGRIP -> dataGripContext(input.archive, projectDir)
+            }
+            val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
+            writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
+            check(archiveDigest(input.archive) == input.candidate.archiveSha256)
+            phases.mark("launch_begin")
+            val started = context.runIdeWithDriver()
+            resources.ownProcess {
+                phases.mark("close_begin")
+                try {
+                    started.closeIdeAndWait()
+                    check(!started.process.isAlive) { "Host must shut down normally" }
+                } finally {
+                    if (started.process.isAlive) started.forceKill()
+                }
+                phases.mark("closed")
+            }
+            val observed = started.driver.withContext {
+                phases.mark("driver_connected")
+                waitFor("host plugins initialized", timeout = 2.minutes) { arePluginsInitialized() }
+                if (host == Host.DATAGRIP) {
+                    check(service(TrialStateServiceRemote::class).getTrialAvailable().getValue() != true)
+                }
+                waitForIndicators(5.minutes)
+                val build = utility(FoundationApplicationInfo::class).getInstance().getBuild()
+                val actualHost = when (build.getProductCode()) {
+                    "IU" -> Host.IDEA
+                    "DG" -> Host.DATAGRIP
+                    else -> error("Unexpected IDE product code")
+                }
+                check(actualHost == host)
+                println("ZMYBATIS_FOUNDATION_HOST host=$actualHost build=${build.asString()} process=${started.process.id}")
+                val plugin = utility(PluginIdRemote::class).getId("com.algorist.zMyBatis")
+                val details = service(PluginDetailsServiceRemote::class)
+                check(details.isLoaded(plugin))
+                val version = checkNotNull(details.findDetails(plugin)?.getVersion())
+                val actual = Candidate(version, archiveDigest(input.archive))
+                check(actual == input.candidate)
+                check(service(ZMyBatisSettingsRemote::class).getAutoFormatSql()) { "Fresh product settings unavailable" }
+                phases.mark("host_ready")
+                if (host == Host.IDEA) {
+                    phases.mark("maven_begin")
+                    requireMavenFixture(projectDir)
+                    phases.mark("maven_ready")
+                }
+                actual
+            }
+            return StarterHostSession(host, observed, started, projectDir, mapper, sql, probe, phases)
+        }
+
+        private fun dataGripContext(archive: Path, projectDir: Path): IDETestContext {
+            // Reuse the existing strict reporting authority, not the IDEA activation flow.
+            val strict = IdeaStarterFixture.strictCIServer()
+            di = DI {
+                extend(di)
+                bindSingleton<CIServer>(overrides = true) { strict }
+            }
+            val release = requireNotNull(System.getProperty("zmybatis.ide.release"))
+            return Starter.newContext("foundation-datagrip-diagnostic",
+                TestCase(IdeInfo.DataGrip, LocalProjectInfo(projectDir)).useRelease(release)).apply {
+                System.getenv("LICENSE_KEY")?.takeIf(String::isNotBlank)?.let { setLicense(it) }
+                PluginConfigurator(this).installPluginFromPath(archive)
+            }
+        }
+
+        private fun copyMavenFixture(projectDir: Path) {
+            val sample = Path.of("samples/manual-release-validation").toAbsolutePath()
+            Files.copy(sample.resolve("pom.xml"), projectDir.resolve("pom.xml"))
+            val source = sample.resolve("src")
+            Files.walk(source).use { paths ->
+                paths.forEach { path ->
+                    val dest = projectDir.resolve("src").resolve(source.relativize(path))
+                    if (Files.isDirectory(path)) Files.createDirectories(dest) else Files.copy(path, dest)
+                }
+            }
+        }
+
+        private fun Driver.requireMavenFixture(projectDir: Path) {
+            val pom = DocumentBuilderFactory.newInstance().apply {
+                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            }.newDocumentBuilder().parse(projectDir.resolve("pom.xml").toFile())
+            val nodes = pom.getElementsByTagName("dependency")
+            val dependency = (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }.single {
+                it.getElementsByTagName("groupId").item(0).textContent == "org.mybatis" &&
+                    it.getElementsByTagName("artifactId").item(0).textContent == "mybatis"
+            }
+            val version = dependency.getElementsByTagName("version").item(0).textContent.trim()
+            fun attached() = getModules().any { module ->
+                getOrderEntries(module).any { it.getPresentableName().contains("org.mybatis:mybatis:$version") }
+            }
+            val project = singleProject()
+            fun resolved(): Boolean = withReadAction {
+                val scope = utility(FoundationSearchScope::class).allScope(project)
+                val facade = utility(FoundationJavaPsiFacade::class).getInstance(project)
+                val annotation = facade.findClass("org.apache.ibatis.annotations.Select", scope)
+                    ?.getContainingFile()?.getVirtualFile()?.getPath()
+                val mapper = facade.findClass("fixture.ProductMapper", scope)
+                    ?.getContainingFile()?.getVirtualFile()?.getPath()
+                annotation?.contains("/mybatis-$version.jar!/") == true &&
+                    mapper != null && Path.of(mapper).toAbsolutePath().normalize() ==
+                    projectDir.resolve("src/main/java/fixture/ProductMapper.java").toAbsolutePath().normalize()
+            }
+            if (!attached() || !resolved()) importMavenProject()
+            waitFor("actual Maven library and Java PSI ready", timeout = 5.minutes) { attached() && resolved() }
+        }
+    }
+}

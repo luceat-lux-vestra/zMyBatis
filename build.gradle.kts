@@ -564,6 +564,44 @@ intellijPlatformTesting.testIdeUi.register("dataGripIntegrationTest") {
     }
 }
 
+// Local diagnostics use the same real Starter classpath, not the authoritative routine filters.
+// Never schedule these tasks from check or a PR gate; selected scope is not routine evidence.
+val foundationDiagnostics = mapOf("ideaFoundationDiagnostic" to "IDEA", "dataGripFoundationDiagnostic" to "DATAGRIP")
+foundationDiagnostics.forEach { (taskName, host) ->
+    intellijPlatformTesting.testIdeUi.register(taskName) {
+        val isDataGrip = host == "DATAGRIP"
+        if (isDataGrip) {
+            type = IntelliJPlatformType.DataGrip
+            version = providers.gradleProperty("dataGripPlatformVersion").get()
+        }
+        task {
+            systemProperty("zmybatis.foundation.host", host)
+            systemProperty("zmybatis.ide.release", providers.gradleProperty(
+                if (isDataGrip) "dataGripPlatformVersion" else "platformVersion",
+            ).get())
+            dependsOn(verifyStarterSecurityGraph)
+            val integrationTestSourceSet = sourceSets.getByName("integrationTest")
+            testClassesDirs = integrationTestSourceSet.output.classesDirs
+            classpath = integrationTestSourceSet.runtimeClasspath
+            javaLauncher = javaToolchains.launcherFor {
+                languageVersion = JavaLanguageVersion.of(JavaVersion.current().majorVersion.toInt())
+            }
+            jvmArgs("--add-exports=java.base/sun.nio.fs=ALL-UNNAMED")
+            useJUnitPlatform()
+            filter { includeTestsMatching("com.algorist.zMyBatis.e2e.FoundationHostDiagnosticTest") }
+            outputs.upToDateWhen { false }
+            outputs.cacheIf { false }
+            doFirst {
+                check(System.getenv("GITHUB_ACTIONS") != "true") { "Local-only targeted diagnostic" }
+            }
+            testLogging {
+                events("passed", "failed")
+                showStandardStreams = true
+            }
+        }
+    }
+}
+
 // Configure Gradle Changelog Plugin.
 changelog {
     groups.empty()
@@ -579,6 +617,7 @@ kover {
             // lifecycle and must not be pulled into Kover's default "all JVM test tasks" graph.
             disabledForTestTasks.add("integrationTest")
             disabledForTestTasks.add("dataGripIntegrationTest")
+            foundationDiagnostics.keys.forEach { disabledForTestTasks.add(it) }
         }
     }
     reports {
@@ -607,7 +646,7 @@ tasks.withType<Test>().configureEach {
 // Keep the unit/PSI fixtures independent of a desktop session on every host.
 // The separate Starter/Driver launcher retains its real UI process.
 tasks.withType<Test>().configureEach {
-    if (name != "integrationTest" && name != "dataGripIntegrationTest") {
+    if (name != "integrationTest" && name != "dataGripIntegrationTest" && name !in foundationDiagnostics) {
         systemProperty("java.awt.headless", "true")
     }
 }

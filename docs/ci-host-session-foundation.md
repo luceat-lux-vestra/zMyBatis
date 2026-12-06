@@ -1,38 +1,68 @@
 # CI-first host session foundation (zMyBatis #590)
 
-Status: implementation candidate; not an authoritative CI cutover. See #590 for
-architecture and #589 for user-journey obligations. Existing mandatory workflows,
-test filters, native gate and release publication remain unchanged.
+Status: implementation candidate, local diagnostic adapter source only. No
+authoritative workflow or release cutover. The existing routine tasks and
+required evidence remain unchanged until replacement proof is complete.
 
-The ordinary execution kernel is test-only, shared by unit controls and future
-Starter host adapters. A host plan owns one ordinary process and a disposable
-fixture. A cold prerequisite runs before provisioning; targeted selection
-provisions its own prerequisites and cannot stand for the complete routine plan.
-The host adapter must observe actual state, loaded candidate version, archive
-digest, process identity and target identity; no production hook or fake oracle
-is permitted. Scenario implementations declare mandatory observations and
-post-close checks, register acquired resources immediately, and verify actual
-UI and independent database evidence. No success report is emitted until the
-process closes, all required deferred checks pass and fixtures close.
+## Architecture
 
-This kernel deliberately does not implement Starter API ownership, native UI
-locators, Maven provisioning, restart qualification, changed-path classification,
-artifact publication, or Merge Gate / release authority. A complete routine
-registry and real adapter evidence are required before existing tests move or
-are retired. Extended restart/SCRAM/scale qualification needs a separate
-fail-closed applicable-change and exact-candidate release contract before
-displacing required checks. Preserve #591's actual unsaved-file failure and
-#573/#592 as independent open product blockers.
+The shared test-only execution kernel owns explicit scenario selection,
+cold-to-configured state transitions, mandatory/deferred observations, one
+ordinary process, and LIFO cleanup. A successful report follows process close,
+deferred observations and fixture cleanup. It is scope evidence, not a gate.
 
-Current DAG audit: Build packages PR candidate once; IDEA and DataGrip already
-download its artifact. Test, verifier, and analysis are independent of Build.
-E2E main/manual has separate packaging/cache paths. Gradle currently selects
-legacy test classes explicitly. Release has CodeQL/Qodana preflight but no
-reusable exact-E2E publication gate. No new job, shard, workflow dispatch,
-or cache-policy change is introduced by this kernel. Optimize the actual
-host lifecycle first and re-audit the end-to-end gate before switching.
+The new StarterHostSession diagnostic adapter uses one ordered JUnit method
+for the entire selected plan, so Starter's native method ownership suffices:
+no per-scenario JUnit process boundary, no global supervisor override.
+Actual method-scoped close behavior and new ApplicationInfo remote signatures
+still require runtime verification. IDEA uses the existing activation seed;
+DataGrip uses its own Starter context and strict reporting. Both hash the exact
+explicit archive before launch and after readback of the loaded version, and
+verify actual product code and process identity. This checks archive provenance
+and loaded version, not a digest of every installed binary.
 
-Next: implement Starter-backed ordinary host adapters, actual fixture/provision
-and candidate observation; add representative cold/positive user journeys
-and independent DB/UI observations. Migrate requirements rather than JUnit
-names, then prove full routine and extended enforcement before cutover.
+IDEA copies the versioned manual-release Maven project source/pom and checks
+the real dependency order entry plus annotation/mapper PSI; DataGrip uses an
+XML-only disposable project. Each host starts with no datasource, then
+configures one pinned real PostgreSQL datasource and reads its UUID, driver and
+explicit schema. A unique real sequence guards the diagnostic query and
+provides before/after execution counts and post-close verification; visible
+native tables are matched by exact matrix, not any-cell matches. Actual
+console UUID/schema, normal editor menu use, realistic user data, unsaved
+Document, multiple/reused consoles, and full product coverage remain #589
+migration obligations. Registry identity is not independent proof of console
+identity. Neither the synthetic query nor a diagnostic pass proves release readiness.
+
+## Bounded local diagnostic
+
+Use an explicitly built exact candidate ZIP (version must match the installed
+plugin), independently computed SHA-256, a disposable PostgreSQL fixture per
+the existing E2E contract, and the appropriate GUI display/license environment.
+Set absolute ZMYBATIS_E2E_PLUGIN_ARCHIVE, ZMYBATIS_E2E_CANDIDATE_VERSION,
+ZMYBATIS_E2E_CANDIDATE_SHA256 and ZMYBATIS_FOUNDATION_SCENARIOS
+(cold-refusal,native-select, or one explicit ID). Run either:
+
+    ./gradlew -PzmybatisE2eTaskTiming=true ideaFoundationDiagnostic
+    ./gradlew -PzmybatisE2eTaskTiming=true dataGripFoundationDiagnostic
+
+Only these new local diagnostic tasks select the new class. They fail on
+GitHub Actions, never use task-cache/up-to-date evidence, and are excluded
+from Kover's default check graph. No workflow invokes them. The plugin Gradle
+task graph may still invoke buildPlugin; measure and verify actual graph before
+claiming reuse or excluding dependencies. The explicit archive—not a newly
+built fallback—is installed by Starter. Logs separate context/activation,
+launch, ready, Maven, target, scenario body and cleanup; targeted success
+markers are separate from authoritative routine evidence.
+
+## Pending cutover
+
+Build already packages the PR artifact once; IDEA/DataGrip download it; unit,
+verifier and analysis do not need Build. No change to that DAG in this slice.
+E2E main/manual has distinct packaging/cache paths. Release has CodeQL/Qodana
+preflight but no reusable exact-E2E publication gate. Before routine/extended
+reclassification: validate the adapter against real configured SDKs, record
+actual targeted diagnostic outcome and launch count, then add #589 normal
+user journeys and lower-layer replacement evidence. Preserve #591 RED,
+#573/#592 independent blockers and #561 NO-GO. Extended restart/SCRAM/scale
+needs fail-closed applicable-change and exact-candidate release enforcement.
+No new CI jobs, shards or release publication to test the architecture.
