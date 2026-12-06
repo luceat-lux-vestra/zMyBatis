@@ -303,10 +303,15 @@ private class StarterHostSession private constructor(
             list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = true)
             list.setFocus()
             list.keyboard { right() }
-            waitFor("explicit nondefault schema", timeout = 3.minutes) {
-                ui.popups().list().lastOrNull()?.hasText(database.schema) == true
+            // The fixture already proved this schema exists in the live model.
+            // Match the actual schema popup, not its position in the UI tree.
+            waitFor("explicit nondefault schema or refusal", timeout = 30.seconds) {
+                executionFailure() != null || ui.popups().list().any { it.hasText(database.schema) }
             }
-            ui.popups().list().last().waitOneText(database.schema).click()
+            check(executionFailure() == null) { "Product refused explicit target selection" }
+            val schemaPopup = ui.popups().list().filter { it.hasText(database.schema) }.single()
+            schemaPopup.waitOneText(database.schema).click()
+            phases.mark("schema_selected")
             claims.observe("exact-preview") {
                 ui.dialog(title = "zMyBatis — SQL Preview") {
                     check(textArea().text.trim() == sql) { "Preview does not match independently constructed SQL" }

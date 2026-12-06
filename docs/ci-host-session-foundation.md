@@ -43,9 +43,26 @@ passed cold refusal and introspected both sources, but stopped before native
 execution because the second datasource was not yet present in the existing
 XML at the first persistence check. The bounded save wait now distinguishes
 missing entry/file (pending) from malformed, duplicate or wrong driver/UUID
-(hard failure); strict post-save reads remain mandatory. Real save completion,
-remote username getter and native connection/schema result need exact-head
-runtime proof. No assertion was removed.
+(hard failure); strict post-save reads remain mandatory. IDEA run 47691580132
+(exact HEAD cc717e2) proved both persisted UUIDs, remote login getters and
+nondefault schema introspection, then timed out selecting the schema. Its
+SHA-256-verified diagnostic archive 16006165086 contains a screenshot showing
+the open chooser with underscore-containing schema labels rendered without
+their first underscore (also informationschema and pgcatalog). The production
+chooser passes raw schema names to AnAction(String), consistent with mnemonic
+interpretation. This is a distinct product display regression, not evidence
+of a missing schema or an SQL execution failure.
+
+The representative execution-target probe uses a unique alphanumeric
+nondefault schema to isolate actual connection/schema correctness from label
+rendering. The schema remains different from the default public, both sources
+remain selectable, and server-side exact target/schema/sequence assertions
+are unchanged. Select the uniquely matching popup by its text, fail on typed
+refusal, and bound the already-introspected schema wait to 30 seconds.
+Underscore-containing datasource/schema/console labels must receive literal
+display and selection regression coverage in #589; the observed label defect
+is unresolved and cannot be considered covered by this probe. No shipping
+code or required gate was changed. New-head runtime remains unverified.
 Neither the synthetic query nor a diagnostic pass proves release readiness.
 
 ## Bounded local diagnostic

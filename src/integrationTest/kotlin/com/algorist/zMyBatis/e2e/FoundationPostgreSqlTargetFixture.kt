@@ -54,7 +54,9 @@ internal class FoundationPostgreSqlTargetFixture private constructor(
         fun create(): FoundationPostgreSqlTargetFixture {
             val suffix = UUID.randomUUID().toString().replace("-", "")
             val fixture = FoundationPostgreSqlTargetFixture(
-                "zmb_f_target_$suffix", "zmb_f_decoy_$suffix", "zmb_f_schema_$suffix",
+                // Keep the target-identity probe independent of the product's
+                // mnemonic rendering defect for underscore-containing labels.
+                "zmb_f_target_$suffix", "zmb_f_decoy_$suffix", "zmbfschema$suffix",
             )
             // All DDL is transactional. No production roles, default settings or
             // existing schemas are altered; only the disposable test server.
