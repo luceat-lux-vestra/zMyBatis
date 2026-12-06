@@ -1011,6 +1011,8 @@ def main() -> int:
     check_local_policy(failures)
     check_main_e2e_cache_seed(failures)
     check_targeted_e2e_route(failures)
+    expect("shadow E2E scope and exact-candidate evidence controls",
+           run([sys.executable, str(POLICY_DIR / "test_e2e_scope.py")]) == 0, failures)
     check_dependency_submission_main_scope(failures)
     check_actionlint(failures)
     check_zizmor(failures)

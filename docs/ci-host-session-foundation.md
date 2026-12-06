@@ -17,8 +17,8 @@ no per-scenario JUnit process boundary, no global supervisor override.
 IDEA method-scoped close behavior and ApplicationInfo remote calls passed
 on the first exact targeted run. DataGrip initially failed host identification:
 its actual distribution code is DB, not DG. The strict product-code mapper
-now recognizes IU/DB only; unknown codes still fail. DataGrip scenario
-execution requires renewed exact-head runtime evidence. IDEA uses the existing activation seed;
+now recognizes IU/DB only; unknown codes still fail. Both hosts now have exact-head representative scenario PASS on 9fbbd6ba; see
+[CI tier and qualification contract](ci-e2e-tier-contract.md). IDEA uses the existing activation seed;
 DataGrip uses its own Starter context and strict reporting. Both hash the exact
 explicit archive before launch and after readback of the loaded version, and
 verify actual product code and process identity. This checks archive provenance
@@ -88,10 +88,10 @@ its actual graph and timing are inspected.
 Build already packages the PR artifact once; IDEA/DataGrip download it; unit,
 verifier and analysis do not need Build. No change to that DAG in this slice.
 E2E main/manual has distinct packaging/cache paths. Release has CodeQL/Qodana
-preflight but no reusable exact-E2E publication gate. Before routine/extended
-reclassification: validate the adapter against real configured SDKs, record
-actual targeted diagnostic outcome and launch count, then add #589 normal
-user journeys and lower-layer replacement evidence. Preserve #591 RED,
+preflight but no reusable exact-E2E publication gate. The adapter has representative cross-host proof; before routine/extended
+reclassification finish independent console identity, add #589 normal
+user journeys and lower-layer replacement evidence, and prove the trusted
+scope/evidence collectors and exact release candidate qualification. Preserve #591 RED,
 #573/#592 independent blockers and #561 NO-GO. Extended restart/SCRAM/scale
 needs fail-closed applicable-change and exact-candidate release enforcement.
 No new CI jobs, shards or release publication to test the architecture.
