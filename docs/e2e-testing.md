@@ -28,7 +28,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
    - invokes `zMyBatis.Execute` for a mapper whose input expands to two ordered BIGINT bindings;
    - selects the exact datasource + explicit `public` schema and verifies ordered binding/approved artifact authority;
    - materializes the supported plan with no unconsumed binding markers;
-   - requires both values in the native Database Tools `TableResultView`;
+   - describes the exact approved SQL using independent pinned pgJDBC metadata and checks ordered PostgreSQL column labels (`result_value`, `second_value`) without executing it; requires a fresh native Database Tools `TableResultView` with exactly one indexed row and two ordered values `7`, `8`, and one evaluation of a unique PostgreSQL sequence predicate in the isolated target database; the JDBC labels do not establish the visible UI header renderer contract;
    - rejects a separate `zMyBatis: Query Result` modal.
 4. **Promoted ordinary-mapper metadata / built-in parameterType path**
    - carries the historical #510 R05 claim into the exact packaged registered action;
@@ -42,7 +42,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
 6. **Mutation-declaration approval path**
    - declares an XML `<update>` while ordinary SQL Preview is disabled;
    - requires the final-plan preview anyway because statement kind is mutation evidence;
-   - cancels approval and proves no Database Tools result grid is created.
+   - cancels a real disposable UPDATE and requires no result grid, an unchanged independent PostgreSQL sequence sentinel and unchanged row state, including after IDE shutdown; then executes the exact SQL via independent auto-commit JDBC to prove both observation channels respond.
 7. **Unsupported Provider annotation path**
    - opens a real direct Java `@SelectProvider` method in the packaged IDE;
    - invokes the registered action and requires the explicit `zMyBatis: Provider Not Supported` notice;
@@ -51,12 +51,12 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
    - declares `${}` in the XML mapper while using a real Java mapper method for caller-input authority;
    - reuses the maintained PostgreSQL datasource/explicit-schema path;
    - verifies raw interpolation forces final-SQL preview even when the ordinary preview setting is disabled;
-   - cancels at approval and proves no native result grid is created.
+   - cancels at approval, requires no native result grid and an unchanged nontransactional PostgreSQL sequence through IDE shutdown; an independent JDBC execution of the same SQL then proves the sentinel responds.
 9. **Registered direct-Java-annotation raw-interpolation path**
    - opens a real Java mapper method with direct `@Select` plus explicit `@Param` provenance and invokes the registered `zMyBatis.Execute` action from that source;
    - uses the same maintained PostgreSQL datasource/explicit-schema lifecycle and keeps `sqlPreview=false` so raw interpolation itself must force approval;
-   - cancels one exact raw artifact and proves it creates neither a native result grid nor native query-history entry;
-   - invokes the same method again, proves the prior raw value was not retained, approves a different exact SQL artifact, observes its native result value, and verifies only the executed artifact reaches Database Tools history;
+   - cancels one exact raw artifact and checks that it creates neither a native result grid nor native query-history entry and does not advance the server sequence;
+   - invokes the same method again, proves the prior raw value was not retained, approves a different exact SQL artifact, observes its native result value, verifies exactly one server-side sequence increment after IDE shutdown, and verifies literal executed SQL bytes exist and cancelled SQL bytes do not exist across every regular history file (read errors fail the test);
    - the build-tool-free Starter sample supplies minimal source stubs for the MyBatis annotation FQNs so Java PSI can resolve the direct annotation; real MyBatis 3.6.0 annotation resolution remains independently covered by the Java source-adapter project fixture.
 10. **Registered-action fail-closed no-datasource path**
    - opens the mapper fixture in a fresh IDE process without any datasource;
@@ -70,7 +70,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
    - requires the parameter dialog to become reachable under that real-project mapper load, submits `41`, and requires native Database Tools result value `42`;
    - emits `ZMYBATIS_E2E_REAL_PROJECT_SCALE` observations for generated mapper count and visible-action phases. The bounded waits are liveness guards, not latency SLAs.
 
-No production method exists solely for this harness. The process database stack uses only pinned pgJDBC on the `integrationTestImplementation` graph; before IDE startup, the test copies that JAR into the isolated Starter config and records it as a local Driver Files library. Driver then creates and persists the datasource through maintained Database Tools UI, refreshes Database Tools, and selects explicit `public` through shipping UI. Connectivity is proven by the downstream packaged zMyBatis execution reaching native Database Tools result/history evidence rather than by the separate asynchronous Test Connection UI lifecycle. No H2-specific cold-datasource/introspection harness participates in #448 evidence.
+No production method exists solely for this harness. The process database stack uses only pinned pgJDBC on the `integrationTestImplementation` graph; before IDE startup, the test copies that JAR into the isolated Starter config and records it as a local Driver Files library. The ordinary IDEA and DataGrip database scenarios use `PostgreSqlStarterFixture` to register the pinned driver and a real datasource through Database Tools APIs, perform initial introspection, require the live explicit `public` schema, and verify the persisted driver reference and datasource UUID. The IDEA restart scenario uses the same API fixture with an explicitly persistent Database Tools credential and a disposable non-superuser PostgreSQL role whose host authentication requires SCRAM. It independently rejects wrong and missing passwords, checks correct-role queries before and after IDE restart, and verifies both persistent credential readback and the exact datasource identity. The ordinary trust-backed no-auth fixture does not prove credential persistence. The shipping datasource/schema chooser and downstream native result/history assertions remain product evidence, not fixture setup substitutes. No H2-specific cold-datasource/introspection harness participates in #448 evidence.
 
 ### Separate DataGrip host scenarios
 
@@ -99,7 +99,7 @@ Run each host suite separately from the normal fixture suite:
 
 For local runs, the IntelliJ Platform Gradle Plugin's `testIdeUi` task still supplies `path.to.build.plugin` from `buildPlugin`. In PR CI, however, the canonical `Build` job checks out the exact PR head, builds one uniquely versioned `0.0.0-validation.sha<HEAD>` distribution, uploads that ZIP without unpacking it, and records its SHA-256 in `validation-candidate-manifest.txt`. IDEA and DataGrip download that same artifact, verify the manifest/hash, and set `ZMYBATIS_E2E_PLUGIN_ARCHIVE`; Starter installs that exact ZIP. The artifact from that Build run is therefore also the only valid human-smoke candidate. A standalone `workflow_dispatch` may build its own local validation candidate, but that standalone build is not a P5 human-handoff artifact.
 
-The first local run can download IDE/Starter artifacts. Semantic correctness of the scenarios does not depend on network access after required artifacts are provisioned.
+The first local run can download IDE/Starter artifacts. Semantic correctness of the scenarios does not depend on network access after required artifacts are provisioned. The IDEA restart test requires an isolated disposable PostgreSQL service matching the IDEA E2E workflow: the ordinary `zmybatis` administration connection is trust-backed, and a first-match `host zmybatis zmybatis_restart all scram-sha-256` HBA rule requires password authentication for the test-created restart role. The test creates and drops that role and generates a disposable password (CI supplies a masked random value). Do not run the fixture against a shared or production database. Before each local restart-test run or rerun, provision a fresh disposable PostgreSQL service (including a fresh database volume and the scoped SCRAM rule). An interrupted run can leave the fixed restart role behind; do not reuse that service or automatically drop a pre-existing role. The CI job already provisions a fresh service. To isolate the restart proof, use `./gradlew integrationTest --tests "*restartedIdeReusesSameStarterConfigAndExactCandidateForPersistedExecution"`.
 
 ## Isolation and readiness
 
@@ -107,7 +107,7 @@ The first local run can download IDE/Starter artifacts. Semantic correctness of 
 - the checked-in `src/integrationTest/testProject` sample is copied into that directory before IDE startup, so IDE metadata cannot mutate the repository fixture or a later scenario;
 - each scenario starts and closes its own IDE process through `runIdeWithDriver().useDriverAndCloseIde`;
 - IDEA Ultimate uses the isolated no-project activation seed and persists `idea.key` before project-tree reads begin; DataGrip uses Starter-managed licensing/bootstrap directly and explicitly verifies that the IDEA-specific `StartTrial` action is not a valid bootstrap assumption;
-- the database scenarios create PostgreSQL datasource state only inside each temporary Starter project through maintained Database Tools UI; pinned pgJDBC is copied only into the isolated Starter IDE config and registered as a local Database Tools driver library, while the exact normal plugin ZIP remains unchanged;
+- the database scenarios create PostgreSQL datasource state only inside each temporary Starter project; all scenarios use the shared Database Tools API fixture, with an explicit persistent credential mode for the restart scenario; pinned pgJDBC is copied only into the isolated Starter IDE config and registered as a local Database Tools driver library, while the exact normal plugin ZIP remains unchanged;
 - datasource choice, parameter input, preview confirmation, and result-table observation use maintained Driver component APIs rather than screen coordinates or correctness sleeps;
 - readiness uses Driver `waitForIndicators` / bounded component waits, not correctness sleeps;
 - Starter's `CIServer` integration is overridden so IDE-side exceptions/freezes reported by Starter fail the JUnit process instead of producing a false green;
@@ -180,12 +180,12 @@ Do not move stable semantic matrices into this suite merely to label them E2E. P
 
 The maintained IU registered-action suite uses one PostgreSQL Database Tools stack for complementary
 production paths through the same execution-plan authority: the DB-neutral zero-binding plan executes
-through the explicit native text backend, the multi-binding case proves prepared execution plus
-zMyBatis result presentation, and raw-interpolation scenarios prove mandatory approval/non-retention
-without weakening exact-text safety. P5 adds representative promoted parity acceptance on top of
-those routing proofs.
+through the explicit native text backend, the multi-binding case proves supported bound-plan
+materialization and exact indexed native Database Tools result delivery, and raw-interpolation
+scenarios prove mandatory approval/non-retention without weakening exact-text safety.
+The bounded PostgreSQL differential corpus remains in the lower-level runtime task, not the UI suite.
 
 That IU proof does not automatically generalize to DataGrip. The separate DataGrip suite currently
-owns packaged-plugin/service loading and its explicitly maintained XML action boundary. P5 decides
-whether one prepared XML case can be kept reliable on the maintained DataGrip host; Java-source
-parity, every DBMS/dialect, and IDEA-only UX are not inferred from that host.
+owns packaged-plugin/service loading, typed XML refusal, and one XML materialized-native
+PostgreSQL result case. Java-source parity, broad history/lifecycle parity, every DBMS/dialect,
+and IDEA-only UX are not inferred from that host.

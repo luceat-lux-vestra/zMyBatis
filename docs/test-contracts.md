@@ -84,6 +84,8 @@ those automated contracts.
 
 PR #117 removed the shipping action's known INFO-level interpolation of resolved parameter values, extracted/dialog values, and rendered SQL. #458 extends that boundary to mapper/source identities, datasource/schema display names, console titles, persisted target-selection identifiers, and platform exception-message detail. `SensitiveLoggingContractTest` follows the production source boundary rather than one class: it scans logging-call windows across `src/main/kotlin` for direct interpolation of the maintained sensitive aliases/object properties and exception-message forms, while explicitly allowing metadata-only `size`/`length`, stage, and failure-type evidence. Expected Database Tools failures retain typed class identity without unused raw detail payloads; genuine fatal throwables remain attached only to fatal diagnostics and are rethrown.
 
+The restriction applies to shipping production logging. Isolated tests may retain synthetic fixture expected/actual values and diagnostic exceptions under the AGENTS.md test-only exception; credentials, other secrets and user/customer data remain prohibited even in test artifacts.
+
 This test is deliberately narrower than a semantic information-flow proof. It can falsify the maintained regression classes and catches those sensitive forms if logging responsibility moves between production Kotlin classes, but it cannot prove safety for arbitrary future aliases, reflection, third-party logging, or runtime-generated sinks. Review remains responsible for applying the product privacy contract to new variables and new logging surfaces.
 
 ## Contract-driven input provenance evidence boundary
@@ -99,7 +101,7 @@ MyBatis-generated internal bindings rather than caller inputs.
 
 ## Java direct-annotation capture evidence boundary
 
-`JavaAnnotationSourceCaptureAdapterProjectFixtureTest` and `JavaAnnotationSourceCaptureAdapterAdversarialProjectFixtureTest` exercise the new non-wired Leap Java source adapter in the real Java code-insight sandbox. Capture starts from the immutable active-editor `SourceSnapshot`, commits only the active `Document` into PSI for semantic interpretation, then re-captures and requires the same source revision/content/caret evidence. The unsaved-root fixture proves the resulting SQL comes from the draft `Document` while the physical file remains unchanged and unsaved.
+`JavaAnnotationSourceCaptureAdapterProjectFixtureTest` and `JavaAnnotationSourceCaptureAdapterAdversarialProjectFixtureTest` exercise the Java source capture adapter in the real Java code-insight sandbox. Capture starts from the immutable active-editor `SourceSnapshot`, commits only the active `Document` into PSI for semantic interpretation, then re-captures and requires the same source revision/content/caret evidence. The unsaved-root fixture proves the resulting SQL comes from the draft `Document` while the physical file remains unchanged and unsaved.
 
 The adapter constructs `JavaStatementId` from source identity, fully qualified mapper type, and ordered canonical parameter type identities, so overloaded methods remain distinct. It preserves direct annotation array order as `sqlSegments` and records declaration-ordered parameter metadata with source name, canonical type identity, and statically proven `@Param` alias. That metadata is evidence for #63 only; this boundary does not infer MyBatis `paramN`/`argN`, collection aliases, placeholder requirements, codecs, UI state, or remembered values.
 
@@ -123,8 +125,8 @@ approval provenance, source revision identity and bound-token topology remain fa
 
 There is no compatibility evaluator, unknown-tag stripping mode, OGNL source rewrite, error-as-SQL
 path, or evaluator-owned generic literalization in the registered execution architecture.
-Unsupported preparation, plan freezing, binding, target, or backend execution returns typed failure
-without switching to a legacy/materializer route.
+Unsupported preparation, plan freezing, materialization, target, or backend execution returns typed
+failure without switching to a legacy evaluator or prepared-result fallback.
 
 ## Mutation and raw interpolation safety evidence boundary
 
@@ -133,7 +135,28 @@ Raw interpolation is represented explicitly in the parameter contract and `Prepa
 Statement kind remains confirmation evidence, not SQL authorization. The immutable approved
 `PreparedExecutionPlan` is the execution authority; cancellation terminates the invocation, and
 packaged Starter/Driver scenarios prove XML/direct-Java raw confirmation behavior without weakening
-the approved-plan/native delivery boundary.
+the approved-plan/native delivery boundary. Independent pgJDBC observation of unique disposable
+PostgreSQL sequences detects executed statements even after rollback; the mutation case also
+checks a real row. Exact-SQL JDBC positive controls validate the cancellation sensors after IDE
+shutdown, while the direct Java raw approved product invocation advances its own sentinel once.
+These are bounded server execution/side-effect proofs, not universal proof of zero native calls.
+The dedicated PostgreSQL runtime test also compares independent stock MyBatis JDBC bindings
+with the exact materialized artifact for a bounded uncast numeric, boolean, VARCHAR and typed-null
+corpus. PostgreSQL `pg_typeof` and text values are compared; independent untyped literal controls
+establish the discrimination. A mismatch fails the test, and each case reports its observed types.
+No temporal/binary or all-context equivalence is implied by this corpus.
+The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
+confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
+numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving
+casts use the existing stock binding specification and retain E-string escaping. The unchanged
+20-case oracle is the acceptance authority for the corrected candidate, not the rendering unit test.
+
+The multi-binding native result additionally requires a fresh grid, exact indexed row/column shape
+and values, and one evaluation of the scenario-specific database sequence predicate. Independent
+pgJDBC Describe checks the approved SQL's ordered column labels without executing it; those labels
+are not an automated claim about the Database Tools header renderer.
+Raw history scans every regular file without silently dropping read failures; this is a literal
+synthetic ASCII artifact check, not a general decoder of Database Tools history formats.
 
 ## Preview and execution boundary
 
@@ -150,7 +173,7 @@ The current registered route is:
 The Starter/Driver E2E must supply representative full click-throughs for:
 - zero-binding native execution;
 - multi-binding materialized execution with the native Database Tools result grid;
-- promoted built-in `parameterType="long"` metadata through the registered prepared route;
+- promoted built-in `parameterType="long"` metadata through the registered materialized-native route;
 - target-derived PostgreSQL `databaseId` selection over the default variant;
 - mutation-declaration approval with ordinary preview disabled and cancellation before execution;
 - explicit packaged `@SelectProvider` refusal;
@@ -168,6 +191,17 @@ Automated persistence/lifecycle evidence covers only current v3 state. Developme
 
 The tests prove project-scoped v3 persistence, stable datasource UUID + explicit schema identity, stale-source pruning without console creation, exact target re-resolution, cache target matching, source-key REUSE ownership, terminal lease release, shutdown gating, disposal, and immutable artifact delivery. Structural evidence verifies that the shipping adapter checks a matching cached console before constructing a replacement and carries lease release through the execution terminal callback. These lower-level fixtures still do not claim scheduler fairness or host-specific native console behavior.
 
+## Starter PostgreSQL fixture responsibility
+
+The nine ordinary IDEA DB scenarios and the bounded DataGrip DB scenario share
+`PostgreSqlStarterFixture.kt`: a pinned local pgJDBC profile is bound through actual Database
+Tools APIs in the separate IDE process, introspection must expose an explicit live `public`
+schema, and the persisted datasource UUID and driver reference must match. Host-specific
+mapper action, target chooser, preview/approval, native result, history and shutdown assertions
+remain in the individual scenarios. The profile is test infrastructure, not a user-required
+custom driver. Shared provisioning does not replace independent actual host execution evidence.
+The trust-backed ordinary fixture uses no interactive authentication; the restart test uses the same fixture in persistent credential mode, a scoped password-authenticated role with negative controls, and Linux KeePass plus reopened Database Tools readback. No-auth is not evidence of credential persistence.
+
 ## Separate DataGrip host evidence boundary
 
 #478 adds DataGrip as an explicit, independently visible host proof rather than reusing IDEA Ultimate evidence.
@@ -175,6 +209,26 @@ The tests prove project-scoped v3 persistence, stable datasource UUID + explicit
 `verifyPlugin` targets DataGrip 2026.3 independently of IDEA Ultimate 2026.3, with the minimum build raised to 263. The process layer uses `ZMyBatisDataGripStarterDriverE2ETest` through the separate `dataGripIntegrationTest` task and `Starter / Driver E2E (DataGrip)` CI job. P5 moved the bounded XML-only PostgreSQL DataGrip scenario to the native-result contract: stock MyBatis resolves the bound shape, the admitted value is materialized safely, and Database Tools presents `41` through its normal result surface rather than a zMyBatis prepared-result dialog. The host suite also retains service loading, typed no-datasource refusal, strict IDE-failure reporting and clean shutdown.
 
 DataGrip evidence is deliberately narrower than the IU PostgreSQL golden path. It does not prove Java annotation source behavior, IDEA-equivalent breadth of native Database Tools result/history behavior, every datasource/schema lifecycle case, every DBMS/dialect, or wider JetBrains host compatibility. A successful IU run cannot satisfy the DataGrip obligation, and a successful DataGrip run cannot widen Java-source or native-result capability claims beyond its XML-only scenario. Those gaps are explicit so a green `Test` context is not misrepresented as broader platform proof. `DataGripStarterDriverE2EContractTest` pins that bounded claim and the pinned PostgreSQL workflow prerequisite.
+
+## Test responsibility review (#582 / #580)
+
+The repository-wide source census and the targeted real-host improvements separate test layers
+rather than introducing a new test framework. The maintained decisions are:
+
+| Evidence responsibility | Decision and owner |
+|---|---|
+| Caller authority, dynamic SQL, mapping order, security and isolation | KEEP: independent stock oracle, `P2CallerAuthorityParityTest`, `P2RegisteredPathParityTest`, projection, Boolean/foreach and adversarial suites. A prepared-path comparison using a candidate-produced parameter object is conditional preparation evidence, not an independent caller oracle. |
+| Fixture registration, readiness and restart | CHANGE completed: shared Starter API fixture, distinct persistent SCRAM credential/reopen proof, independent IDEA/DataGrip process gates. |
+| Cancellation, result and history | CHANGE completed: independent server sequence and mutation-row observation, positive controls, fresh indexed result grid and approved-SQL metadata, complete regular-file history readback. These do not establish universal zero native calls, every console/session ownership path, or an automated visible-header renderer/history decoder. |
+| Scalar materialization | KEEP the bounded red-to-green regression corpus and original BIGINT control. Do not extend into exhaustive JDBC/DBMS/type-context equivalence; add cases only for a concrete product defect or explicit product contract change. |
+| Source-level wiring/lifecycle/privacy guards | KEEP as structural evidence, not runtime behavior: action/host, Starter isolation, console adapter/resource validity, coordinator and diagnostic/disposal guards. Do not replace or remove one without equivalent evidence of its maintained invariant. |
+| Potentially overlapping tests | KEEP pending proven redundancy. Primitive vs boxed caller declarations, independent vs conditional stock oracles, unit representation vs actual PostgreSQL and packaged-host delivery are distinct responsibilities. No deletion solely to reduce counts. |
+| Residual limitations | UNVERIFIED beyond maintained evidence: broad direct session ownership, UI header renderer, arbitrary history encoding, arbitrary type-context equivalence and exhaustive source-to-behavior equivalence. Not additional acceptance scope under this bounded audit. |
+
+The existing specialized Java-parser, Kotlin-boundary and PostgreSQL tasks retain their independent
+test ownership; the default Test task is not the sole runtime authority. The original source census
+is not a proof of every possible branch. Exact candidate gates and separate human release acceptance
+remain necessary. A green automated gate is not a release authorization.
 
 ## Other gates
 
@@ -217,9 +271,12 @@ authority.
 The root execution tests (`LeapExecutionInvocationCoordinatorTest`,
 `LeapExecutionCandidateCoordinatorTest`, and the project-fixture handoff tests) use the same
 `MyBatisInvocationContractFactory` as production. This prevents test-only legacy contracts from
-masking registered-path drift. P3/P4 are complete: nonzero ordered bindings are ordinary prepared
-backend input, while zero-binding/exact-text plans use the explicit native backend. Historical
-materializer tests are no longer execution-authority evidence.
+masking registered-path drift. P3/P4 established historical prepared-plan/session evidence. The
+shipping path now uses supported bound-value materialization and the same native text backend as
+zero-binding execution. `PreparedPlanSqlMaterializerTest` owns deterministic artifact representation;
+`NativePostgreSqlMaterializationRuntimeTest` owns bounded real PostgreSQL evidence, and the
+Starter suites independently own installed-plugin delivery. The retired prepared-result backend
+is not current execution authority.
 
 ## IDEA 2026.3 compatibility and console lifetime authority (2026.2.3 historical)
 

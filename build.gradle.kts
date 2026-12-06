@@ -15,6 +15,8 @@ import org.gradle.api.tasks.testing.Test
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
+import org.gradle.api.file.DirectoryProperty
+import java.util.zip.ZipFile
 
 plugins {
     id("java") // Java support
@@ -78,6 +80,85 @@ sourceSets {
         compileClasspath += sourceSets.main.get().output
         runtimeClasspath += sourceSets.main.get().output
     }
+}
+
+// Resolve the two credential proxy owners from the actual configured SDK, not from
+// a guessed Database Tools module name. Only integration-test compilation needs this.
+// This is a candidate owner lookup for the configured SDK layout, not a general plugin
+// descriptor/linkage resolver. The actual Driver registration and credential readback
+// on each exact SDK are the required runtime authority; a future layout must pass them.
+abstract class GenerateStarterCredentialModuleIds : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val databaseToolsLib: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val lib = databaseToolsLib.get().asFile
+        val jars = lib.walkTopDown().filter { it.isFile && it.extension == "jar" }.sortedBy { it.path }.toList()
+        val classNames = linkedMapOf(
+            "FIXTURE_DATABASE_CREDENTIALS_MODULE" to "com.intellij.database.access.DatabaseCredentials",
+            "FIXTURE_DATABASE_AUTH_PROVIDER_MODULE" to "com.intellij.database.dataSource.DatabaseCredentialsAuthProvider",
+        )
+        val matches = classNames.mapValues { mutableListOf<File>() }
+        val descriptors = mutableSetOf<String>()
+        var rootDescriptor = false
+        for (jar in jars) {
+            ZipFile(jar).use { zip ->
+                for ((key, className) in classNames) {
+                    if (zip.getEntry(className.replace('.', '/') + ".class") != null) {
+                        matches.getValue(key).add(jar)
+                    }
+                }
+                zip.entries().asSequence().filter { it.name.endsWith(".xml") }.forEach {
+                    descriptors.add(it.name.substringAfterLast('/'))
+                }
+                if (jar.parentFile == lib) {
+                    val entry = zip.getEntry("META-INF/plugin.xml")
+                    if (entry != null && zip.getInputStream(entry).bufferedReader().use {
+                            it.readText().contains("<id>com.intellij.database</id>")
+                        }) {
+                        rootDescriptor = true
+                    }
+                }
+            }
+        }
+        val declarations = classNames.map { (key, className) ->
+            val owners = matches.getValue(key)
+            check(owners.size == 1) { "Expected one SDK JAR for $className; found $owners" }
+            val jar = owners.single()
+            val owner = when {
+                jar.parentFile == lib.resolve("modules") -> {
+                    val module = jar.nameWithoutExtension
+                    check("$module.xml" in descriptors) { "SDK module descriptor missing for $module" }
+                    "com.intellij.database/$module"
+                }
+                jar.parentFile == lib && rootDescriptor -> "com.intellij.database"
+                else -> error("Unsupported SDK ownership layout for $className: $jar")
+            }
+            logger.lifecycle("ZMYBATIS_FIXTURE_CREDENTIAL_MODULE class=$className owner=$owner")
+            "internal const val $key = \"$owner\""
+        }
+        val output = outputDirectory.get().asFile.resolve("com/algorist/zMyBatis/e2e/GeneratedCredentialModuleIds.kt")
+        output.parentFile.mkdirs()
+        output.writeText(
+            "package com.algorist.zMyBatis.e2e\n\n" + declarations.joinToString("\n") + "\n",
+        )
+    }
+}
+
+val generateStarterCredentialModuleIds = tasks.register<GenerateStarterCredentialModuleIds>("generateStarterCredentialModuleIds") {
+    databaseToolsLib.set(intellijPlatform.platformPath.resolve("plugins/DatabaseTools/lib").toFile())
+    outputDirectory.set(layout.buildDirectory.dir("generated/sources/starterCredentialModules/kotlin"))
+}
+kotlin.sourceSets.named("integrationTest") {
+    kotlin.srcDir(generateStarterCredentialModuleIds.flatMap { it.outputDirectory })
+}
+tasks.named("compileIntegrationTestKotlin") {
+    dependsOn(generateStarterCredentialModuleIds)
 }
 
 val integrationTestImplementation = configurations.getByName("integrationTestImplementation") {
@@ -149,6 +230,8 @@ dependencies {
     }
 
     testImplementation(libs.junit)
+    // Test-only independent stock JDBC oracle; production dependency graph is unchanged.
+    testImplementation(libs.mybatis)
     testImplementation(platform(libs.jackson2Bom))
     testImplementation(platform(libs.jackson3Bom))
     testImplementation(platform(libs.otelBom))

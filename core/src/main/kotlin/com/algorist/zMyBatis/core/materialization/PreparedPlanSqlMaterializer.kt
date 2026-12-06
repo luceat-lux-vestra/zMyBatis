@@ -163,7 +163,7 @@ private object PostgreSqlPreparedPlanSqlMaterializer {
             is InputValue.Text ->
                 if (matchesStockBinding(binding, VARCHAR_SPEC, jdbcType)) {
                     postgreSqlTextLiteral(value.value)
-                        ?.let(BindingRenderResult::Ready)
+                        ?.let { BindingRenderResult.Ready("CAST($it AS ${VARCHAR_SPEC.postgreSqlType})") }
                         ?: BindingRenderResult.ValueUnsupported
                 } else {
                     BindingRenderResult.MetadataUnsupported
@@ -203,7 +203,10 @@ private object PostgreSqlPreparedPlanSqlMaterializer {
             return BindingRenderResult.MetadataUnsupported
         }
         return if (value in spec.minInteger!!..spec.maxInteger!!) {
-            BindingRenderResult.Ready(value.toString())
+            // PostgreSQL infers small integer literals as integer, even for JDBC
+            // Byte/Short/Long handlers. Preserve the stock wire type independently of context.
+            val literal = if (spec == INTEGER_SPEC) value.toString() else "CAST('$value' AS ${spec.postgreSqlType})"
+            BindingRenderResult.Ready(literal)
         } else {
             BindingRenderResult.ValueUnsupported
         }
@@ -216,7 +219,9 @@ private object PostgreSqlPreparedPlanSqlMaterializer {
     ): BindingRenderResult {
         val spec = DECIMAL_SPECS[jdbcType] ?: return BindingRenderResult.MetadataUnsupported
         return if (matchesStockBinding(binding, spec, jdbcType)) {
-            BindingRenderResult.Ready(literal)
+            // An integral DECIMAL literal can infer integer; fractional REAL/DOUBLE
+            // literals infer numeric. Keep the stock handler's PostgreSQL type.
+            BindingRenderResult.Ready("CAST('$literal' AS ${spec.postgreSqlType})")
         } else {
             BindingRenderResult.MetadataUnsupported
         }

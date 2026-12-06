@@ -45,7 +45,7 @@ import org.junit.Test
 
 class XmlMapperForeachPreparationTest {
     @Test
-    fun exactSelectBooleanComparisonFamilyMatchesStockAndRemainsUnexecutableWhenBound() {
+    fun exactSelectBooleanComparisonFamilyMatchesStockBindingOrderAndProvenance() {
         val parameters = listOf(parameter(0, "java.lang.Boolean", "enabled"), parameter(1, "long", "id"))
         val placements = listOf(
             "" to "",

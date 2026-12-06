@@ -181,7 +181,8 @@ source revisions and exact target.
 
 The shipping result path is `NativeConsoleSqlTextBackend` for both zero-binding and supported bound
 statements. Bound materialization begins only after stock MyBatis has produced the final SQL shape and
-ordered mappings. It must preserve binding order, apply tested literal representation/escaping rules,
+ordered mappings. It must preserve binding order and the proven PostgreSQL stock JDBC types independently of SQL
+context, apply tested literal representation/escaping rules,
 and fail typed for unsupported value/type/dialect/custom-TypeHandler shapes.
 
 The now-deleted P3 prepared backend remains historical platform evidence: IDEA 263 did not provide
