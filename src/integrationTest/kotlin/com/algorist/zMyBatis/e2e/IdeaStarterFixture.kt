@@ -196,6 +196,28 @@ internal object IdeaStarterFixture {
         )
     }
 
+    // Share the real Maven sample with human validation. Never copy local
+    // IDE metadata or build outputs into the disposable project.
+    fun copyAcceptanceProject(destination: Path): Path {
+        val root = pathOf("samples/manual-release-validation").toAbsolutePath()
+        copySampleProject(destination)
+        Files.copy(root.resolve("pom.xml"), destination.resolve("pom.xml"))
+        listOf("src", "db").forEach { directory ->
+            Files.walk(root.resolve(directory)).use { paths ->
+                paths.forEach { source ->
+                    val target = destination.resolve(root.relativize(source).toString())
+                    if (Files.isDirectory(source)) {
+                        Files.createDirectories(target)
+                    } else {
+                        target.parent?.let(Files::createDirectories)
+                        Files.copy(source, target)
+                    }
+                }
+            }
+        }
+        return destination
+    }
+
     fun copySampleProject(destination: Path): Path {
         require(Files.isDirectory(sampleProject)) { "Missing versioned E2E sample project: $sampleProject" }
 
