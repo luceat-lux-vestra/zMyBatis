@@ -25,7 +25,7 @@ internal const val POSTGRES_E2E_DRIVER_ID = "zmybatis-postgresql-fixture"
 internal const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis PostgreSQL fixture"
 internal const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
 internal const val POSTGRES_RESTART_USER = "zmybatis_restart"
-private const val POSTGRES_E2E_URL = "jdbc:postgresql://127.0.0.1:5432/zmybatis"
+internal const val POSTGRES_E2E_URL = "jdbc:postgresql://127.0.0.1:5432/zmybatis"
 
 // Test-only Driver proxies for the live datasource/schema model the shipping resolver reads.
 // Module ownership verified in actual IU-263.7307.353, CI 47512337981 / job 145650730783.
@@ -55,6 +55,7 @@ interface FixtureLocalDataSource {
     fun setDriverClass(driverClass: String)
     fun setUrlSmart(url: String)
     fun setUsername(username: String)
+    fun getUsername(): String?
     fun setAuthProviderId(authProviderId: String)
     fun getAuthProviderId(): String
     fun setPasswordStorage(storage: FixturePasswordStorage)
@@ -249,6 +250,18 @@ internal class PostgreSqlExecutionProbe private constructor(
     // A fresh scenario-specific sequence ties the result to this database.
     fun firstExecutionPredicate(): String = "$nextValue = 1"
 
+    // Both disposable roles may run the query. A wrong target must be observable,
+    // not merely rejected by a privilege difference.
+    fun grantExecutionTo(roles: List<String>) {
+        require(roles.isNotEmpty() && roles.distinct().size == roles.size &&
+            roles.all { it.matches(Regex("zmb_f_[a-z0-9_]+")) })
+        connect().use { connection ->
+            connection.createStatement().use {
+                it.execute("GRANT USAGE ON SEQUENCE $sequence TO ${roles.joinToString(", ")}")
+            }
+        }
+    }
+
     // Independent PostgreSQL Describe via the pinned driver, without executing
     // the approved SQL. The sentinel is checked separately before approval.
     fun assertColumnLabels(sql: String, expected: List<String>) {
@@ -388,7 +401,11 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     driverId: String = POSTGRES_E2E_DRIVER_ID,
     dataSourceName: String = POSTGRES_E2E_DATA_SOURCE_NAME,
     credential: RestartPostgreSqlCredential? = null,
+    username: String = "zmybatis",
+    requiredSchema: String = "public",
 ): String = withContext {
+    require(username.matches(Regex("[a-z][a-z0-9_]*")) && requiredSchema.matches(Regex("[a-z][a-z0-9_]*")))
+    require(credential == null || username == "zmybatis")
     val project = singleProject()
     val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
     val manager = utility(FixtureLocalDataSourceManagerUtility::class).getInstance(project)
@@ -413,8 +430,8 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
             setDatabaseDriver(configuredDriver)
             check(getDatabaseDriver().getId() == driverId)
             setDriverClass("org.postgresql.Driver")
-            setUrlSmart(if (credential == null) "$POSTGRES_E2E_URL?user=zmybatis" else POSTGRES_E2E_URL)
-            setUsername(if (credential == null) "zmybatis" else POSTGRES_RESTART_USER)
+            setUrlSmart(if (credential == null) "$POSTGRES_E2E_URL?user=$username" else POSTGRES_E2E_URL)
+            setUsername(if (credential == null) username else POSTGRES_RESTART_USER)
             setAuthProviderId(if (credential == null) "no-auth" else "user-pass")
             if (credential != null) {
                 setPasswordStorage(utility(FixturePasswordStorageUtility::class).valueOf("PERSIST"))
@@ -464,17 +481,17 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     println("ZMYBATIS_E2E_FIXTURE phase=introspection_completed result=${syncResult.asString}")
 
     val schemas = waitFor(
-        message = "fixture: live Database Tools model exposes one explicit public schema",
+        message = "fixture: live Database Tools model exposes one explicit $requiredSchema schema",
         timeout = 3.minutes,
         getter = {
             val sources = matchingDataSources()
             check(sources.size == 1) { "Fixture datasource identity changed during introspection" }
             utility(FixtureDasUtil::class).getSchemas(sources.single()).toList().map { it.getName() }
         },
-        checker = { names -> names.count { it == "public" } == 1 },
+        checker = { names -> names.count { it == requiredSchema } == 1 },
     )
-    assertEquals(1, schemas.count { it == "public" })
-    println("ZMYBATIS_E2E_FIXTURE phase=explicit_schema_ready schema=public")
+    assertEquals(1, schemas.count { it == requiredSchema })
+    println("ZMYBATIS_E2E_FIXTURE phase=explicit_schema_ready schema=$requiredSchema")
 
     // Verify real persisted driver binding and UUID as an independent readback,
     // not as a substitute for the live model and native execution assertions.

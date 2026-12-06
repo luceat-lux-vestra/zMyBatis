@@ -51,7 +51,10 @@ non-publishing, read-only cache and scope-specific evidence.
 Cold host evidence remains in routine; no third-party or other specialized
 claim is removed or reclassified by this document. The ledger must prove
 replacement coverage before removing any current required evidence.
-Real console UUID/schema is still an independent proof obligation. #591 RED
+The connection/schema discriminator candidate uses distinct datasource logins,
+a nondefault schema and server-side session_user/current_schema() readback.
+Actual native console/session object identity and reuse remain independent
+proof obligations; the new candidate is not yet runtime verified. #591 RED
 (unsaved Document/disk mutation) remains a required regression, #573/#592
 remain independent blockers and #561 is NO-GO.
 

@@ -26,15 +26,20 @@ and loaded version, not a digest of every installed binary.
 
 IDEA copies the versioned manual-release Maven project source/pom and checks
 the real dependency order entry plus annotation/mapper PSI; DataGrip uses an
-XML-only disposable project. Each host starts with no datasource, then
-configures one pinned real PostgreSQL datasource and reads its UUID, driver and
-explicit schema. A unique real sequence guards the diagnostic query and
-provides before/after execution counts and post-close verification; visible
-native tables are matched by exact matrix, not any-cell matches. Actual
-console UUID/schema, normal editor menu use, realistic user data, unsaved
-Document, multiple/reused consoles, and full product coverage remain #589
-migration obligations. Registry identity is not independent proof of console
-identity. Neither the synthetic query nor a diagnostic pass proves release readiness.
+XML-only disposable project. Each host starts with no datasource. The
+target-discrimination candidate provisions two pinned real PostgreSQL
+datasources with distinct disposable logins and one nondefault shared schema.
+Read back live UUID, login, driver, schema and persisted UUID; both logins can
+execute the sequence predicate, and independent JDBC controls confirm their
+default public schema and accessibility of the nondefault schema. The native
+result returns session_user and current_schema(), independently resolving the
+actual execution datasource UUID via the unique login mapping, not the
+requested datasource. A unique sequence proves exactly one invocation and
+post-close verification; the exact visible matrix must match all columns.
+Direct native console/session object identity, console reuse, normal editor
+menu, realistic user data, unsaved Document and full coverage remain pending.
+The new roles/schema and remote username getter require real host validation.
+Neither the synthetic query nor a diagnostic pass proves release readiness.
 
 ## Bounded local diagnostic
 

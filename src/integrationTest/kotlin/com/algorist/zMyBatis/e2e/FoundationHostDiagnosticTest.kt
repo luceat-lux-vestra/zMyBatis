@@ -10,6 +10,8 @@ import com.algorist.zMyBatis.e2e.foundation.RunMode
 import com.algorist.zMyBatis.e2e.foundation.Scenario
 import com.algorist.zMyBatis.e2e.foundation.SessionResources
 import com.algorist.zMyBatis.e2e.foundation.TargetIdentity
+import com.algorist.zMyBatis.e2e.foundation.ConnectionBinding
+import com.algorist.zMyBatis.e2e.foundation.observedExecutionTarget
 import com.algorist.zMyBatis.e2e.foundation.hostFromProductCode
 import com.algorist.zMyBatis.e2e.foundation.verifyFreshResult
 import com.intellij.driver.client.Driver
@@ -146,7 +148,7 @@ class FoundationHostDiagnosticTest {
                 session.coldRefusal(claims)
             },
             Scenario<StarterHostSession>("native-select", host, HostState.CONFIGURED,
-                setOf("exact-preview", "fresh-native-result"), setOf("post-close-execution")) { session, claims ->
+                setOf("exact-preview", "actual-connection-and-schema", "fresh-native-result"), setOf("post-close-execution")) { session, claims ->
                 session.nativeSelect(claims)
             },
         )
@@ -178,10 +180,12 @@ private class StarterHostSession private constructor(
     private val mapper: String,
     private val sql: String,
     private val probe: PostgreSqlExecutionProbe,
+    private val database: FoundationPostgreSqlTargetFixture,
     private val phases: FoundationPhases,
 ) : HostSession {
     private val processId = run.process.id
     private var target: TargetIdentity? = null
+    private var bindings: List<ConnectionBinding> = emptyList()
 
     private fun <T> inHost(action: Driver.() -> T): T {
         check(run.process.isAlive && run.process.id == processId) { "Host process changed or terminated" }
@@ -193,17 +197,28 @@ private class StarterHostSession private constructor(
         }
     }
 
-    private fun Driver.configuredTarget(): TargetIdentity {
+    private fun Driver.configuredBindings(): List<ConnectionBinding> {
+        val expectedUsers = mapOf(
+            POSTGRES_E2E_DATA_SOURCE_NAME to database.targetUser,
+            FOUNDATION_DECOY_SOURCE_NAME to database.decoyUser,
+        )
         val sources = utility(FixtureDbPsiFacadeUtility::class).getInstance(singleProject()).getDataSources()
-        val source = sources.single()
-        check(source.getName() == POSTGRES_E2E_DATA_SOURCE_NAME)
-        val delegate = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
-        val id = checkNotNull(delegate.getUniqueId())
-        check(delegate.getDatabaseDriver().getId() == POSTGRES_E2E_DRIVER_ID)
-        check(readPostgreSqlDataSourceId(projectDir) == id)
-        val schemas = utility(FixtureDasUtil::class).getSchemas(source).toList().map { it.getName() }
-        check(schemas.count { it == "public" } == 1)
-        return TargetIdentity(id, "public")
+        check(sources.size == expectedUsers.size && sources.map { it.getName() }.toSet() == expectedUsers.keys) {
+            "Expected exactly the selected and decoy Database Tools sources"
+        }
+        return sources.map { source ->
+            val delegate = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
+            val id = checkNotNull(delegate.getUniqueId())
+            val user = checkNotNull(delegate.getUsername())
+            check(user == expectedUsers.getValue(source.getName())) { "Datasource login mapping changed" }
+            check(delegate.getDatabaseDriver().getId() == POSTGRES_E2E_DRIVER_ID)
+            check(readPostgreSqlDataSourceId(projectDir, dataSourceName = source.getName()) == id)
+            val schemas = utility(FixtureDasUtil::class).getSchemas(source).toList().map { it.getName() }
+            check(schemas.count { it == database.schema } == 1) { "Explicit nondefault schema unavailable" }
+            ConnectionBinding(id, user)
+        }.sortedBy { it.datasourceId }.also { observed ->
+            check(observed.map { it.datasourceId }.distinct().size == expectedUsers.size)
+        }
     }
 
     override fun observeState(): HostState = inHost {
@@ -216,7 +231,7 @@ private class StarterHostSession private constructor(
             check(sources.isEmpty()) { "Cold session already has a datasource" }
             HostState.NO_TARGET
         } else {
-            check(configuredTarget() == target) { "Configured datasource identity changed" }
+            check(configuredBindings() == bindings) { "Configured datasource identity changed" }
             val settings = service(ZMyBatisSettingsRemote::class)
             check(!settings.getAutoFormatSql() && settings.getSqlPreview())
             HostState.CONFIGURED
@@ -231,9 +246,17 @@ private class StarterHostSession private constructor(
                 setAutoFormatSql(false)
                 setSqlPreview(true)
             }
-            val id = preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
-            target = TargetIdentity(id, "public")
-            check(configuredTarget() == target)
+            val id = preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir,
+                username = database.targetUser, requiredSchema = database.schema)
+            val decoyId = preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir,
+                dataSourceName = FOUNDATION_DECOY_SOURCE_NAME, username = database.decoyUser,
+                requiredSchema = database.schema)
+            check(id != decoyId) { "Independent datasource identities required" }
+            bindings = configuredBindings()
+            check(bindings.contains(ConnectionBinding(id, database.targetUser)))
+            check(bindings.contains(ConnectionBinding(decoyId, database.decoyUser)))
+            target = TargetIdentity(id, database.schema)
+            println("ZMYBATIS_FOUNDATION_TARGET expected_id=$id decoy_id=$decoyId schema=${database.schema}")
         }
         phases.mark("target_ready")
     }
@@ -267,7 +290,7 @@ private class StarterHostSession private constructor(
         claims.afterClose("post-close-execution") { probe.assertExecutedOnce() }
         inHost {
             val expectedTarget = checkNotNull(target)
-            val expected = listOf(listOf("731"))
+            val expected = listOf(listOf("731", database.targetUser, database.schema))
             val before = visibleResults()
             val executionsBefore = probe.executionCount()
             check(executionsBefore == 0L && expected !in before)
@@ -277,13 +300,13 @@ private class StarterHostSession private constructor(
             }
             check(executionFailure() == null)
             val list = ui.popup().list()
-            list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+            list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = true)
             list.setFocus()
             list.keyboard { right() }
-            waitFor("explicit public schema", timeout = 3.minutes) {
-                ui.popups().list().lastOrNull()?.hasText("public") == true
+            waitFor("explicit nondefault schema", timeout = 3.minutes) {
+                ui.popups().list().lastOrNull()?.hasText(database.schema) == true
             }
-            ui.popups().list().last().waitOneText("public").click()
+            ui.popups().list().last().waitOneText(database.schema).click()
             claims.observe("exact-preview") {
                 ui.dialog(title = "zMyBatis — SQL Preview") {
                     check(textArea().text.trim() == sql) { "Preview does not match independently constructed SQL" }
@@ -291,18 +314,27 @@ private class StarterHostSession private constructor(
                     button("Execute").click()
                 }
             }
-            claims.observe("fresh-native-result") {
-                waitFor("exact native result or explicit refusal", timeout = 2.minutes) {
-                    executionFailure() != null || try {
-                        visibleResults().count { it == expected } == 1
-                    } catch (_: com.intellij.driver.sdk.WaitForException) {
-                        false
-                    }
+            waitFor("native result or explicit refusal", timeout = 2.minutes) {
+                executionFailure() != null || try {
+                    visibleResults().any { matrix -> matrix.any { it.firstOrNull() == "731" } }
+                } catch (_: com.intellij.driver.sdk.WaitForException) {
+                    false
                 }
-                check(executionFailure() == null) { "Product refused native execution" }
-                // Registry identity + unique DB sequence prove this configured fixture;
-                // actual native console UUID/schema readback remains a separate migration obligation.
-                verifyFreshResult(expectedTarget, configuredTarget(), expected, before, visibleResults(),
+            }
+            check(executionFailure() == null) { "Product refused native execution" }
+            val after = visibleResults()
+            val result = after.filter { matrix -> matrix.any { it.firstOrNull() == "731" } }.single()
+            val row = result.single()
+            check(row.size == 3 && row[0] == "731") { "Expected one three-column execution witness" }
+            val actualTarget = observedExecutionTarget(configuredBindings(), row[1], row[2])
+            claims.observe("actual-connection-and-schema") {
+                check(actualTarget == expectedTarget) {
+                    "Wrong native execution connection/schema: expected $expectedTarget, observed $actualTarget"
+                }
+                println("ZMYBATIS_FOUNDATION_EXECUTION_TARGET datasource_id=${actualTarget.datasourceId} schema=${actualTarget.schema}")
+            }
+            claims.observe("fresh-native-result") {
+                verifyFreshResult(expectedTarget, actualTarget, expected, before, after,
                     executionsBefore, probe.executionCount())
                 probe.assertExecutedOnce()
                 ui.waitForNoOpenedDialogs()
@@ -337,9 +369,14 @@ private class StarterHostSession private constructor(
             phases.mark("fixture_begin")
             val projectDir = Files.createDirectory(tempDir.resolve("project"))
             if (host == Host.IDEA) copyMavenFixture(projectDir)
+            val database = FoundationPostgreSqlTargetFixture.create()
+            resources.ownFixture { database.close(); phases.mark("fixture_closed") }
             val probe = PostgreSqlExecutionProbe.create()
-            resources.ownFixture { probe.close(); phases.mark("fixture_closed") }
-            val sql = "SELECT 731 AS RESULT_VALUE WHERE ${probe.firstExecutionPredicate()}"
+            resources.ownFixture { probe.close() }
+            probe.grantExecutionTo(listOf(database.targetUser, database.decoyUser))
+            val sql = "SELECT 731 AS RESULT_VALUE, CAST(session_user AS text) AS LOGIN_ID, " +
+                "CAST(current_schema() AS text) AS SCHEMA_ID WHERE ${probe.firstExecutionPredicate()}"
+            database.verifyIndependentControls()
             val mapper = if (host == Host.IDEA) "src/main/resources/mappers/FoundationProbeMapper.xml" else "FoundationProbeMapper.xml"
             Files.writeString(projectDir.resolve(mapper), """
                 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
@@ -398,7 +435,7 @@ private class StarterHostSession private constructor(
                 }
                 actual
             }
-            return StarterHostSession(host, observed, started, projectDir, mapper, sql, probe, phases)
+            return StarterHostSession(host, observed, started, projectDir, mapper, sql, probe, database, phases)
         }
 
         private fun dataGripContext(archive: Path, projectDir: Path): IDETestContext {
