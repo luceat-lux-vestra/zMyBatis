@@ -31,7 +31,6 @@ import com.intellij.driver.sdk.waitForIndicators
 import com.intellij.ide.starter.driver.engine.runIdeWithDriver
 import com.intellij.ide.starter.runner.IDECommandLine
 import com.intellij.ide.starter.runner.IDERunContext
-import com.intellij.ide.starter.runner.Starter
 import com.intellij.ide.starter.runner.openTestCaseProject
 import com.intellij.platform.testFramework.teamCity.TeamCityReporter.SyntheticTestKind
 import com.intellij.openapi.util.SystemInfo
@@ -42,7 +41,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInfo
-import org.junit.jupiter.api.fail
 import org.junit.jupiter.api.io.TempDir
 import org.postgresql.Driver as PostgreSqlDriver
 import java.nio.file.Files

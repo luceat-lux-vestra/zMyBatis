@@ -511,9 +511,12 @@ jobs:
                "E2E_RESULT: ${{ needs.starterDriver.result }}",
                "E2E_REQUIRED:",
            )), failures)
-    idea_e2e_source = (
-        REPO_ROOT / "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/ZMyBatisStarterDriverE2ETest.kt"
-    ).read_text(encoding="utf-8")
+    idea_e2e_dir = REPO_ROOT / "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e"
+    idea_fixture_source = (idea_e2e_dir / "IdeaStarterFixture.kt").read_text(encoding="utf-8")
+    idea_e2e_sources = [
+        (idea_e2e_dir / name).read_text(encoding="utf-8")
+        for name in ("ZMyBatisStarterDriverE2ETest.kt", "ZMyBatisSharedPostgreSqlE2ETest.kt")
+    ]
     datagrip_e2e_source = (
         REPO_ROOT / "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/ZMyBatisDataGripStarterDriverE2ETest.kt"
     ).read_text(encoding="utf-8")
@@ -531,7 +534,16 @@ jobs:
                'test "$actual_sha256" = "$EXPECTED_CANDIDATE_SHA256"',
                'echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact" >> "$GITHUB_ENV"',
            ))
-           and "ZMYBATIS_E2E_PLUGIN_ARCHIVE" in idea_e2e_source
+           and 'System.getenv("ZMYBATIS_E2E_PLUGIN_ARCHIVE")' in idea_fixture_source
+           and "PluginConfigurator(this).installPluginFromPath(pluginArchive)" in idea_fixture_source
+           and "fun starterContext(" in idea_fixture_source
+           and all(
+               "import com.algorist.zMyBatis.e2e.IdeaStarterFixture.starterContext" in source
+               and "val context = starterContext(" in source
+               and "installPluginFromPath(" not in source
+               and "ZMYBATIS_E2E_PLUGIN_ARCHIVE" not in source
+               for source in idea_e2e_sources
+           )
            and "ZMYBATIS_E2E_PLUGIN_ARCHIVE" in datagrip_e2e_source,
            failures)
     classifier_source = (POLICY_DIR / "classify_qodana_scope.py").read_text(encoding="utf-8")

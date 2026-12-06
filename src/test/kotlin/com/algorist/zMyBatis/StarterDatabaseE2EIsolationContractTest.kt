@@ -344,14 +344,44 @@ class StarterDatabaseE2EIsolationContractTest {
                 !e2e.contains("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(") &&
                 !e2e.contains("fun registeredActionSelectsTargetDatabaseIdVariant("),
         )
+        // Match the entire thin method body, not a file-wide presence of helper strings.
+        // A deleted call, swapped probe, or different mapper must fail the structural guard.
+        val expectedCalls = mapOf(
+            "registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools" to listOf(
+                "claim = \"zero_binding\",",
+                "mapper = \"Query.xml\",",
+                "statementLine = 2,",
+                "expectedSql = zeroSql,",
+                "expectedValue = \"7\",",
+                "probe = checkNotNull(zeroProbe),",
+            ),
+            "registeredActionSelectsTargetDatabaseIdVariant" to listOf(
+                "claim = \"database_id\",",
+                "mapper = \"PostgreSqlDatabaseIdQuery.xml\",",
+                "statementLine = 3,",
+                "expectedSql = variantSql,",
+                "expectedValue = \"2620\",",
+                "probe = checkNotNull(variantProbe),",
+            ),
+        )
+        expectedCalls.forEach { (method, arguments) ->
+            val signature = "fun $method() {"
+            val body = shared.substringAfter(signature, "").substringBefore("\n    }")
+                .lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+            assertTrue(
+                "$method must execute its own complete claim",
+                body == listOf("executeReadOnlyClaim(") + arguments + ")",
+            )
+        }
         assertTrue(
             "both claims must use the real registered action, explicit schema, exact preview, fresh native result and server-side execution proof",
-            shared.contains("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(") &&
                 shared.contains("invokeAction(\"zMyBatis.Execute\"") &&
                 shared.contains("waitOneText(\"public\")") &&
                 shared.contains("assertEquals(expectedSql, textArea().text.trim()") &&
                 shared.contains("TableResultView") &&
                 shared.contains("it.component.isShowing()") &&
+                shared.contains(".filter { grid -> grid.values.any { row -> row.values.any { it.trim() == expectedValue } } }") &&
+                shared.contains(".singleOrNull()") &&
                 shared.contains("stale visible native result must not satisfy a new claim") &&
                 shared.contains("probe.assertNotExecuted()") &&
                 shared.contains("probe.assertExecutedOnce()") &&

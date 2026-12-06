@@ -31,8 +31,10 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
@@ -45,6 +47,7 @@ import kotlin.time.Duration.Companion.seconds
 
 /** The shared environment is class-owned; each test independently proves a real new query. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.MethodName::class)
 @Execution(ExecutionMode.SAME_THREAD)
 @Isolated
 class ZMyBatisSharedPostgreSqlE2ETest {
@@ -195,7 +198,12 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             }
             waitFor("fresh native result for $claim", timeout = 2.minutes) {
                 try {
-                    val rows = visibleNativeResults().singleOrNull()
+                    // An unrelated visible result from a preceding claim is allowed.
+                    // Multiple matching grids still fail closed; the pre-action guard and
+                    // the server-side execution sentinel independently reject stale proof.
+                    val rows = visibleNativeResults()
+                        .filter { grid -> grid.values.any { row -> row.values.any { it.trim() == expectedValue } } }
+                        .singleOrNull()
                     rows?.size == 1 && rows.values.single().size == 1 &&
                         rows.values.single().values.single().trim() == expectedValue
                 } catch (_: com.intellij.driver.sdk.WaitForException) {
@@ -260,7 +268,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             try {
                 block()
             } catch (error: Throwable) {
-                if (failure == null) failure = error else failure?.addSuppressed(error)
+                if (failure == null) failure = error else failure.addSuppressed(error)
             }
         }
         val started = run
