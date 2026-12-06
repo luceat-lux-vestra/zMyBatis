@@ -82,6 +82,12 @@ sourceSets {
     }
 }
 
+// Shared test-only session contract: ordinary unit controls need no Starter runtime,
+// while the real host adapters compile against the same source, never the product artifact.
+val e2eFoundationSources = layout.projectDirectory.dir("src/e2eFoundation/kotlin")
+kotlin.sourceSets.named("test") { kotlin.srcDir(e2eFoundationSources) }
+kotlin.sourceSets.named("integrationTest") { kotlin.srcDir(e2eFoundationSources) }
+
 // Resolve the two credential proxy owners from the actual configured SDK, not from
 // a guessed Database Tools module name. Only integration-test compilation needs this.
 // This is a candidate owner lookup for the configured SDK layout, not a general plugin
