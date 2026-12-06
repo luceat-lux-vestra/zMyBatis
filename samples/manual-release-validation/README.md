@@ -173,6 +173,13 @@ The historical method names `unsupportedVarchar` and `unsupportedTwoBigints` are
 make regression from the old materializer envelope obvious. A refusal solely because the value is
 VARCHAR or because there is more than one binding is a **BLOCKER**.
 
+The ordinary `CustomerMapper.findAll` sample reproduces #573's reported
+`resultMap` / `SELECT * FROM customers` shape with disposable customer rows.
+The first #589 packaged journey additionally exercises repeated results and
+an unsaved predicate edit while checking the original mapper editor state.
+This is an acceptance target, not a statement that #573 is fixed or that all
+console-state variants are covered.
+
 ## 5. Promoted 1.0 parity inventory
 
 These were the historical R01-R05 reconciliation fixtures. They are now normal supported acceptance

@@ -1,7 +1,7 @@
 package com.algorist.zMyBatis.e2e
 
 import com.algorist.zMyBatis.e2e.IdeaStarterFixture.assertLoadedZMyBatisCandidate
-import com.algorist.zMyBatis.e2e.IdeaStarterFixture.copySampleProject
+import com.algorist.zMyBatis.e2e.IdeaStarterFixture.copyAcceptanceProject
 import com.algorist.zMyBatis.e2e.IdeaStarterFixture.starterContext
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.impl.RefWrapper
@@ -55,6 +55,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private lateinit var projectDir: Path
     private lateinit var dataSourceId: String
     private lateinit var processId: String
+    private var customerData: CustomerJourneyData? = null
     private var zeroProbe: PostgreSqlExecutionProbe? = null
     private var variantProbe: PostgreSqlExecutionProbe? = null
     private lateinit var zeroSql: String
@@ -80,7 +81,8 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 val jar = Path.of(type.protectionDomain.codeSource.location.toURI()).fileName
                 println("ZMYBATIS_E2E_STARTER_CLASS type=${type.simpleName} artifact=$jar")
             }
-            projectDir = copySampleProject(tempDir.resolve("shared-postgresql-project"))
+            projectDir = copyAcceptanceProject(tempDir.resolve("shared-postgresql-project"))
+            customerData = CustomerJourneyData.create(projectDir.resolve("db/init.sql"))
             val zero = PostgreSqlExecutionProbe.create().also { zeroProbe = it }
             val variant = PostgreSqlExecutionProbe.create().also { variantProbe = it }
             // One real sequence per logical claim prevents a stale result from manufacturing PASS.
@@ -113,6 +115,9 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 waitForIndicators(5.minutes)
                 phase("indicators_ready")
                 assertLoadedZMyBatisCandidate()
+                phase("maven_import_begin")
+                importAcceptanceMavenProject(projectDir)
+                phase("maven_import_ready")
                 service(ZMyBatisSettingsRemote::class).apply {
                     setAutoFormatSql(false)
                     setSqlPreview(true)
@@ -127,6 +132,20 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             runCatching { closeSharedFixture() }.exceptionOrNull()?.let(failure::addSuppressed)
             throw failure
         }
+    }
+
+    @Test
+    fun ordinaryCustomerMapperExecutesRepeatedlyWithoutChangingEditor() {
+        val started = checkNotNull(run)
+        assertTrue(started.process.isAlive)
+        assertEquals(processId, started.process.id)
+        check(CommonScope.scopeForProcesses === CommonScope.perClassSupervisorScope)
+        started.driver.withContext {
+            assertSharedBoundary()
+            executeCustomerJourney(projectDir, checkNotNull(customerData)) { visibleNativeResults() }
+            assertSharedBoundary()
+        }
+        println("ZMYBATIS_E2E_JOURNEY claim=customer_mapper process=$processId result=PASS")
     }
 
     @Test
@@ -290,6 +309,9 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         variantProbe = null
         attempt { zero?.close() }
         attempt { variant?.close() }
+        val data = customerData
+        customerData = null
+        attempt { data?.close() }
         failure?.let { throw it }
     }
 }

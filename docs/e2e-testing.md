@@ -74,6 +74,27 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
 
 No production method exists solely for this harness. The process database stack uses only pinned pgJDBC on the `integrationTestImplementation` graph; before IDE startup, the test copies that JAR into the isolated Starter config and records it as a local Driver Files library. The ordinary IDEA and DataGrip database scenarios use `PostgreSqlStarterFixture` to register the pinned driver and a real datasource through Database Tools APIs, perform initial introspection, require the live explicit `public` schema, and verify the persisted driver reference and datasource UUID. The IDEA restart scenario uses the same API fixture with an explicitly persistent Database Tools credential and a disposable non-superuser PostgreSQL role whose host authentication requires SCRAM. It independently rejects wrong and missing passwords, checks correct-role queries before and after IDE restart, and verifies both persistent credential readback and the exact datasource identity. The ordinary trust-backed no-auth fixture does not prove credential persistence. The shipping datasource/schema chooser and downstream native result/history assertions remain product evidence, not fixture setup substitutes. No H2-specific cold-datasource/introspection harness participates in #448 evidence.
 
+### Ordinary customer mapper journey (#589, first implementation)
+
+The existing class-owned PostgreSQL process additionally copies the real Maven
+`samples/manual-release-validation` POM, source tree and DB seed, imports the
+Maven project and verifies its declared MyBatis library order entry. It opens
+`CustomerMapper.xml` and invokes the actual editor context-menu action for
+the ordinary `resultMap` / `SELECT * FROM customers` statement. The first
+execution selects the real datasource and explicit public schema; repeated
+execution and an unsaved WHERE edit must produce fresh exact native matrices
+from independently changed PostgreSQL data, without another target chooser.
+The mapper's text, selection, caret, active/open file identities, unsaved
+flag and disk content must remain unchanged across each execution. The edit
+is restored after assertions. The test creates and drops the sample
+tables in the disposable database, rejects pre-existing fixture tables, and
+reuses the same IDE/datasource as the two existing shared claims. One new
+named journey, no new scenario launch. It does not yet independently prove
+exact console identity, no-console inventory, per-query server execution
+count, open/closed console variants, Java PSI class resolution or actual IDE
+focus owner; those remain #589 acceptance obligations. Runtime evidence
+requires exact-head CI.
+
 ### Separate DataGrip host scenarios
 
 `ZMyBatisDataGripStarterDriverE2ETest` is a separate host proof against DataGrip 2026.3. It never treats the IDEA Ultimate suite as DataGrip evidence.
@@ -142,7 +163,7 @@ its normal private CI log:
 
 No new data-source contents, SQL, license values or filesystem paths are printed
 by these markers. Neither diagnostic stream substitutes for exact packaged
-artifact identity, required tests, or Merge Gate. No task exclusion or performance benefit is claimed by instrumentation alone. #585's combined no-database scenario changes only the process grouping of three existing claims; #587 additionally shares one IDE, project and real datasource between the two read-only JUnit claims; the class uses stable method-name ordering (zero-binding before databaseId), with no semantic order dependency. All other scenario process boundaries and initial readiness remain independent. The shared class logs inclusive setup/body/teardown phases under `sharedPostgreSqlReadOnly`, and per-method `ZMYBATIS_E2E_SHARED` claim records are nested observations (not additive). Each source has a distinct mapper namespace, explicit datasource/schema chooser, exact approved SQL and single-cell native result selected uniquely by the expected value (unrelated visible prior results are allowed), plus an independent PostgreSQL sequence sentinel checked before approval and after execution to reject stale results. The default databaseId variant cannot satisfy the exact preview/result. Real class-scope ownership is checked before launch; resolved Starter module versions and loaded framework artifact basenames are logged for provenance. The initial readiness contract is unchanged, and each method verifies the shared live project, datasource UUID, pinned driver, schema, settings and idle/dialog boundary. Normal class cleanup remains active. No general sharing guarantee is inferred from this pilot.
+artifact identity, required tests, or Merge Gate. No task exclusion or performance benefit is claimed by instrumentation alone. #585's combined no-database scenario changes only the process grouping of three existing claims; #587 established one IDE, project and real datasource shared between two read-only JUnit claims; #589 adds the ordinary customer journey in that same process, using the real Maven acceptance project. The class uses stable method-name ordering, with the customer journey first; the two original claims retain independent sentinels. All other scenario process boundaries and initial readiness remain independent. The shared class logs inclusive setup/body/teardown phases under `sharedPostgreSqlReadOnly`, and per-method `ZMYBATIS_E2E_SHARED` claim records are nested observations (not additive). Each source has a distinct mapper namespace, explicit datasource/schema chooser, exact approved SQL and single-cell native result selected uniquely by the expected value (unrelated visible prior results are allowed), plus an independent PostgreSQL sequence sentinel checked before approval and after execution to reject stale results. The default databaseId variant cannot satisfy the exact preview/result. Real class-scope ownership is checked before launch; resolved Starter module versions and loaded framework artifact basenames are logged for provenance. The initial readiness contract is unchanged, and each method verifies the shared live project, datasource UUID, pinned driver, schema, settings and idle/dialog boundary. Normal class cleanup remains active. No general sharing guarantee is inferred from this pilot.
 
 ## CI evidence
 

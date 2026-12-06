@@ -332,10 +332,10 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         val build = source("build.gradle.kts")
         assertTrue(
-            "shared read-only cohort must retain two separate JUnit claims, one class-owned launch and one actual datasource setup",
+            "shared cohort must retain two original claims and one customer journey, one class-owned launch and one actual datasource setup",
             shared.contains("@TestInstance(TestInstance.Lifecycle.PER_CLASS)") &&
                 shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
-                shared.split("@Test\n").size - 1 == 2 &&
+                shared.split("@Test\n").size - 1 == 3 &&
                 shared.split(".runIdeWithDriver()").size - 1 == 1 &&
                 shared.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 1 &&
                 shared.contains("CommonScope.scopeForProcesses === CommonScope.perClassSupervisorScope") &&
@@ -343,6 +343,25 @@ class StarterDatabaseE2EIsolationContractTest {
                 build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest\")") &&
                 !e2e.contains("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(") &&
                 !e2e.contains("fun registeredActionSelectsTargetDatabaseIdVariant("),
+        )
+        val journey = source("src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/CustomerJourneyFixture.kt")
+        val customerMapper = source("samples/manual-release-validation/src/main/resources/mappers/CustomerMapper.xml")
+        assertTrue(
+            "the real sample journey must execute through the existing shared process and Maven fixture",
+            shared.contains("copyAcceptanceProject(") &&
+                shared.contains("importAcceptanceMavenProject(projectDir)") &&
+                shared.contains("fun ordinaryCustomerMapperExecutesRepeatedlyWithoutChangingEditor()") &&
+                shared.contains("executeCustomerJourney(projectDir, checkNotNull(customerData))") &&
+                shared.contains("attempt { data?.close() }") &&
+                customerMapper.contains("resultMap=\"CustomerResultMap\"") &&
+                customerMapper.contains("SELECT * FROM customers") &&
+                journey.contains("importMavenProject()") &&
+                journey.contains("findMenuItemByText(\"Execute (zMyBatis)\")") &&
+                journey.contains("assertEquals(before, mapperEditorState(projectDir)") &&
+                journey.contains("execute(CUSTOMER_SQL, initial, selectTarget = true, unsaved = false)") &&
+                journey.contains("execute(CUSTOMER_SQL, changed, selectTarget = false, unsaved = false)") &&
+                journey.contains("execute(EDITED_SQL, editedRows, selectTarget = false, unsaved = true)") &&
+                journey.contains("previous native result cannot certify this invocation"),
         )
         // Match the entire thin method body, not a file-wide presence of helper strings.
         // A deleted call, swapped probe, or different mapper must fail the structural guard.
