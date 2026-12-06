@@ -1,6 +1,6 @@
 # CI-first host session foundation (zMyBatis #590)
 
-Status: implementation candidate, local diagnostic adapter source only. No
+Status: implementation candidate, local and manual targeted diagnostic route. No
 authoritative workflow or release cutover. The existing routine tasks and
 required evidence remain unchanged until replacement proof is complete.
 
@@ -45,14 +45,38 @@ ZMYBATIS_E2E_CANDIDATE_SHA256 and ZMYBATIS_FOUNDATION_SCENARIOS
     ./gradlew -PzmybatisE2eTaskTiming=true ideaFoundationDiagnostic
     ./gradlew -PzmybatisE2eTaskTiming=true dataGripFoundationDiagnostic
 
-Only these new local diagnostic tasks select the new class. They fail on
-GitHub Actions, never use task-cache/up-to-date evidence, and are excluded
-from Kover's default check graph. No workflow invokes them. The plugin Gradle
+Only these diagnostic tasks select the new class. They never use task-cache/up-to-date
+results and are excluded from Kover's default check graph. GitHub Actions can
+invoke them only from the explicit exact-SHA manual E2E dispatch route. The plugin Gradle
 task graph may still invoke buildPlugin; measure and verify actual graph before
 claiming reuse or excluding dependencies. The explicit archive—not a newly
 built fallback—is installed by Starter. Logs separate context/activation,
 launch, ready, Maven, target, scenario body and cleanup; targeted success
 markers are separate from authoritative routine evidence.
+
+## Bounded manual CI diagnostic
+
+Use the existing non-publishing e2e-main.yml workflow on the candidate branch.
+Select one host, explicit scenario IDs and the full branch commit SHA.
+Example (from a checkout of the candidate branch):
+
+    gh workflow run e2e-main.yml --ref "$(git branch --show-current)" \
+      -f diagnostic_host=IDEA \
+      -f diagnostic_scenarios=cold-refusal,native-select \
+      -f diagnostic_expected_sha="$(git rev-parse HEAD)"
+
+Use DATAGRIP for its independently selected run. The route validator rejects
+non-dispatch events, unexpected hosts/callers, stray routine inputs, invalid
+or duplicate scenario IDs and mismatched dispatch/checkout/expected SHA.
+The scenario registry rejects unknown IDs. The selected existing host job
+builds its exact candidate, retains read-only Gradle cache behavior,
+runs only the targeted host task, skips restart-only setup and legacy suite
+work, and uploads separate foundation-targeted evidence with scope and hash.
+The workflow validates the actual terminal report. Routine/manual without
+diagnostic inputs, PR validation and main cache prime retain existing routes.
+Neither targeted result is authoritative Merge Gate or release evidence.
+No claim that the platform Gradle plugin avoids a redundant build task until
+its actual graph and timing are inspected.
 
 ## Pending cutover
 

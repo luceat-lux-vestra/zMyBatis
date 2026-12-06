@@ -1,4 +1,5 @@
 name: E2E main / manual
+run-name: E2E ${{ inputs.diagnostic_host || 'routine' }} ${{ github.sha }}
 
 on:
   # Same trusted-main cache owner as manual E2E; only actual Gradle inputs
@@ -18,6 +19,20 @@ on:
       - '.github/workflows/java-lts.yml'
       - '.github/workflows/build.yml'
   workflow_dispatch:
+    inputs:
+      diagnostic_host:
+        description: "Routine (both hosts) or a single targeted host"
+        type: choice
+        options: [routine, IDEA, DATAGRIP]
+        default: routine
+      diagnostic_scenarios:
+        description: "Targeted only: explicit comma-separated scenario IDs"
+        type: string
+        default: ''
+      diagnostic_expected_sha:
+        description: "Targeted only: exact 40-character branch commit SHA"
+        type: string
+        default: ''
 
 permissions:
   actions: read
@@ -38,3 +53,6 @@ jobs:
       candidate_sha: ''
       candidate_version: ''
       candidate_sha256: ''
+      diagnostic_host: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostic_host != 'routine' && inputs.diagnostic_host || '' }}
+      diagnostic_scenarios: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostic_scenarios || '' }}
+      diagnostic_expected_sha: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostic_expected_sha || '' }}

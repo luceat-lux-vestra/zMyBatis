@@ -102,7 +102,13 @@ private data class DiagnosticInput(val archive: Path, val candidate: Candidate, 
             requireNotNull(System.getenv(name)?.takeIf(String::isNotBlank)) { "Missing explicit diagnostic input: $name" }
 
         fun read(): DiagnosticInput {
-            check(System.getenv("GITHUB_ACTIONS") != "true") { "Local-only diagnostic; not an authoritative CI path" }
+            if (System.getenv("GITHUB_ACTIONS") == "true") {
+                check(System.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" &&
+                    System.getenv("GITHUB_WORKFLOW_REF").orEmpty().substringBefore('@').endsWith("/.github/workflows/e2e-main.yml") &&
+                    System.getenv("ZMYBATIS_FOUNDATION_DIAGNOSTIC") == "manual" &&
+                    System.getenv("ZMYBATIS_FOUNDATION_EXPECTED_SHA")?.let { it.matches(Regex("[0-9a-f]{40}")) && it == System.getenv("GITHUB_SHA") } == true
+                ) { "Targeted diagnostic requires exact manual E2E dispatch" }
+            }
             val archive = Path.of(required("ZMYBATIS_E2E_PLUGIN_ARCHIVE"))
             require(archive.isAbsolute && Files.isRegularFile(archive))
             val candidate = Candidate(required("ZMYBATIS_E2E_CANDIDATE_VERSION"), required("ZMYBATIS_E2E_CANDIDATE_SHA256"))

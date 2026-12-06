@@ -862,7 +862,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
     )
     expect("main push seed matches exact Gradle input allowlist", actual == expected, failures)
     expect("main/manual E2E uses a single isolated resolver without user version input",
-           "  workflow_dispatch:\n\npermissions:" in caller
+           "  workflow_dispatch:\n    inputs:" in caller
            and "  pull_request:" not in caller and "  workflow_call:" not in caller
            and caller.count("uses: ./.github/workflows/java-lts.yml") == 1
            and "    needs: javaLts" in caller
@@ -932,9 +932,8 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
                for step in (
                    "Resolve exact validation candidate",
                    "Install ARM64 EGL runtime for IntelliJ Skiko",
-                   "Run Starter / Driver E2E",
                )
-           ), failures)
+           ) and "      - name: Run Starter / Driver E2E\n        if: ${{ github.event_name != 'push' && inputs.diagnostic_host == '' }}" in workflow, failures)
 
     expect("E2E failure diagnostics never archive the full IDE test tree",
            "\n            out/ide-tests/tests\n" not in workflow, failures)
@@ -943,6 +942,33 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            and "out/ide-tests/tests/**/screenshots/**" in workflow,
            failures)
 
+
+
+
+def check_targeted_e2e_route(failures: list[str]) -> None:
+    workflow = (WORKFLOWS_DIR / "e2e.yml").read_text(encoding="utf-8")
+    caller = (WORKFLOWS_DIR / "e2e-main.yml").read_text(encoding="utf-8")
+    build = (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
+    expect("manual diagnostic route and terminal report validator controls",
+           run([sys.executable, str(REPO_ROOT / ".github/scripts/validate_foundation_route.py"), "--self-test"]) == 0,
+           failures)
+    expect("targeted selection is only passed by the manual caller, never canonical Build",
+           all(f"      {key}:" in caller and f"      {key}:" not in build for key in (
+               "diagnostic_host", "diagnostic_scenarios", "diagnostic_expected_sha"
+           )) and workflow.count("run: python3 .github/scripts/validate_foundation_route.py") == 2,
+           failures)
+    expect("host selection and cache policy keep targeted runs isolated",
+           all(fragment in workflow for fragment in (
+               "github.event_name != 'workflow_dispatch' || inputs.diagnostic_host != 'DATAGRIP'",
+               "github.event_name != 'workflow_dispatch' || inputs.diagnostic_host == '' || inputs.diagnostic_host == 'DATAGRIP'",
+               "cache-read-only: ${{ inputs.diagnostic_host != '' ||",
+               "name: foundation-targeted-idea-evidence",
+               "name: foundation-targeted-datagrip-evidence",
+               "inputs.diagnostic_host == ''",
+           )), failures)
+    expect("targeted diagnostic requires scoped terminal result for both hosts",
+           workflow.count("python3 .github/scripts/validate_foundation_route.py --verify-report") == 2,
+           failures)
 
 
 def check_dependency_submission_main_scope(failures: list[str]) -> None:
@@ -984,6 +1010,7 @@ def main() -> int:
     failures: list[str] = []
     check_local_policy(failures)
     check_main_e2e_cache_seed(failures)
+    check_targeted_e2e_route(failures)
     check_dependency_submission_main_scope(failures)
     check_actionlint(failures)
     check_zizmor(failures)

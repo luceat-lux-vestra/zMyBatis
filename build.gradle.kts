@@ -564,7 +564,7 @@ intellijPlatformTesting.testIdeUi.register("dataGripIntegrationTest") {
     }
 }
 
-// Local diagnostics use the same real Starter classpath, not the authoritative routine filters.
+// Targeted diagnostics use the same real Starter classpath, not the authoritative routine filters.
 // Never schedule these tasks from check or a PR gate; selected scope is not routine evidence.
 val foundationDiagnostics = mapOf("ideaFoundationDiagnostic" to "IDEA", "dataGripFoundationDiagnostic" to "DATAGRIP")
 foundationDiagnostics.forEach { (taskName, host) ->
@@ -592,7 +592,13 @@ foundationDiagnostics.forEach { (taskName, host) ->
             outputs.upToDateWhen { false }
             outputs.cacheIf { false }
             doFirst {
-                check(System.getenv("GITHUB_ACTIONS") != "true") { "Local-only targeted diagnostic" }
+                if (System.getenv("GITHUB_ACTIONS") == "true") {
+                    check(System.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" &&
+                        System.getenv("GITHUB_WORKFLOW_REF").orEmpty().substringBefore('@').endsWith("/.github/workflows/e2e-main.yml") &&
+                        System.getenv("ZMYBATIS_FOUNDATION_DIAGNOSTIC") == "manual" &&
+                        System.getenv("ZMYBATIS_FOUNDATION_EXPECTED_SHA")?.let { it.matches(Regex("[0-9a-f]{40}")) && it == System.getenv("GITHUB_SHA") } == true
+                    ) { "Targeted diagnostic requires exact manual E2E dispatch" }
+                }
             }
             testLogging {
                 events("passed", "failed")

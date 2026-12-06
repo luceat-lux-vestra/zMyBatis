@@ -19,11 +19,20 @@ on:
       candidate_sha256:
         required: true
         type: string
+      diagnostic_host:
+        type: string
+        default: ''
+      diagnostic_scenarios:
+        type: string
+        default: ''
+      diagnostic_expected_sha:
+        type: string
+        default: ''
 
 concurrency:
   # Keep a distinct identity when invoked from Build; github.workflow in a called
   # workflow resolves to the caller and must not cancel its own parent run.
-  group: zmybatis-e2e-${{ github.event.pull_request.number || github.ref }}
+  group: zmybatis-e2e-${{ github.event.pull_request.number || github.ref }}-${{ inputs.diagnostic_host || 'routine' }}
   cancel-in-progress: true
 
 permissions:
@@ -32,7 +41,7 @@ permissions:
 
 jobs:
   starterDriver:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)) && (github.event_name != 'workflow_dispatch' || inputs.diagnostic_host != 'DATAGRIP') }}
     name: Starter / Driver E2E
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 75
@@ -42,6 +51,14 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+
+      - name: Validate E2E execution route
+        env:
+          DIAGNOSTIC_HOST: ${{ inputs.diagnostic_host }}
+          DIAGNOSTIC_SCENARIOS: ${{ inputs.diagnostic_scenarios }}
+          DIAGNOSTIC_EXPECTED_SHA: ${{ inputs.diagnostic_expected_sha }}
+        shell: bash
+        run: python3 .github/scripts/validate_foundation_route.py
 
       - name: Setup current Java LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -55,7 +72,7 @@ jobs:
         with:
           # A dependency-scoped main push or explicit main dispatch alone may
           # write. Forks and all PR validation remain cache read-only.
-          cache-read-only: ${{ github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}
+          cache-read-only: ${{ inputs.diagnostic_host != '' || github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}
 
       - name: Prime existing trusted-main Gradle cache
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -76,6 +93,8 @@ jobs:
           EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           EXPECTED_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           EXPECTED_CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+          DIAGNOSTIC_HOST: ${{ inputs.diagnostic_host }}
+          DIAGNOSTIC_SCENARIOS: ${{ inputs.diagnostic_scenarios }}
         shell: bash
         run: |
           set -euo pipefail
@@ -128,7 +147,10 @@ jobs:
 
           echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact" >> "$GITHUB_ENV"
           echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version" >> "$GITHUB_ENV"
+          echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256" >> "$GITHUB_ENV"
           {
+            if [ -n "$DIAGNOSTIC_HOST" ]; then echo "execution_mode=TARGETED"; else echo "execution_mode=ROUTINE"; fi
+            echo "diagnostic_scenarios=$DIAGNOSTIC_SCENARIOS"
             echo "tested_commit=$candidate_sha"
             echo "workflow_sha=$GITHUB_SHA"
             echo "candidate_version=$candidate_version"
@@ -149,6 +171,8 @@ jobs:
 
       - name: Start pinned PostgreSQL E2E service
         if: ${{ github.event_name != 'push' }}
+        env:
+          DIAGNOSTIC_HOST: ${{ inputs.diagnostic_host }}
         shell: bash
         run: |
           set -euo pipefail
@@ -175,6 +199,7 @@ jobs:
             sleep 1
           done
           docker exec zmybatis-postgres-e2e             psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select version()'
+          if [ -n "$DIAGNOSTIC_HOST" ]; then exit 0; fi
           # Require a password only for the disposable restart role. Ordinary
           # fixtures and the native materialization proof retain their trust path.
           docker exec --user postgres zmybatis-postgres-e2e sh -eu -c '
@@ -188,7 +213,7 @@ jobs:
           printf 'ZMYBATIS_RESTART_FIXTURE_PASSWORD=%s\n' "$restart_password" >> "$GITHUB_ENV"
 
       - name: Run PostgreSQL native materialization proof
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ github.event_name != 'push' && inputs.diagnostic_host == '' }}
         env:
           ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: "1"
         shell: bash
@@ -197,14 +222,41 @@ jobs:
           ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME postgresMaterializationRuntimeTest --stacktrace 2>&1 | tee postgres-materialization.log
 
       - name: Run Starter / Driver E2E
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ github.event_name != 'push' && inputs.diagnostic_host == '' }}
         shell: bash
         run: |
           set -o pipefail
           ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true integrationTest --stacktrace 2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
 
+      - name: Run IDEA targeted foundation diagnostic
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostic_host == 'IDEA' }}
+        env:
+          DIAGNOSTIC_HOST: ${{ inputs.diagnostic_host }}
+          ZMYBATIS_FOUNDATION_DIAGNOSTIC: manual
+          ZMYBATIS_FOUNDATION_SCENARIOS: ${{ inputs.diagnostic_scenarios }}
+          ZMYBATIS_FOUNDATION_EXPECTED_SHA: ${{ inputs.diagnostic_expected_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$ZMYBATIS_FOUNDATION_EXPECTED_SHA"
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true ideaFoundationDiagnostic --stacktrace 2>&1 | tee foundation-diagnostic.log
+          python3 .github/scripts/validate_foundation_route.py --verify-report
+
+      - name: Upload IDEA targeted diagnostic evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.diagnostic_host == 'IDEA' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: foundation-targeted-idea-evidence
+          path: |
+            e2e-artifact-manifest.txt
+            foundation-diagnostic.log
+            build/reports/tests/ideaFoundationDiagnostic
+            build/test-results/ideaFoundationDiagnostic
+            out/ide-tests/tests/**/foundation-idea-diagnostic/log/idea.log
+          if-no-files-found: warn
+
       - name: Surface real-database IDE diagnostics
-        if: ${{ failure() && github.event_name != 'push' }}
+        if: ${{ failure() && github.event_name != 'push' && inputs.diagnostic_host == '' }}
         shell: bash
         run: |
           set -uo pipefail
@@ -220,7 +272,7 @@ jobs:
           done
 
       - name: Upload E2E artifact identity
-        if: ${{ always() && github.event_name != 'push' }}
+        if: ${{ always() && github.event_name != 'push' && inputs.diagnostic_host == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-artifact-identity
@@ -229,7 +281,7 @@ jobs:
 
       - name: Redact disposable restart fixture credential from diagnostics
         id: redact-restart-diagnostics
-        if: ${{ failure() && github.event_name != 'push' }}
+        if: ${{ failure() && github.event_name != 'push' && inputs.diagnostic_host == '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -251,7 +303,7 @@ jobs:
           PY
 
       - name: Upload E2E failure diagnostics
-        if: ${{ failure() && github.event_name != 'push' && steps.redact-restart-diagnostics.outcome == 'success' }}
+        if: ${{ failure() && github.event_name != 'push' && inputs.diagnostic_host == '' && steps.redact-restart-diagnostics.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-failure-diagnostics
@@ -268,7 +320,7 @@ jobs:
             out/ide-tests/tests/**/screenshots/**
           if-no-files-found: warn
   dataGripStarterDriver:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)) && (github.event_name != 'workflow_dispatch' || inputs.diagnostic_host == '' || inputs.diagnostic_host == 'DATAGRIP') }}
     name: Starter / Driver E2E (DataGrip)
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
@@ -278,6 +330,14 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+
+      - name: Validate E2E execution route
+        env:
+          DIAGNOSTIC_HOST: ${{ inputs.diagnostic_host }}
+          DIAGNOSTIC_SCENARIOS: ${{ inputs.diagnostic_scenarios }}
+          DIAGNOSTIC_EXPECTED_SHA: ${{ inputs.diagnostic_expected_sha }}
+        shell: bash
+        run: python3 .github/scripts/validate_foundation_route.py
 
       - name: Setup current Java LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -301,6 +361,8 @@ jobs:
           EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           EXPECTED_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           EXPECTED_CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+          DIAGNOSTIC_HOST: ${{ inputs.diagnostic_host }}
+          DIAGNOSTIC_SCENARIOS: ${{ inputs.diagnostic_scenarios }}
         shell: bash
         run: |
           set -euo pipefail
@@ -352,7 +414,11 @@ jobs:
           fi
 
           echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact" >> "$GITHUB_ENV"
+          echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version" >> "$GITHUB_ENV"
+          echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256" >> "$GITHUB_ENV"
           {
+            if [ -n "$DIAGNOSTIC_HOST" ]; then echo "execution_mode=TARGETED"; else echo "execution_mode=ROUTINE"; fi
+            echo "diagnostic_scenarios=$DIAGNOSTIC_SCENARIOS"
             echo "tested_commit=$candidate_sha"
             echo "workflow_sha=$GITHUB_SHA"
             echo "candidate_version=$candidate_version"
@@ -399,13 +465,41 @@ jobs:
             psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select version()'
 
       - name: Run DataGrip Starter / Driver E2E
+        if: ${{ inputs.diagnostic_host == '' }}
         shell: bash
         run: |
           set -o pipefail
           ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME dataGripIntegrationTest --stacktrace 2>&1 | tee datagrip-e2e.log
 
+      - name: Run DATAGRIP targeted foundation diagnostic
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostic_host == 'DATAGRIP' }}
+        env:
+          DIAGNOSTIC_HOST: ${{ inputs.diagnostic_host }}
+          ZMYBATIS_FOUNDATION_DIAGNOSTIC: manual
+          ZMYBATIS_FOUNDATION_SCENARIOS: ${{ inputs.diagnostic_scenarios }}
+          ZMYBATIS_FOUNDATION_EXPECTED_SHA: ${{ inputs.diagnostic_expected_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$ZMYBATIS_FOUNDATION_EXPECTED_SHA"
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true dataGripFoundationDiagnostic --stacktrace 2>&1 | tee foundation-diagnostic.log
+          python3 .github/scripts/validate_foundation_route.py --verify-report
+
+      - name: Upload DATAGRIP targeted diagnostic evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.diagnostic_host == 'DATAGRIP' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: foundation-targeted-datagrip-evidence
+          path: |
+            datagrip-e2e-artifact-manifest.txt
+            foundation-diagnostic.log
+            build/reports/tests/dataGripFoundationDiagnostic
+            build/test-results/dataGripFoundationDiagnostic
+            out/ide-tests/tests/**/foundation-datagrip-diagnostic/log/idea.log
+          if-no-files-found: warn
+
       - name: Upload DataGrip E2E artifact identity
-        if: ${{ always() }}
+        if: ${{ always() && inputs.diagnostic_host == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: datagrip-e2e-artifact-identity
@@ -413,7 +507,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload DataGrip E2E failure diagnostics
-        if: ${{ failure() }}
+        if: ${{ failure() && inputs.diagnostic_host == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: datagrip-e2e-failure-diagnostics
