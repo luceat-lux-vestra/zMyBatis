@@ -82,7 +82,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 println("ZMYBATIS_E2E_STARTER_CLASS type=${type.simpleName} artifact=$jar")
             }
             projectDir = copyAcceptanceProject(tempDir.resolve("shared-postgresql-project"))
-            customerData = CustomerJourneyData.create(projectDir.resolve("db/init.sql"))
+            customerData = CustomerJourneyData.create(projectDir.resolve("db/customer-journey.sql"))
             val zero = PostgreSqlExecutionProbe.create().also { zeroProbe = it }
             val variant = PostgreSqlExecutionProbe.create().also { variantProbe = it }
             // One real sequence per logical claim prevents a stale result from manufacturing PASS.

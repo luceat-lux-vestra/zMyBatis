@@ -25,7 +25,7 @@ internal const val POSTGRES_E2E_DRIVER_ID = "zmybatis-postgresql-fixture"
 internal const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis PostgreSQL fixture"
 internal const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
 internal const val POSTGRES_RESTART_USER = "zmybatis_restart"
-private const val POSTGRES_E2E_URL = "jdbc:postgresql://127.0.0.1:5432/zmybatis"
+internal const val POSTGRES_E2E_URL = "jdbc:postgresql://127.0.0.1:5432/zmybatis"
 
 // Test-only Driver proxies for the live datasource/schema model the shipping resolver reads.
 // Module ownership verified in actual IU-263.7307.353, CI 47512337981 / job 145650730783.

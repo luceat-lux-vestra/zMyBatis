@@ -6,6 +6,8 @@ import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.model.RemoteMouseButton
 import com.intellij.driver.sdk.Document
 import com.intellij.driver.sdk.FileEditorManager
+import com.intellij.driver.sdk.Project
+import com.intellij.driver.sdk.VirtualFile
 import com.intellij.driver.sdk.getModules
 import com.intellij.driver.sdk.getOrderEntries
 import com.intellij.driver.sdk.openFile
@@ -46,7 +48,32 @@ interface JourneyFileDocumentManager {
     fun isDocumentUnsaved(document: Document): Boolean
 }
 
-/** Verify an actual Maven dependency order entry, not a simulated Java signature. */
+@Remote("com.intellij.psi.JavaPsiFacade", plugin = "com.intellij.java")
+interface JourneyJavaPsiFacadeUtility {
+    fun getInstance(project: Project): JourneyJavaPsiFacade
+}
+
+@Remote("com.intellij.psi.JavaPsiFacade", plugin = "com.intellij.java")
+interface JourneyJavaPsiFacade {
+    fun findClass(qualifiedName: String, scope: JourneyGlobalSearchScope): JourneyPsiClass?
+}
+
+@Remote("com.intellij.psi.search.GlobalSearchScope")
+interface JourneyGlobalSearchScope {
+    fun allScope(project: Project): JourneyGlobalSearchScope
+}
+
+@Remote("com.intellij.psi.PsiClass", plugin = "com.intellij.java")
+interface JourneyPsiClass {
+    fun getContainingFile(): JourneyPsiFile?
+}
+
+@Remote("com.intellij.psi.PsiFile")
+interface JourneyPsiFile {
+    fun getVirtualFile(): VirtualFile?
+}
+
+/** Require real Maven order entry and resolved Java PSI from the declared dependency. */
 internal fun Driver.importAcceptanceMavenProject(projectDir: Path) {
     val pom = DocumentBuilderFactory.newInstance().apply {
         setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
@@ -55,20 +82,36 @@ internal fun Driver.importAcceptanceMavenProject(projectDir: Path) {
     val mybatis = (0 until dependencies.length).map { dependencies.item(it) as org.w3c.dom.Element }
         .single { it.getElementsByTagName("groupId").item(0).textContent == "org.mybatis" &&
             it.getElementsByTagName("artifactId").item(0).textContent == "mybatis" }
-    val version = mybatis.getElementsByTagName("version").item(0).textContent
+    val version = mybatis.getElementsByTagName("version").item(0).textContent.trim()
     val coordinate = "org.mybatis:mybatis:$version"
     fun attached(): Boolean = getModules().any { module ->
         getOrderEntries(module).any { entry -> entry.getPresentableName().contains(coordinate) }
     }
-    if (!attached()) importMavenProject()
-    waitFor("real Maven MyBatis library attached to the project", timeout = 2.minutes) { attached() }
+    val project = singleProject()
+    val expectedJar = "/mybatis-$version.jar!/"
+    val mapperPath = projectDir.resolve("src/main/java/fixture/CustomerMapper.java").toAbsolutePath().normalize()
+    fun resolved(): Boolean = withReadAction {
+        val scope = utility(JourneyGlobalSearchScope::class).allScope(project)
+        val facade = utility(JourneyJavaPsiFacadeUtility::class).getInstance(project)
+        val annotation = facade.findClass("org.apache.ibatis.annotations.Select", scope)
+            ?.getContainingFile()?.getVirtualFile()?.getPath()
+        val mapper = facade.findClass("fixture.CustomerMapper", scope)
+            ?.getContainingFile()?.getVirtualFile()?.getPath()
+        annotation?.contains(expectedJar) == true &&
+            mapper != null && Path.of(mapper).toAbsolutePath().normalize() == mapperPath
+    }
+    if (!attached() || !resolved()) importMavenProject()
+    waitFor("real Maven MyBatis library and Java mapper resolved", timeout = 5.minutes) {
+        attached() && resolved()
+    }
+    println("ZMYBATIS_E2E_JOURNEY phase=real_mybatis_classpath_ready")
 }
 
-/** Owns only freshly created synthetic tables on the disposable CI database. */
+/** Owns only a freshly created customer table on the disposable CI database. */
 internal class CustomerJourneyData private constructor() : AutoCloseable {
     fun rows(): List<List<String>> = connect().use { connection ->
         connection.createStatement().use { statement ->
-            statement.executeQuery("SELECT id, name FROM customers ORDER BY id").use { rows ->
+            statement.executeQuery("SELECT id, name FROM public.customers ORDER BY id").use { rows ->
                 buildList {
                     while (rows.next()) add(listOf(rows.getString(1), rows.getString(2)))
                 }
@@ -79,7 +122,7 @@ internal class CustomerJourneyData private constructor() : AutoCloseable {
     fun advanceNames() {
         connect().use { connection ->
             connection.createStatement().use { statement ->
-                assertEquals(2, statement.executeUpdate("UPDATE customers SET name = name || '_next'"))
+                assertEquals(2, statement.executeUpdate("UPDATE public.customers SET name = name || '_next'"))
             }
         }
     }
@@ -88,7 +131,7 @@ internal class CustomerJourneyData private constructor() : AutoCloseable {
         connect().use { connection ->
             connection.autoCommit = false
             connection.createStatement().use { statement ->
-                statement.execute("DROP TABLE customers, products, release_probe")
+                statement.execute("DROP TABLE public.customers")
             }
             connection.commit()
         }
@@ -97,7 +140,7 @@ internal class CustomerJourneyData private constructor() : AutoCloseable {
     companion object {
         private fun connect(): Connection = checkNotNull(
             PostgreSqlDriver().connect(
-                "jdbc:postgresql://127.0.0.1:5432/zmybatis",
+                POSTGRES_E2E_URL,
                 Properties().apply { setProperty("user", "zmybatis") },
             ),
         )
@@ -106,14 +149,6 @@ internal class CustomerJourneyData private constructor() : AutoCloseable {
             connect().use { connection ->
                 connection.autoCommit = false
                 connection.createStatement().use { statement ->
-                    statement.executeQuery(
-                        "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
-                            "WHERE n.nspname = 'public' AND c.relname IN ('customers', 'products', 'release_probe')",
-                    ).use { rows ->
-                        check(rows.next() && rows.getInt(1) == 0) {
-                            "Acceptance fixture requires a fresh disposable database; never truncate existing tables"
-                        }
-                    }
                     statement.execute(Files.readString(initSql))
                 }
                 connection.commit()

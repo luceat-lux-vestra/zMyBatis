@@ -78,7 +78,8 @@ No production method exists solely for this harness. The process database stack 
 
 The existing class-owned PostgreSQL process additionally copies the real Maven
 `samples/manual-release-validation` POM, source tree and DB seed, imports the
-Maven project and verifies its declared MyBatis library order entry. It opens
+Maven project and requires both its declared MyBatis library order entry and
+Java PSI resolution from that JAR and the actual project mapper. It opens
 `CustomerMapper.xml` and invokes the actual editor context-menu action for
 the ordinary `resultMap` / `SELECT * FROM customers` statement. The first
 execution selects the real datasource and explicit public schema; repeated
@@ -86,12 +87,13 @@ execution and an unsaved WHERE edit must produce fresh exact native matrices
 from independently changed PostgreSQL data, without another target chooser.
 The mapper's text, selection, caret, active/open file identities, unsaved
 flag and disk content must remain unchanged across each execution. The edit
-is restored after assertions. The test creates and drops the sample
-tables in the disposable database, rejects pre-existing fixture tables, and
+is restored after assertions. The test uses the customer-only SQL seed and
+creates and drops only `public.customers` in the disposable database. Plain
+CREATE TABLE rejects an existing table without truncating it. It
 reuses the same IDE/datasource as the two existing shared claims. One new
 named journey, no new scenario launch. It does not yet independently prove
 exact console identity, no-console inventory, per-query server execution
-count, open/closed console variants, Java PSI class resolution or actual IDE
+count, open/closed console variants or actual IDE
 focus owner; those remain #589 acceptance obligations. Runtime evidence
 requires exact-head CI.
 

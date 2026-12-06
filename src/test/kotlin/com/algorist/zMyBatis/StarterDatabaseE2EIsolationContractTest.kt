@@ -353,9 +353,13 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("fun ordinaryCustomerMapperExecutesRepeatedlyWithoutChangingEditor()") &&
                 shared.contains("executeCustomerJourney(projectDir, checkNotNull(customerData))") &&
                 shared.contains("attempt { data?.close() }") &&
+                shared.contains("CustomerJourneyData.create(projectDir.resolve(\"db/customer-journey.sql\"))") &&
                 customerMapper.contains("resultMap=\"CustomerResultMap\"") &&
                 customerMapper.contains("SELECT * FROM customers") &&
                 journey.contains("importMavenProject()") &&
+                journey.contains("attached() && resolved()") &&
+                journey.contains("facade.findClass(\"org.apache.ibatis.annotations.Select\", scope)") &&
+                journey.contains("facade.findClass(\"fixture.CustomerMapper\", scope)") &&
                 journey.contains("findMenuItemByText(\"Execute (zMyBatis)\")") &&
                 journey.contains("assertEquals(before, mapperEditorState(projectDir)") &&
                 journey.contains("execute(CUSTOMER_SQL, initial, selectTarget = true, unsaved = false)") &&
