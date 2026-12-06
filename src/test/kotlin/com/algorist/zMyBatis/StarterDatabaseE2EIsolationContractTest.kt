@@ -349,6 +349,10 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("CommonScope.scopeForProcesses === CommonScope.perClassSupervisorScope") &&
                 shared.contains("started.closeIdeAndWait()") &&
                 build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest\")") &&
+                build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedApprovalE2ETest\")") &&
+                shared.contains("fixture.claim(\"multi_binding\", preview = true, afterClose = { probe.assertExecutedOnce() })") &&
+                shared.contains("if (closed) return") &&
+                shared.contains("@Order(1)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
                 shared.contains("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(") &&
                 shared.contains("fun registeredActionSelectsTargetDatabaseIdVariant("),
         )
@@ -477,7 +481,7 @@ class StarterDatabaseE2EIsolationContractTest {
             "P5 packaged acceptance must prove mutation declaration forces approval even when ordinary preview is disabled",
             e2e.contains("registeredMutationDeclarationForcesPreviewWhenSettingDisabled") &&
                 e2e.contains("mutation declaration must force final-plan approval when sqlPreview=false") &&
-                e2e.contains("cancelling mandatory mutation approval must not execute the declared mutation"),
+                e2e.contains("assertNoNativeGrid(\"cancelling mandatory mutation approval must not execute the declared mutation\")"),
         )
         assertTrue(
             "P5 packaged acceptance must prove target-derived databaseId selects the PostgreSQL variant",

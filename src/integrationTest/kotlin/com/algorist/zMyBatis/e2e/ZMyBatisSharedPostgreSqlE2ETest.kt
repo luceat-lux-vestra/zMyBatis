@@ -60,6 +60,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     private val obligations = mutableListOf<Obligation>()
     private var startedAt = 0L
     private var launch = 0
+    private var closed = false
 
     private fun phase(phase: String) {
         val ms = (System.nanoTime() - startedAt) / 1_000_000
@@ -159,11 +160,13 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     }
 
     fun close() {
+        if (closed) return
+        closed = true
         phase("body_complete")
         var failure: Throwable? = null
         fun attempt(block: () -> Unit) {
             try { block() } catch (error: Throwable) {
-                if (failure == null) failure = error else failure?.addSuppressed(error)
+                if (failure == null) failure = error else if (failure !== error) failure?.addSuppressed(error)
             }
         }
         val started = run
@@ -231,13 +234,15 @@ private fun Driver.rejectStaleResult(value: String) {
         "stale visible native result must not satisfy a new claim")
 }
 
-private fun Driver.assertNoNativeGrid() {
-    assertTrue(visibleNativeResults().isEmpty(), "cancelled claim must not create a native result grid")
+private fun Driver.assertNoNativeGrid(stage: String) {
+    assertTrue(ui.xx(JTableUiComponent::class.java) {
+        byType("com.intellij.database.run.ui.table.TableResultView")
+    }.list().isEmpty(), stage)
 }
 
 /** Six independently selectable read-only claims, one process. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@TestMethodOrder(MethodOrderer.MethodName::class)
+@TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Execution(ExecutionMode.SAME_THREAD)
 @Isolated
 class ZMyBatisSharedPostgreSqlE2ETest {
@@ -306,6 +311,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     }
 
     @Test
+    @Order(5)
     fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools() {
         executeReadOnlyClaim(
             claim = "zero_binding",
@@ -318,6 +324,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     }
 
     @Test
+    @Order(6)
     fun registeredActionSelectsTargetDatabaseIdVariant() {
         executeReadOnlyClaim(
             claim = "database_id",
@@ -330,6 +337,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     }
 
     @Test
+    @Order(1)
     fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject() {
         fixture.claim("large_mapper", preview = false) {
             largeZeroProbe.assertNotExecuted()
@@ -424,6 +432,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     }
 
     @Test
+    @Order(2)
     fun editorPopupMenuPreservesMapperContextForZeroAndBoundExecution() {
         fixture.claim("editor_popup", preview = false) {
             popupZeroProbe.assertNotExecuted()
@@ -521,9 +530,10 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     }
 
     @Test
+    @Order(3)
     fun registeredActionExecutesMultiBindingPlanThroughNativeResult() {
         val probe = multiProbe
-        fixture.claim("multi_binding", preview = true) {
+        fixture.claim("multi_binding", preview = true, afterClose = { probe.assertExecutedOnce() }) {
             probe.assertNotExecuted()
             assertFalse(nativeMatrices().any { it == mapOf(0 to mapOf(0 to "7", 1 to "8")) }, "stale multi-binding grid")
             openFile("PostgreSqlQuery.xml")
@@ -610,6 +620,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     }
 
     @Test
+    @Order(4)
     fun registeredActionExecutesBuiltInParameterTypeThroughNativeResult() {
         val probe = builtinProbe
         fixture.claim("parameter_type", preview = true) {
@@ -759,7 +770,7 @@ class ZMyBatisSharedApprovalE2ETest {
             probe.proveJdbcPositiveControl(probe.mutationSql, 1L)
         }) {
             probe.assertNotExecuted()
-            assertNoNativeGrid()
+            assertNoNativeGrid("approval cohort must begin without any native result grid")
             openFile("PostgreSqlMutationQuery.xml")
             ui.codeEditorForFile("PostgreSqlMutationQuery.xml").clickOnPosition(3, 20)
             ideFrame {
@@ -789,7 +800,7 @@ class ZMyBatisSharedApprovalE2ETest {
             ui.waitForNoOpenedDialogs()
             probe.assertNotExecuted()
 
-            assertNoNativeGrid() // "cancelling mandatory mutation approval must not execute the declared mutation"
+            assertNoNativeGrid("cancelling mandatory mutation approval must not execute the declared mutation")
         }
     }
 
@@ -802,7 +813,7 @@ class ZMyBatisSharedApprovalE2ETest {
             probe.proveJdbcPositiveControl(probe.rawSql("7"), 7L)
         }) {
             probe.assertNotExecuted()
-            assertNoNativeGrid()
+            assertNoNativeGrid("approval cohort must begin without any native result grid")
             openFile("Query.xml")
             ui.codeEditorForFile("Query.xml").clickOnPosition(2, 20)
             ideFrame {
@@ -834,7 +845,7 @@ class ZMyBatisSharedApprovalE2ETest {
             ui.waitForNoOpenedDialogs()
             probe.assertNotExecuted()
 
-            assertNoNativeGrid() // "cancelling the mandatory raw-interpolation preview must not execute the query"
+            assertNoNativeGrid("cancelling the mandatory raw-interpolation preview must not execute the query")
         }
     }
 
@@ -849,7 +860,7 @@ class ZMyBatisSharedApprovalE2ETest {
             probe.assertExecutedOnce()
         }) {
             probe.assertNotExecuted()
-            assertNoNativeGrid()
+            assertNoNativeGrid("approval cohort must begin without any native result grid")
             rejectStaleResult("45002")
             openFile("JavaRawQueryMapper.java")
             ui.codeEditorForFile("JavaRawQueryMapper.java").clickOn("ping")
@@ -882,7 +893,7 @@ class ZMyBatisSharedApprovalE2ETest {
             ui.waitForNoOpenedDialogs()
             probe.assertNotExecuted()
 
-            assertNoNativeGrid() // cancelling direct Java raw approval must not execute the query
+            assertNoNativeGrid("cancelling direct Java raw approval must not execute the query")
 
             openFile("JavaRawQueryMapper.java")
             ui.codeEditorForFile("JavaRawQueryMapper.java").clickOn("ping")
