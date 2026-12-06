@@ -432,9 +432,23 @@ class StarterDatabaseE2EIsolationContractTest {
                 e2e.contains("SELECT 2600 AS RESULT_VALUE") &&
                 e2e.contains("target-derived PostgreSQL databaseId variant must win over the default variant"),
         )
+        val refusalStart = e2e.indexOf("fun registeredActionReachesProductionFailClosedPath(")
+        val refusalEnd = e2e.indexOf("private fun Driver.assertNoDatabaseRefusalState()", refusalStart)
+        assertTrue("combined no-database scenario must remain present", refusalStart >= 0 && refusalEnd > refusalStart)
+        val refusal = e2e.substring(refusalStart, refusalEnd)
+        assertTrue(
+            "one managed process must prove service, XML refusal and Java Provider refusal in order",
+            refusal.split(".runIdeWithDriver()").size - 1 == 1 &&
+                refusal.split("assertNoDatabaseRefusalState()").size - 1 == 3 &&
+                refusal.contains("claim=production_service result=PASS") &&
+                refusal.contains("claim=no_datasource result=PASS") &&
+                refusal.contains("claim=unsupported_provider result=PASS") &&
+                refusal.indexOf("zMyBatis: Execution Target Unavailable") in
+                0 until refusal.indexOf("zMyBatis: Provider Not Supported"),
+        )
         assertTrue(
             "P5 packaged acceptance must keep Provider annotations explicitly fail-closed at the action edge",
-            e2e.contains("registeredProviderAnnotationFailsClosedWithExplicitNotice") &&
+            e2e.contains("registeredActionReachesProductionFailClosedPath") &&
                 e2e.contains("writeDirectJavaProviderMapper(projectDir)") &&
                 e2e.contains("@SelectProvider(type = SqlProvider.class, method = \"sql\")") &&
                 e2e.contains("zMyBatis: Provider Not Supported"),
