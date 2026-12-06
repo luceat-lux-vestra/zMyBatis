@@ -337,6 +337,13 @@ val verifyStarterSecurityGraph = tasks.register("verifyStarterSecurityGraph") {
 
         // Real resolution is mandatory; negative controls cannot replace it.
         verifyGraph(resolved)
+        // Report actual selected Starter artifacts, rather than infer them from the host build.
+        resolved.filterKeys { key ->
+            key.startsWith("com.jetbrains.intellij.tools:ide-starter-") ||
+                key.startsWith("com.jetbrains.intellij.driver:driver-")
+        }.toSortedMap().forEach { (module, version) ->
+            println("ZMYBATIS_E2E_STARTER_MODULE module=$module version=$version")
+        }
         val (module, version) = expected.entries.first()
         val missing = runCatching { verifyGraph(resolved - module) }.exceptionOrNull()
         check(missing is GradleException && missing.message == "Starter security graph is missing expected module $module")
@@ -510,6 +517,7 @@ intellijPlatformTesting.testIdeUi.register("integrationTest") {
         useJUnitPlatform()
         filter {
             includeTestsMatching("com.algorist.zMyBatis.e2e.ZMyBatisStarterDriverE2ETest")
+            includeTestsMatching("com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest")
         }
         testLogging {
             events("passed", "failed")
