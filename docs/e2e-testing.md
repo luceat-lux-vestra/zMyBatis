@@ -10,7 +10,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
 
 ## Maintained process scenarios
 
-`ZMyBatisStarterDriverE2ETest` targets the **actual IntelliJ IDEA Ultimate 2026.3** process on the current Java LTS. The exact packaged plugin must complete these maintained PostgreSQL scenarios before 2026.3 runtime support can be claimed:
+`ZMyBatisStarterDriverE2ETest` and `ZMyBatisSharedPostgreSqlE2ETest` target the **actual IntelliJ IDEA Ultimate 2026.3** process on the current Java LTS. The exact packaged plugin must complete these maintained PostgreSQL scenarios before 2026.3 runtime support can be claimed:
 
 1. **Packaged-plugin / production-service happy path** (first claim of the combined no-database scenario in item 10)
    - installs the exact `buildPlugin` archive into a fresh scenario IDE process;
@@ -105,11 +105,11 @@ The first local run can download IDE/Starter artifacts. Semantic correctness of 
 
 ## Isolation and readiness
 
-- each test receives a fresh JUnit temporary directory;
+- independent scenarios receive a fresh JUnit temporary directory; the #587 read-only cohort receives one class-owned temporary directory;
 - the checked-in `src/integrationTest/testProject` sample is copied into that directory before IDE startup, so IDE metadata cannot mutate the repository fixture or a later scenario;
-- each scenario starts and closes its own IDE process through `runIdeWithDriver().useDriverAndCloseIde`;
+- independent scenarios start and close their own IDE through `runIdeWithDriver().useDriverAndCloseIde`; #587 moves the zero-binding and databaseId cases to a serial class-owned `BackgroundRun` (`@BeforeAll` / `@AfterAll`) with one project and one live datasource, while retaining independent JUnit methods and per-method Driver contexts;
 - IDEA Ultimate uses the isolated no-project activation seed and persists `idea.key` before project-tree reads begin; DataGrip uses Starter-managed licensing/bootstrap directly and explicitly verifies that the IDEA-specific `StartTrial` action is not a valid bootstrap assumption;
-- the database scenarios create PostgreSQL datasource state only inside each temporary Starter project; all scenarios use the shared Database Tools API fixture, with an explicit persistent credential mode for the restart scenario; pinned pgJDBC is copied only into the isolated Starter IDE config and registered as a local Database Tools driver library, while the exact normal plugin ZIP remains unchanged;
+- the database scenarios create PostgreSQL datasource state only inside each temporary Starter project (one registration for the #587 cohort); all scenarios use the shared Database Tools API fixture, with an explicit persistent credential mode for the restart scenario; pinned pgJDBC is copied only into the isolated Starter IDE config and registered as a local Database Tools driver library, while the exact normal plugin ZIP remains unchanged;
 - datasource choice, parameter input, preview confirmation, and result-table observation use maintained Driver component APIs rather than screen coordinates or correctness sleeps;
 - readiness uses Driver `waitForIndicators` / bounded component waits, not correctness sleeps;
 - Starter's `CIServer` integration is overridden so IDE-side exceptions/freezes reported by Starter fail the JUnit process instead of producing a false green;
@@ -142,7 +142,7 @@ its normal private CI log:
 
 No new data-source contents, SQL, license values or filesystem paths are printed
 by these markers. Neither diagnostic stream substitutes for exact packaged
-artifact identity, required tests, or Merge Gate. No task exclusion or performance benefit is claimed by instrumentation alone. #585's combined no-database scenario changes only the process grouping of three existing claims; the other scenario processes and readiness contract remain independent.
+artifact identity, required tests, or Merge Gate. No task exclusion or performance benefit is claimed by instrumentation alone. #585's combined no-database scenario changes only the process grouping of three existing claims; #587 additionally shares one IDE, project and real datasource between the two read-only JUnit claims; the class uses stable method-name ordering (zero-binding before databaseId), with no semantic order dependency. All other scenario process boundaries and initial readiness remain independent. The shared class logs inclusive setup/body/teardown phases under `sharedPostgreSqlReadOnly`, and per-method `ZMYBATIS_E2E_SHARED` claim records are nested observations (not additive). Each source has a distinct mapper namespace, explicit datasource/schema chooser, exact approved SQL and single-cell native result selected uniquely by the expected value (unrelated visible prior results are allowed), plus an independent PostgreSQL sequence sentinel checked before approval and after execution to reject stale results. The default databaseId variant cannot satisfy the exact preview/result. Real class-scope ownership is checked before launch; resolved Starter module versions and loaded framework artifact basenames are logged for provenance. The initial readiness contract is unchanged, and each method verifies the shared live project, datasource UUID, pinned driver, schema, settings and idle/dialog boundary. Normal class cleanup remains active. No general sharing guarantee is inferred from this pilot.
 
 ## CI evidence
 

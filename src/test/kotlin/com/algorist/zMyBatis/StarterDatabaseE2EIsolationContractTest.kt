@@ -239,7 +239,7 @@ class StarterDatabaseE2EIsolationContractTest {
         val credentialPolicyStart = e2e.indexOf(
             "private fun openTestCaseProjectWithPersistentPasswordSafe",
         )
-        val credentialPolicyEnd = e2e.indexOf("private fun starterContext", credentialPolicyStart)
+        val credentialPolicyEnd = e2e.indexOf("private fun Driver.databaseCredentialsPromptOpened", credentialPolicyStart)
         assertTrue(
             "restart credential policy helper must remain present",
             credentialPolicyStart >= 0 && credentialPolicyEnd > credentialPolicyStart,
@@ -273,13 +273,10 @@ class StarterDatabaseE2EIsolationContractTest {
         val promptHelper = e2e.substring(promptHelperStart, promptHelperEnd)
         assertTrue(promptHelper.contains("Please provide database credentials."))
 
-        val identityHelperStart = e2e.indexOf("private fun Driver.assertLoadedZMyBatisCandidate")
-        val identityHelperEnd = e2e.indexOf("private fun Driver.invokeZMyBatisFromEditorPopup", identityHelperStart)
-        assertTrue(
-            "runtime candidate identity helper must remain present",
-            identityHelperStart >= 0 && identityHelperEnd > identityHelperStart,
-        )
-        val identityHelper = e2e.substring(identityHelperStart, identityHelperEnd)
+        val identityHelper = source(
+            "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/IdeaStarterFixture.kt",
+        ).substringAfter("fun Driver.assertLoadedZMyBatisCandidate").substringBefore("fun copySampleProject")
+        assertTrue("runtime candidate identity helper must remain present", identityHelper.contains("PluginDetailsServiceRemote"))
         assertTrue(identityHelper.contains("PluginDetailsServiceRemote"))
         assertTrue(identityHelper.contains("expectedCandidateVersion"))
         assertFalse(
@@ -318,8 +315,8 @@ class StarterDatabaseE2EIsolationContractTest {
         // The shared fixture provisions real Database Tools objects. Product
         // assertions remain in each host's scenario; source checks are not runtime proof.
         assertTrue(
-            "all nine non-restart IDEA DB scenarios must use the API fixture",
-            e2e.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 9 &&
+            "seven independently launched ordinary IDEA DB scenarios must use the API fixture",
+            e2e.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 7 &&
                 !e2e.contains("createPostgreSqlDataSourceThroughDatabaseTools("),
         )
         assertTrue(
@@ -330,14 +327,64 @@ class StarterDatabaseE2EIsolationContractTest {
                 fixture.contains("getElementsByTagName(\"driver-ref\")") &&
                 fixture.contains("driverRefs.item(0).textContent.trim() == driverId"),
         )
-        val zeroBinding = e2e.substringAfter("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(")
-            .substringBefore("@Test")
+        val shared = source(
+            "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/ZMyBatisSharedPostgreSqlE2ETest.kt",
+        )
+        val build = source("build.gradle.kts")
         assertTrue(
-            "representative native result must still exercise registered action, explicit schema, preview and result",
-            zeroBinding.contains("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)") &&
-                zeroBinding.contains("invokeAction(\"zMyBatis.Execute\"") &&
-                zeroBinding.contains("waitOneText(\"public\")") &&
-                zeroBinding.contains("TableResultView"),
+            "shared read-only cohort must retain two separate JUnit claims, one class-owned launch and one actual datasource setup",
+            shared.contains("@TestInstance(TestInstance.Lifecycle.PER_CLASS)") &&
+                shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
+                shared.split("@Test\n").size - 1 == 2 &&
+                shared.split(".runIdeWithDriver()").size - 1 == 1 &&
+                shared.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 1 &&
+                shared.contains("CommonScope.scopeForProcesses === CommonScope.perClassSupervisorScope") &&
+                shared.contains("started.closeIdeAndWait()") &&
+                build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest\")") &&
+                !e2e.contains("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(") &&
+                !e2e.contains("fun registeredActionSelectsTargetDatabaseIdVariant("),
+        )
+        // Match the entire thin method body, not a file-wide presence of helper strings.
+        // A deleted call, swapped probe, or different mapper must fail the structural guard.
+        val expectedCalls = mapOf(
+            "registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools" to listOf(
+                "claim = \"zero_binding\",",
+                "mapper = \"Query.xml\",",
+                "statementLine = 2,",
+                "expectedSql = zeroSql,",
+                "expectedValue = \"7\",",
+                "probe = checkNotNull(zeroProbe),",
+            ),
+            "registeredActionSelectsTargetDatabaseIdVariant" to listOf(
+                "claim = \"database_id\",",
+                "mapper = \"PostgreSqlDatabaseIdQuery.xml\",",
+                "statementLine = 3,",
+                "expectedSql = variantSql,",
+                "expectedValue = \"2620\",",
+                "probe = checkNotNull(variantProbe),",
+            ),
+        )
+        expectedCalls.forEach { (method, arguments) ->
+            val signature = "fun $method() {"
+            val body = shared.substringAfter(signature, "").substringBefore("\n    }")
+                .lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+            assertTrue(
+                "$method must execute its own complete claim",
+                body == listOf("executeReadOnlyClaim(") + arguments + ")",
+            )
+        }
+        assertTrue(
+            "both claims must use the real registered action, explicit schema, exact preview, fresh native result and server-side execution proof",
+                shared.contains("invokeAction(\"zMyBatis.Execute\"") &&
+                shared.contains("waitOneText(\"public\")") &&
+                shared.contains("assertEquals(expectedSql, textArea().text.trim()") &&
+                shared.contains("TableResultView") &&
+                shared.contains("it.component.isShowing()") &&
+                shared.contains(".singleOrNull { grid -> grid.values.any { row -> row.values.any { it.trim() == expectedValue } } }") &&
+                shared.contains("stale visible native result must not satisfy a new claim") &&
+                shared.contains("probe.assertNotExecuted()") &&
+                shared.contains("probe.assertExecutedOnce()") &&
+                shared.contains("assertEquals(dataSourceId, delegate.getUniqueId())"),
         )
         assertFalse(
             "shared fixture must not use host-specific datasource creation UI or fabricate a datasource model",
@@ -426,11 +473,12 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         assertTrue(
             "P5 packaged acceptance must prove target-derived databaseId selects the PostgreSQL variant",
-            e2e.contains("registeredActionSelectsTargetDatabaseIdVariant") &&
-                e2e.contains("databaseId=\"PostgreSQL\"") &&
-                e2e.contains("SELECT 2620 AS RESULT_VALUE") &&
-                e2e.contains("SELECT 2600 AS RESULT_VALUE") &&
-                e2e.contains("target-derived PostgreSQL databaseId variant must win over the default variant"),
+            shared.contains("registeredActionSelectsTargetDatabaseIdVariant") &&
+                shared.contains("databaseId=\"PostgreSQL\"") &&
+                shared.contains("fixture.DatabaseIdQueryMapper") &&
+                shared.contains("SELECT 2620 AS RESULT_VALUE") &&
+                shared.contains("SELECT 2600 AS RESULT_VALUE") &&
+                shared.contains("expectedValue = \"2620\""),
         )
         val refusalStart = e2e.indexOf("fun registeredActionReachesProductionFailClosedPath(")
         val refusalEnd = e2e.indexOf("private fun Driver.assertNoDatabaseRefusalState()", refusalStart)

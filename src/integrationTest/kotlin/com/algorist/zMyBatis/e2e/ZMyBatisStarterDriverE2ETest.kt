@@ -1,11 +1,13 @@
 package com.algorist.zMyBatis.e2e
 
+import com.algorist.zMyBatis.e2e.IdeaStarterFixture.assertLoadedZMyBatisCandidate
+import com.algorist.zMyBatis.e2e.IdeaStarterFixture.copySampleProject
+import com.algorist.zMyBatis.e2e.IdeaStarterFixture.starterContext
+import com.algorist.zMyBatis.e2e.IdeaStarterFixture.strictCIServer
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
 import com.intellij.driver.model.RemoteMouseButton
-import com.intellij.driver.sdk.arePluginsInitialized
 import com.intellij.driver.sdk.invokeAction
-import com.intellij.driver.sdk.isPluginLoaded
 import com.intellij.driver.sdk.openFile
 import com.intellij.driver.sdk.singleProject
 import com.intellij.driver.sdk.ui.Finder
@@ -26,24 +28,12 @@ import com.intellij.driver.sdk.ui.components.elements.waitForNoOpenedDialogs
 import com.intellij.driver.sdk.ui.ui
 import com.intellij.driver.sdk.waitFor
 import com.intellij.driver.sdk.waitForIndicators
-import com.intellij.ide.starter.ci.CIServer
-import com.intellij.ide.starter.ci.NoCIServer
-import com.intellij.ide.starter.di.di
 import com.intellij.ide.starter.driver.engine.runIdeWithDriver
-import com.intellij.ide.starter.models.IdeInfo
-import com.intellij.ide.starter.models.TestCase
-import com.intellij.ide.starter.plugins.PluginConfigurator
-import com.intellij.ide.starter.project.LocalProjectInfo
 import com.intellij.ide.starter.runner.IDECommandLine
 import com.intellij.ide.starter.runner.IDERunContext
-import com.intellij.ide.starter.runner.Starter
 import com.intellij.ide.starter.runner.openTestCaseProject
-import com.intellij.ide.starter.runner.startIdeWithoutProject
-import com.intellij.ide.starter.ide.IDETestContext
 import com.intellij.platform.testFramework.teamCity.TeamCityReporter.SyntheticTestKind
-import com.intellij.platform.testFramework.teamCity.TeamCityReporter.TestMetadata
 import com.intellij.openapi.util.SystemInfo
-import com.intellij.tools.ide.starter.product.idea.ultimate.IdeaUltimate
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.AfterEach
@@ -51,22 +41,18 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInfo
-import org.junit.jupiter.api.fail
 import org.junit.jupiter.api.io.TempDir
 import org.postgresql.Driver as PostgreSqlDriver
-import org.kodein.di.DI
-import org.kodein.di.bindSingleton
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
-import kotlin.io.path.Path as pathOf
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 @Remote("com.algorist.zMyBatis.settings.ZMyBatisSettings", plugin = "com.algorist.zMyBatis")
 interface ZMyBatisSettingsRemote {
     fun getAutoFormatSql(): Boolean
+    fun getSqlPreview(): Boolean
     fun setAutoFormatSql(value: Boolean)
     fun setSqlPreview(value: Boolean)
 }
@@ -106,7 +92,7 @@ interface PluginDetailsRemote {
     fun getVersion(): String?
 }
 
-private class JTextAreaUi(data: ComponentData) : UiComponent(data) {
+internal class JTextAreaUi(data: ComponentData) : UiComponent(data) {
     var text: String
         get() = driver.cast(component, JTextComponentRemote::class).getText()
         set(value) {
@@ -114,7 +100,7 @@ private class JTextAreaUi(data: ComponentData) : UiComponent(data) {
         }
 }
 
-private fun Finder.textArea(): JTextAreaUi =
+internal fun Finder.textArea(): JTextAreaUi =
     x("//div[@class='JBTextArea']", JTextAreaUi::class.java)
 
 private fun Finder.rawConfirmation(): UiComponent =
@@ -158,57 +144,8 @@ class ZMyBatisStarterDriverE2ETest {
     }
 
     companion object {
-        private val IDE_RELEASE = requireNotNull(System.getProperty("zmybatis.ide.release")) { "Gradle must select the exact IDEA release" }
         private const val EXECUTE_ACTION_TEXT = "Execute (zMyBatis)"
         private const val PARAMETER_DIALOG_TITLE = "Enter MyBatis Parameters"
-        private val pluginArchive: Path = pathOf(
-            System.getenv("ZMYBATIS_E2E_PLUGIN_ARCHIVE")
-                ?.takeIf { it.isNotBlank() }
-                ?: System.getProperty("path.to.build.plugin"),
-        ).toAbsolutePath()
-        private val expectedCandidateVersion: String =
-            System.getenv("ZMYBATIS_E2E_CANDIDATE_VERSION")
-                ?.takeIf { it.isNotBlank() }
-                ?: pluginArchive.fileName.toString()
-                    .takeIf { it.startsWith("zMyBatis-") && it.endsWith(".zip") }
-                    ?.removePrefix("zMyBatis-")
-                    ?.removeSuffix(".zip")
-                ?: error("Unable to derive the zMyBatis E2E candidate version")
-        private const val ZMYBATIS_PLUGIN_ID = "com.algorist.zMyBatis"
-        private val sampleProject: Path = pathOf("src/integrationTest/testProject").toAbsolutePath()
-        private val activationSeedLock = Any()
-
-        @Volatile
-        private var sharedActivationSeedConfigDir: Path? = null
-
-        init {
-            // Starter and the IDE run in separate processes. Make IDE-side exceptions/freezes fail
-            // the JUnit process instead of allowing a false green.
-            di = DI {
-                extend(di)
-                bindSingleton<CIServer>(overrides = true) { strictCIServer() }
-            }
-        }
-
-        // Starter 263 adds TeamCity TestMetadata to the mandatory CIServer failure callback
-        // alongside SyntheticTestKind. Keep this unstable API scoped to the test adapter;
-        // production code and the rest of the E2E harness do not depend on that internal type.
-        @Suppress("UnstableApiUsage")
-        private fun strictCIServer(): CIServer =
-            object : CIServer by NoCIServer {
-                override fun reportTestFailure(
-                    testName: String,
-                    message: String,
-                    details: String,
-                    linkToLogs: String?,
-                    kind: SyntheticTestKind,
-                    generifyTestName: Boolean,
-                    additionalMetadata: List<TestMetadata>,
-                ) {
-                    fail { "$testName fails: $message\n$details" }
-                }
-            }
-
     }
 
     @Test
@@ -231,77 +168,6 @@ class ZMyBatisStarterDriverE2ETest {
             )
         }
         assertTrue(failure.message?.contains("legacy-platform-theme fails: $message") == true)
-    }
-
-    @Test
-    fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-zero-binding-postgresql-project"))
-        val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
-        val context = starterContext("action-zero-binding-postgresql", projectDir)
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
-
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-
-                service(ZMyBatisSettingsRemote::class).apply {
-                    setAutoFormatSql(false)
-                    setSqlPreview(true)
-                }
-
-                phaseBoundary("datasource_begin")
-                preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
-                phaseBoundary("datasource_ready")
-
-                openFile("Query.xml")
-                ui.codeEditorForFile("Query.xml").clickOnPosition(2, 20)
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
-
-                waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
-                    ui.popups().list().isNotEmpty()
-                }
-                val dataSourceList = ui.popup().list()
-                dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
-                dataSourceList.setFocus()
-                dataSourceList.keyboard { right() }
-                waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
-                    ui.popups().list().last().hasText("public")
-                }
-                ui.popups().list().last().waitOneText("public").click()
-
-                ui.dialog(title = "zMyBatis — SQL Preview") {
-                    assertEquals(
-                        "SELECT 7 AS RESULT_VALUE",
-                        textArea().text.trim(),
-                        "zero-binding preview must equal the exact SQL submitted to Database Tools",
-                    )
-                    button("Execute").click()
-                }
-
-                waitFor(
-                    message = "PostgreSQL Database Tools result grid contains the zero-binding value",
-                    timeout = 2.minutes,
-                ) {
-                    try {
-                        ui.accessibleTable {
-                            byType("com.intellij.database.run.ui.table.TableResultView")
-                        }.content().values.any { row ->
-                            row.values.any { cell -> cell.trim() == "7" }
-                        }
-                    } catch (_: com.intellij.driver.sdk.WaitForException) {
-                        false
-                    }
-                }
-                ui.waitForNoOpenedDialogs()
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -980,85 +846,6 @@ class ZMyBatisStarterDriverE2ETest {
     }
 
     @Test
-    fun registeredActionSelectsTargetDatabaseIdVariant(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-postgresql-database-id-project"))
-        val mapper = """
-            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-            <mapper namespace="fixture.QueryMapper">
-            <select id="ping" databaseId="PostgreSQL">SELECT 2620 AS RESULT_VALUE</select>
-            <select id="ping">SELECT 2600 AS RESULT_VALUE</select>
-            </mapper>
-        """.trimIndent()
-        Files.writeString(projectDir.resolve("PostgreSqlDatabaseIdQuery.xml"), mapper)
-
-        val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
-        val context = starterContext("action-postgresql-database-id", projectDir)
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
-
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-
-                service(ZMyBatisSettingsRemote::class).apply {
-                    setAutoFormatSql(false)
-                    setSqlPreview(true)
-                }
-
-                phaseBoundary("datasource_begin")
-                preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
-                phaseBoundary("datasource_ready")
-
-                openFile("PostgreSqlDatabaseIdQuery.xml")
-                ui.codeEditorForFile("PostgreSqlDatabaseIdQuery.xml").clickOnPosition(3, 20)
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
-
-                waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
-                    ui.popups().list().isNotEmpty()
-                }
-                val dataSourceList = ui.popup().list()
-                dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
-                dataSourceList.setFocus()
-                dataSourceList.keyboard { right() }
-                waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
-                    ui.popups().list().last().hasText("public")
-                }
-                ui.popups().list().last().waitOneText("public").click()
-
-                ui.dialog(title = "zMyBatis — SQL Preview") {
-                    assertEquals(
-                        "SELECT 2620 AS RESULT_VALUE",
-                        textArea().text.trim(),
-                        "target-derived PostgreSQL databaseId variant must win over the default variant",
-                    )
-                    button("Execute").click()
-                }
-
-                waitFor(
-                    message = "PostgreSQL Database Tools result grid contains databaseId-selected value",
-                    timeout = 2.minutes,
-                ) {
-                    try {
-                        val values = ui.accessibleTable {
-                            byType("com.intellij.database.run.ui.table.TableResultView")
-                        }.content().values.flatMap { row -> row.values }.map { it.trim() }.toSet()
-                        "2620" in values && "2600" !in values
-                    } catch (_: com.intellij.driver.sdk.WaitForException) {
-                        false
-                    }
-                }
-                ui.waitForNoOpenedDialogs()
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
-    }
-
-    @Test
     fun registeredMutationDeclarationForcesPreviewWhenSettingDisabled(@TempDir tempDir: Path) {
         PostgreSqlExecutionProbe.create(withMutationTable = true).use { probe ->
             probe.assertNotExecuted()
@@ -1485,121 +1272,6 @@ class ZMyBatisStarterDriverE2ETest {
         )
     }
 
-    private fun starterContext(
-        testName: String,
-        projectDir: Path,
-    ): IDETestContext {
-        val context =
-            Starter.newContext(
-                testName,
-                TestCase(IdeInfo.IdeaUltimate, LocalProjectInfo(projectDir)).useRelease(IDE_RELEASE),
-            ).apply {
-                System.getenv("LICENSE_KEY")
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { setLicense(it) }
-                PluginConfigurator(this).installPluginFromPath(pluginArchive)
-            }
-
-        val restoreStartedAtNanos = System.nanoTime()
-        val seedKey = activationSeedConfigDir().resolve("idea.key")
-        Files.createDirectories(context.paths.configDir)
-        Files.copy(
-            seedKey,
-            context.paths.configDir.resolve("idea.key"),
-            StandardCopyOption.REPLACE_EXISTING,
-        )
-        assertTrue(
-            Files.isRegularFile(context.paths.configDir.resolve("idea.key")),
-            "activation seed must materialize an independent licensed scenario config",
-        )
-        val restoreDurationMs = (System.nanoTime() - restoreStartedAtNanos) / 1_000_000
-        println(
-            "ZMYBATIS_E2E_ACTIVATION_RESTORE test=$testName duration_ms=$restoreDurationMs",
-        )
-        return context
-    }
-
-    private fun activationSeedConfigDir(): Path {
-        sharedActivationSeedConfigDir?.let { return it }
-        return synchronized(activationSeedLock) {
-            sharedActivationSeedConfigDir
-                ?: createActivationSeedConfig().also { sharedActivationSeedConfigDir = it }
-        }
-    }
-
-    private fun createActivationSeedConfig(): Path {
-        val seedContext =
-            Starter.newContext(
-                "activation-seed",
-                TestCase(IdeInfo.IdeaUltimate, LocalProjectInfo(sampleProject)).useRelease(IDE_RELEASE),
-            ).apply {
-                System.getenv("LICENSE_KEY")
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { setLicense(it) }
-                PluginConfigurator(this).installPluginFromPath(pluginArchive)
-            }
-
-        val seedStartedAtNanos = System.nanoTime()
-        activateBeforeOpeningProject(seedContext)
-        val regularFiles =
-            Files.walk(seedContext.paths.configDir).use { paths ->
-                paths.filter { Files.isRegularFile(it) }.count()
-            }
-        val seedDurationMs = (System.nanoTime() - seedStartedAtNanos) / 1_000_000
-        println(
-            "ZMYBATIS_E2E_ACTIVATION_SEED_READY duration_ms=$seedDurationMs files=$regularFiles",
-        )
-        return seedContext.paths.configDir
-    }
-
-    private fun activateBeforeOpeningProject(context: IDETestContext) {
-        val activationStartedAtNanos = System.nanoTime()
-        // Keep the normal license/trial flow, but complete it before project-tree reads begin.
-        // On 2026.2.3 activation dynamically reloads schemes; overlapping project startup races them.
-        context.runIdeWithDriver(commandLine = ::startIdeWithoutProject, launchName = "activation")
-            .useDriverAndCloseIde {
-                waitFor("application plugins initialized", timeout = 2.minutes) { arePluginsInitialized() }
-                if (!isPluginLoaded("com.intellij.modules.ultimate")) {
-                    waitFor("native trial action available", timeout = 2.minutes) {
-                        service(TrialStateServiceRemote::class).getTrialAvailable().getValue() == true
-                    }
-                    // The release's native action starts its normal trial without a project.
-                    // Register opens subscription management, which has no trial tab in 2026.2.3.
-                    invokeAction("StartTrial", now = false)
-                }
-                waitFor("Ultimate activation complete before project startup", timeout = 2.minutes) {
-                    isPluginLoaded("com.intellij.modules.ultimate") && arePluginsInitialized()
-                }
-            }
-        assertTrue(
-            Files.isRegularFile(context.paths.configDir.resolve("idea.key")),
-            "activation must persist its state before the project run",
-        )
-        val durationMs = (System.nanoTime() - activationStartedAtNanos) / 1_000_000
-        println(
-            "ZMYBATIS_E2E_ACTIVATION config=${context.paths.configDir.fileName} duration_ms=$durationMs",
-        )
-    }
-
-    private fun Driver.assertLoadedZMyBatisCandidate() {
-        val pluginId = utility(PluginIdRemote::class).getId(ZMYBATIS_PLUGIN_ID)
-        val detailsService = service(PluginDetailsServiceRemote::class)
-        assertTrue(
-            detailsService.isLoaded(pluginId),
-            "zMyBatis candidate must be loaded in the current IDE process",
-        )
-        val details = detailsService.findDetails(pluginId)
-        assertTrue(
-            details != null,
-            "PluginDetailsService must resolve the loaded zMyBatis candidate",
-        )
-        assertEquals(
-            expectedCandidateVersion,
-            details?.getVersion(),
-            "the current IDE process must load the exact validation candidate version",
-        )
-    }
-
     private fun Driver.databaseCredentialsPromptOpened(): Boolean =
         ui.isDialogOpened(
             "//div[contains(@title, 'Connecting to') and .//div[@visible_text='Please provide database credentials.']]",
@@ -1921,23 +1593,5 @@ class ZMyBatisStarterDriverE2ETest {
             }
             """.trimIndent(),
         )
-    }
-
-    private fun copySampleProject(destination: Path): Path {
-        require(Files.isDirectory(sampleProject)) { "Missing versioned E2E sample project: $sampleProject" }
-
-        Files.walk(sampleProject).use { paths ->
-            paths.forEach { source ->
-                val relative = sampleProject.relativize(source)
-                val target = destination.resolve(relative.toString())
-                if (Files.isDirectory(source)) {
-                    Files.createDirectories(target)
-                } else {
-                    target.parent?.let(Files::createDirectories)
-                    Files.copy(source, target)
-                }
-            }
-        }
-        return destination
     }
 }
