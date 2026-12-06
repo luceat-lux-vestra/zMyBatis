@@ -10,6 +10,7 @@ import com.algorist.zMyBatis.e2e.foundation.RunMode
 import com.algorist.zMyBatis.e2e.foundation.Scenario
 import com.algorist.zMyBatis.e2e.foundation.SessionResources
 import com.algorist.zMyBatis.e2e.foundation.TargetIdentity
+import com.algorist.zMyBatis.e2e.foundation.hostFromProductCode
 import com.algorist.zMyBatis.e2e.foundation.verifyFreshResult
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
@@ -377,12 +378,10 @@ private class StarterHostSession private constructor(
                 }
                 waitForIndicators(5.minutes)
                 val build = utility(FoundationApplicationInfo::class).getInstance().getBuild()
-                val actualHost = when (build.getProductCode()) {
-                    "IU" -> Host.IDEA
-                    "DG" -> Host.DATAGRIP
-                    else -> error("Unexpected IDE product code")
-                }
-                check(actualHost == host)
+                val productCode = build.getProductCode()
+                println("ZMYBATIS_FOUNDATION_HOST_OBSERVED expected=$host product_code=$productCode build=${build.asString()}")
+                val actualHost = hostFromProductCode(productCode)
+                check(actualHost == host) { "Expected host $host but observed $actualHost ($productCode)" }
                 println("ZMYBATIS_FOUNDATION_HOST host=$actualHost build=${build.asString()} process=${started.process.id}")
                 val plugin = utility(PluginIdRemote::class).getId("com.algorist.zMyBatis")
                 val details = service(PluginDetailsServiceRemote::class)

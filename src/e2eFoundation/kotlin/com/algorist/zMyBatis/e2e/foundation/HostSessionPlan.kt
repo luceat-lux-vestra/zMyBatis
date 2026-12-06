@@ -2,6 +2,13 @@ package com.algorist.zMyBatis.e2e.foundation
 
 /** Test-only execution contract. No Starter dependency, no product or CI authority. */
 internal enum class Host { IDEA, DATAGRIP }
+
+/** Exact ApplicationInfo build product codes, not display-name abbreviations. */
+internal fun hostFromProductCode(code: String): Host = when (code) {
+    "IU" -> Host.IDEA
+    "DB" -> Host.DATAGRIP
+    else -> error("Unexpected IDE product code: $code")
+}
 internal enum class HostState { NO_TARGET, CONFIGURED }
 internal enum class RunMode { ROUTINE, TARGETED }
 

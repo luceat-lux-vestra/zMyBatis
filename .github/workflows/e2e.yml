@@ -252,7 +252,8 @@ jobs:
             foundation-diagnostic.log
             build/reports/tests/ideaFoundationDiagnostic
             build/test-results/ideaFoundationDiagnostic
-            out/ide-tests/tests/**/foundation-idea-diagnostic/log/idea.log
+            out/ide-tests/tests/**/foundation-idea-diagnostic/**/log/idea.log
+            out/ide-tests/tests/**/foundation-idea-diagnostic/**/log/screenshots/**
           if-no-files-found: warn
 
       - name: Surface real-database IDE diagnostics
@@ -495,7 +496,8 @@ jobs:
             foundation-diagnostic.log
             build/reports/tests/dataGripFoundationDiagnostic
             build/test-results/dataGripFoundationDiagnostic
-            out/ide-tests/tests/**/foundation-datagrip-diagnostic/log/idea.log
+            out/ide-tests/tests/**/foundation-datagrip-diagnostic/**/log/idea.log
+            out/ide-tests/tests/**/foundation-datagrip-diagnostic/**/log/screenshots/**
           if-no-files-found: warn
 
       - name: Upload DataGrip E2E artifact identity

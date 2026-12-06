@@ -3,6 +3,14 @@ package com.algorist.zMyBatis.e2e.foundation
 import org.junit.Test
 
 class HostSessionPlanTest {
+    @Test fun productCodesIdentifyOnlySupportedActualHosts() {
+        check(hostFromProductCode("IU") == Host.IDEA)
+        check(hostFromProductCode("DB") == Host.DATAGRIP)
+        for (unsupported in listOf("DG", "IC", "PY", "")) {
+            check(fails { hostFromProductCode(unsupported) } is IllegalStateException)
+        }
+    }
+
     private val candidate = Candidate("candidate", "a".repeat(64))
     private class Fake(override val candidate: Candidate, private val events: MutableList<String>) : HostSession {
         override val host = Host.IDEA

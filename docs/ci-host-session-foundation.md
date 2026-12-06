@@ -14,8 +14,11 @@ deferred observations and fixture cleanup. It is scope evidence, not a gate.
 The new StarterHostSession diagnostic adapter uses one ordered JUnit method
 for the entire selected plan, so Starter's native method ownership suffices:
 no per-scenario JUnit process boundary, no global supervisor override.
-Actual method-scoped close behavior and new ApplicationInfo remote signatures
-still require runtime verification. IDEA uses the existing activation seed;
+IDEA method-scoped close behavior and ApplicationInfo remote calls passed
+on the first exact targeted run. DataGrip initially failed host identification:
+its actual distribution code is DB, not DG. The strict product-code mapper
+now recognizes IU/DB only; unknown codes still fail. DataGrip scenario
+execution requires renewed exact-head runtime evidence. IDEA uses the existing activation seed;
 DataGrip uses its own Starter context and strict reporting. Both hash the exact
 explicit archive before launch and after readback of the loaded version, and
 verify actual product code and process identity. This checks archive provenance
@@ -72,7 +75,9 @@ The scenario registry rejects unknown IDs. The selected existing host job
 builds its exact candidate, retains read-only Gradle cache behavior,
 runs only the targeted host task, skips restart-only setup and legacy suite
 work, and uploads separate foundation-targeted evidence with scope and hash.
-The workflow validates the actual terminal report. Routine/manual without
+The workflow validates the actual terminal report. Diagnostic failures retain full
+Gradle exception causes and nested Starter log/screenshot paths; this avoids
+losing the real error behind a DriverWithContextError wrapper. Routine/manual without
 diagnostic inputs, PR validation and main cache prime retain existing routes.
 Neither targeted result is authoritative Merge Gate or release evidence.
 No claim that the platform Gradle plugin avoids a redundant build task until
