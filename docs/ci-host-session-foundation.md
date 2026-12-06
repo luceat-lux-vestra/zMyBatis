@@ -38,7 +38,14 @@ requested datasource. A unique sequence proves exactly one invocation and
 post-close verification; the exact visible matrix must match all columns.
 Direct native console/session object identity, console reuse, normal editor
 menu, realistic user data, unsaved Document and full coverage remain pending.
-The new roles/schema and remote username getter require real host validation.
+The first IDEA discrimination run (47668403235, exact HEAD 1a2be47) compiled,
+passed cold refusal and introspected both sources, but stopped before native
+execution because the second datasource was not yet present in the existing
+XML at the first persistence check. The bounded save wait now distinguishes
+missing entry/file (pending) from malformed, duplicate or wrong driver/UUID
+(hard failure); strict post-save reads remain mandatory. Real save completion,
+remote username getter and native connection/schema result need exact-head
+runtime proof. No assertion was removed.
 Neither the synthetic query nor a diagnostic pass proves release readiness.
 
 ## Bounded local diagnostic

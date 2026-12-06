@@ -17,7 +17,8 @@ import java.sql.SQLException
 import java.util.Properties
 import java.util.UUID
 import org.postgresql.Driver as PostgreSqlDriver
-import javax.xml.parsers.DocumentBuilderFactory
+import com.algorist.zMyBatis.e2e.foundation.findPersistedDataSourceId
+import com.algorist.zMyBatis.e2e.foundation.isPersistedDataSourceReady
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -493,17 +494,17 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     assertEquals(1, schemas.count { it == requiredSchema })
     println("ZMYBATIS_E2E_FIXTURE phase=explicit_schema_ready schema=$requiredSchema")
 
-    // Verify real persisted driver binding and UUID as an independent readback,
-    // not as a substitute for the live model and native execution assertions.
+    // SaveAll is asynchronous: the XML can already exist for a previous
+    // datasource while this new entry has not been persisted yet. Only absence
+    // is retryable. Present-but-invalid identity must fail immediately.
     invokeAction("SaveAll")
     waitFor(
-        message = "fixture: Database Tools persisted the exact datasource and pinned driver reference",
+        message = "fixture: Database Tools persisted datasource '$dataSourceName' with exact UUID and driver",
         timeout = 30.seconds,
     ) {
-        val file = projectDir.resolve(".idea/dataSources.xml")
-        Files.isRegularFile(file) && readPostgreSqlDataSourceId(projectDir, driverId, dataSourceName) == fixtureId
+        isPersistedDataSourceReady(projectDir.resolve(".idea/dataSources.xml"), driverId, dataSourceName, fixtureId)
     }
-    println("ZMYBATIS_E2E_FIXTURE phase=identity_persisted")
+    println("ZMYBATIS_E2E_FIXTURE phase=identity_persisted datasource=$dataSourceName")
     fixtureId
 }
 
@@ -511,41 +512,8 @@ internal fun readPostgreSqlDataSourceId(
     projectDir: Path,
     driverId: String = POSTGRES_E2E_DRIVER_ID,
     dataSourceName: String = POSTGRES_E2E_DATA_SOURCE_NAME,
-): String {
-    val dataSourcesFile = projectDir.resolve(".idea/dataSources.xml")
-    check(Files.isRegularFile(dataSourcesFile)) {
-        "Database Tools must persist .idea/dataSources.xml before target binding"
-    }
-
-    val factory = DocumentBuilderFactory.newInstance().apply {
-        setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-        setFeature("http://xml.org/sax/features/external-general-entities", false)
-        setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-        isXIncludeAware = false
-        isExpandEntityReferences = false
-    }
-    val document = Files.newInputStream(dataSourcesFile).use { input ->
-        factory.newDocumentBuilder().parse(input)
-    }
-    val dataSources = document.getElementsByTagName("data-source")
-    for (index in 0 until dataSources.length) {
-        val attributes = dataSources.item(index).attributes
-        if (attributes.getNamedItem("name")?.nodeValue == dataSourceName) {
-            val dataSource = dataSources.item(index) as org.w3c.dom.Element
-            val driverRefs = dataSource.getElementsByTagName("driver-ref")
-            check(driverRefs.length == 1 &&
-                driverRefs.item(0).textContent.trim() == driverId
-            ) {
-                "Database Tools-created PostgreSQL datasource must use the pinned fixture driver"
-            }
-            val uuid = attributes.getNamedItem("uuid")?.nodeValue
-            check(!uuid.isNullOrBlank()) {
-                "Database Tools-created PostgreSQL datasource must have a stable UUID"
-            }
-            return uuid
-        }
-    }
-    error("Database Tools-created PostgreSQL datasource '$dataSourceName' was not persisted")
+): String = checkNotNull(findPersistedDataSourceId(projectDir.resolve(".idea/dataSources.xml"), driverId, dataSourceName)) {
+    "Database Tools-created PostgreSQL datasource '$dataSourceName' was not persisted"
 }
 
 private fun xmlFixtureValue(value: String): String =
