@@ -7,6 +7,7 @@ import com.intellij.driver.sdk.arePluginsInitialized
 import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.isPluginLoaded
 import com.intellij.driver.sdk.openFile
+import com.intellij.driver.sdk.singleProject
 import com.intellij.driver.sdk.ui.Finder
 import com.intellij.driver.sdk.ui.components.ComponentData
 import com.intellij.driver.sdk.ui.components.UiComponent
@@ -230,27 +231,6 @@ class ZMyBatisStarterDriverE2ETest {
             )
         }
         assertTrue(failure.message?.contains("legacy-platform-theme fails: $message") == true)
-    }
-
-    @Test
-    fun packagedPluginLoadsAndProductionServiceIsCallable(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("service-project"))
-
-        val context = starterContext("production-service", projectDir)
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-
-                // This is the shipping application service, reached over Driver JMX/RMI. No
-                // test-only production hook participates in the assertion.
-                assertTrue(service(ZMyBatisSettingsRemote::class).getAutoFormatSql())
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -1161,35 +1141,6 @@ class ZMyBatisStarterDriverE2ETest {
         }
     }
 
-    @Test
-    fun registeredProviderAnnotationFailsClosedWithExplicitNotice(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-provider-unsupported-project"))
-        writeDirectJavaProviderMapper(projectDir)
-
-        val context = starterContext("action-provider-unsupported", projectDir)
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-
-                openFile("JavaProviderMapper.java")
-                ui.codeEditorForFile("JavaProviderMapper.java").clickOnPosition(7, 12)
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
-
-                ui.dialog(title = "zMyBatis: Provider Not Supported") {
-                    button("OK").click()
-                }
-                ui.waitForNoOpenedDialogs()
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
-    }
-
     private fun assertNativePostgreSqlHistoryContainsAndExcludes(
         configDir: Path,
         requiredSql: String,
@@ -1437,7 +1388,10 @@ class ZMyBatisStarterDriverE2ETest {
     @Test
     fun registeredActionReachesProductionFailClosedPath(@TempDir tempDir: Path) {
         val projectDir = copySampleProject(tempDir.resolve("action-project"))
+        writeDirectJavaProviderMapper(projectDir)
 
+        // The read-only service smoke and two no-database refusals belong to one
+        // ordered user scenario. Never retain a Driver across JUnit lifecycles.
         val context = starterContext("action-no-datasource", projectDir)
         beginIdeLaunch()
         context
@@ -1446,12 +1400,15 @@ class ZMyBatisStarterDriverE2ETest {
                 phaseBoundary("driver_connected")
                 waitForIndicators(5.minutes)
                 phaseBoundary("indicators_ready")
-                openFile("Query.xml")
 
+                assertNoDatabaseRefusalState()
+                // The shipping application service is reached over Driver JMX/RMI.
+                assertTrue(service(ZMyBatisSettingsRemote::class).getAutoFormatSql())
+                println("ZMYBATIS_E2E_REFUSAL_CLAIM claim=production_service result=PASS")
+
+                openFile("Query.xml")
                 ideFrame {
-                    // openFile starts at the document origin. Move through the real editor action
-                    // to the canonical mapper statement before invoking the context-gated plugin
-                    // action, then prove the production no-datasource refusal is still reached.
+                    // Keep the supported statement's no-datasource refusal as the first action.
                     invokeAction("EditorDown")
                     invokeAction("zMyBatis.Execute", now = false)
                     dialog(title = "zMyBatis: Execution Target Unavailable") {
@@ -1459,9 +1416,34 @@ class ZMyBatisStarterDriverE2ETest {
                     }
                     waitForNoOpenedDialogs()
                 }
+                assertNoDatabaseRefusalState()
+                println("ZMYBATIS_E2E_REFUSAL_CLAIM claim=no_datasource result=PASS")
+
+                openFile("JavaProviderMapper.java")
+                ui.codeEditorForFile("JavaProviderMapper.java").clickOnPosition(7, 12)
+                ideFrame {
+                    invokeAction("zMyBatis.Execute", now = false)
+                }
+                ui.dialog(title = "zMyBatis: Provider Not Supported") {
+                    button("OK").click()
+                }
+                ui.waitForNoOpenedDialogs()
+                assertNoDatabaseRefusalState()
+                println("ZMYBATIS_E2E_REFUSAL_CLAIM claim=unsupported_provider result=PASS")
+
                 phaseBoundary("body_complete")
             }
         phaseBoundary("ide_closed")
+    }
+
+    private fun Driver.assertNoDatabaseRefusalState() {
+        ui.waitForNoOpenedDialogs()
+        val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(singleProject())
+        assertTrue(facade.getDataSources().isEmpty(), "refusal scenario must not acquire a datasource")
+        assertFalse(ui.accessibleTable {
+            byType("com.intellij.database.run.ui.table.TableResultView")
+        }.present(), "refusal scenario must not create a native result grid")
+        assertTrue(service(ZMyBatisSettingsRemote::class).getAutoFormatSql())
     }
 
     private fun openTestCaseProjectWithPersistentPasswordSafe(

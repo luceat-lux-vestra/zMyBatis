@@ -12,8 +12,8 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
 
 `ZMyBatisStarterDriverE2ETest` targets the **actual IntelliJ IDEA Ultimate 2026.3** process on the current Java LTS. The exact packaged plugin must complete these maintained PostgreSQL scenarios before 2026.3 runtime support can be claimed:
 
-1. **Packaged-plugin / production-service happy path**
-   - installs the exact `buildPlugin` archive into a separate IDE process;
+1. **Packaged-plugin / production-service happy path** (first claim of the combined no-database scenario in item 10)
+   - installs the exact `buildPlugin` archive into a fresh scenario IDE process;
    - copies the versioned sample project into a fresh temporary directory;
    - opens the project and waits for supported background-indicator readiness;
    - reaches the shipping `ZMyBatisSettings` application service over Driver JMX/RMI and asserts its typed production result.
@@ -43,7 +43,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
    - declares an XML `<update>` while ordinary SQL Preview is disabled;
    - requires the final-plan preview anyway because statement kind is mutation evidence;
    - cancels a real disposable UPDATE and requires no result grid, an unchanged independent PostgreSQL sequence sentinel and unchanged row state, including after IDE shutdown; then executes the exact SQL via independent auto-commit JDBC to prove both observation channels respond.
-7. **Unsupported Provider annotation path**
+7. **Unsupported Provider annotation path** (last claim of the combined no-database scenario in item 10)
    - opens a real direct Java `@SelectProvider` method in the packaged IDE;
    - invokes the registered action and requires the explicit `zMyBatis: Provider Not Supported` notice;
    - no datasource or alternate execution route is involved.
@@ -58,10 +58,12 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
    - cancels one exact raw artifact and checks that it creates neither a native result grid nor native query-history entry and does not advance the server sequence;
    - invokes the same method again, proves the prior raw value was not retained, approves a different exact SQL artifact, observes its native result value, verifies exactly one server-side sequence increment after IDE shutdown, and verifies literal executed SQL bytes exist and cancelled SQL bytes do not exist across every regular history file (read errors fail the test);
    - the build-tool-free Starter sample supplies minimal source stubs for the MyBatis annotation FQNs so Java PSI can resolve the direct annotation; real MyBatis 3.6.0 annotation resolution remains independently covered by the Java source-adapter project fixture.
-10. **Registered-action fail-closed no-datasource path**
-   - opens the mapper fixture in a fresh IDE process without any datasource;
-   - invokes the real production action from the supported statement context;
-   - requires the typed `zMyBatis: Execution Target Unavailable` refusal instead of preparation or execution.
+10. **Combined packaged-service and registered-action fail-closed no-datasource path** (#585)
+   - opens the mapper fixture in a fresh IDE process without any datasource, with the independent Java Provider source prepared before startup;
+   - verifies the shipping service/default setting (item 1), then invokes the real production action from the supported XML statement context;
+   - requires the typed `zMyBatis: Execution Target Unavailable` refusal instead of preparation or execution;
+   - after dismissal, requires no datasource, no native result grid and unchanged default setting, then exercises the independent Java Provider method and explicit Provider refusal (item 7);
+   - checks the same clean observable boundary before, between and after the actions; logs separate fixed claim markers and closes the one managed IDE through the normal JUnit lifecycle. Provider is now exercised after a refused XML action, not an independent cold IDE launch. No cross-JUnit Driver sharing or general shared-session guarantee.
 11. **Large multi-mapper / persisted-target registered-action regression**
    - generates 256 inert mapper XML documents across eight module-shaped resource trees plus one root mapper and one shared-fragment mapper;
    - uses qualified cross-document `<include>` references so the shipping action must traverse the real lazy project-expansion/source-selection boundary instead of the root-only fast path;
@@ -140,8 +142,7 @@ its normal private CI log:
 
 No new data-source contents, SQL, license values or filesystem paths are printed
 by these markers. Neither diagnostic stream substitutes for exact packaged
-artifact identity, required tests, or Merge Gate. No scenario consolidation,
-task exclusion, or performance benefit is claimed by instrumentation alone.
+artifact identity, required tests, or Merge Gate. No task exclusion or performance benefit is claimed by instrumentation alone. #585's combined no-database scenario changes only the process grouping of three existing claims; the other scenario processes and readiness contract remain independent.
 
 ## CI evidence
 

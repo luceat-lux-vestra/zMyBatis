@@ -181,6 +181,8 @@ The Starter/Driver E2E must supply representative full click-throughs for:
 - direct-Java raw cancel/reinvoke/execute;
 - typed no-datasource refusal.
 
+#585 groups the read-only packaged service/default-setting check and both explicit no-database refusals within one fresh, ordered Starter/JUnit scenario. Distinct claim assertions and clean observable state boundaries remain required; Provider is not a separate cold launch. The other IDEA and independent DataGrip scenarios retain their process boundaries.
+
 The parameterType scenario is P5 packaged acceptance for historical #510/R05. These representative
 scenarios still do not replace the lower-layer stock MyBatis oracle or project-fixture lifecycle/
 prepared-cancellation evidence.
