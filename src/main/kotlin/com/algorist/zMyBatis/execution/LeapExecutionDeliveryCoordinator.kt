@@ -18,6 +18,7 @@ import com.algorist.zMyBatis.source.SourceGraphRevalidationFailure
 import com.algorist.zMyBatis.source.SourceGraphRevalidationResult
 import com.algorist.zMyBatis.source.StatementSourceGraphRevalidator
 import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 
 /**
@@ -28,6 +29,10 @@ import com.intellij.openapi.project.Project
  * Tools result path. Unsupported materialization fails closed; there is no prepared/modal fallback.
  */
 internal class LeapExecutionDeliveryCoordinator(project: Project) {
+    companion object {
+        private val LOG = Logger.getInstance(LeapExecutionDeliveryCoordinator::class.java)
+    }
+
     private val targetResolver = DatabaseToolsTargetResolver(project)
     private val consoleAdapter = DatabaseToolsConsoleAdapter.getInstance(project)
     private val approvalAdapter = LeapExecutionApprovalAdapter(project)
@@ -231,13 +236,36 @@ internal class LeapExecutionDeliveryCoordinator(project: Project) {
         targetDescriptor: ExecutionTargetDescriptor,
         isInvocationActive: () -> Boolean,
     ): Boolean {
-        if (!isInvocationActive()) return false
-        if (revalidate(authority) !is SourceGraphRevalidationResult.Current) return false
+        if (!isInvocationActive()) {
+            LOG.warn("zMyBatis: native delivery revalidation refused (reason=invocation-invalidated)")
+            return false
+        }
+
+        when (val source = revalidate(authority)) {
+            SourceGraphRevalidationResult.Current -> Unit
+            is SourceGraphRevalidationResult.Failed -> {
+                LOG.warn(
+                    "zMyBatis: native delivery revalidation refused " +
+                        "(reason=source-invalid:${source.failure.javaClass.simpleName})",
+                )
+                return false
+            }
+        }
 
         return when (val resolution = targetResolver.resolve(targetDescriptor)) {
             is DatabaseToolsTargetResolution.Success ->
-                planMatchesResolvedTarget(plan, resolution.resolvedTarget)
-            is DatabaseToolsTargetResolution.Failed -> false
+                planMatchesResolvedTarget(plan, resolution.resolvedTarget).also { matches ->
+                    if (!matches) {
+                        LOG.warn("zMyBatis: native delivery revalidation refused (reason=target-semantic-drift)")
+                    }
+                }
+            is DatabaseToolsTargetResolution.Failed -> {
+                LOG.warn(
+                    "zMyBatis: native delivery revalidation refused " +
+                        "(reason=target-resolution-failed:${resolution.failure.kind.name})",
+                )
+                false
+            }
         }
     }
 
