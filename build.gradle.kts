@@ -88,7 +88,7 @@ val e2eFoundationSources = layout.projectDirectory.dir("src/e2eFoundation/kotlin
 kotlin.sourceSets.named("test") { kotlin.srcDir(e2eFoundationSources) }
 kotlin.sourceSets.named("integrationTest") { kotlin.srcDir(e2eFoundationSources) }
 
-// Resolve the two credential proxy owners from the actual configured SDK, not from
+// Resolve credential and native-console proxy owners from the actual configured SDK, not from
 // a guessed Database Tools module name. Only integration-test compilation needs this.
 // This is a candidate owner lookup for the configured SDK layout, not a general plugin
 // descriptor/linkage resolver. The actual Driver registration and credential readback
@@ -108,6 +108,9 @@ abstract class GenerateStarterCredentialModuleIds : DefaultTask() {
         val classNames = linkedMapOf(
             "FIXTURE_DATABASE_CREDENTIALS_MODULE" to "com.intellij.database.access.DatabaseCredentials",
             "FIXTURE_DATABASE_AUTH_PROVIDER_MODULE" to "com.intellij.database.dataSource.DatabaseCredentialsAuthProvider",
+            "FOUNDATION_SESSION_MANAGER_MODULE" to "com.intellij.database.console.session.DatabaseSessionManager",
+            "FOUNDATION_DATABASE_SESSION_MODULE" to "com.intellij.database.console.session.DatabaseSession",
+            "FOUNDATION_JDBC_CONSOLE_MODULE" to "com.intellij.database.console.JdbcConsole",
         )
         val matches = classNames.mapValues { mutableListOf<File>() }
         val descriptors = mutableSetOf<String>()

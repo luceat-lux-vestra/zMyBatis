@@ -147,9 +147,10 @@ class FoundationHostDiagnosticTest {
             Scenario<StarterHostSession>("cold-refusal", host, HostState.NO_TARGET, setOf("typed-refusal", "no-execution")) { session, claims ->
                 session.coldRefusal(claims)
             },
-            Scenario<StarterHostSession>("native-select", host, HostState.CONFIGURED,
-                setOf("exact-preview", "actual-connection-and-schema", "fresh-native-result"), setOf("post-close-execution")) { session, claims ->
-                session.nativeSelect(claims)
+            Scenario<StarterHostSession>("native-select-repeat", host, HostState.CONFIGURED,
+                setOf("first-execution", "persisted-target-repeat", "second-execution", "native-console-reuse"),
+                setOf("post-close-executions")) { session, claims ->
+                session.nativeSelectRepeat(claims)
             },
         )
         val phases = FoundationPhases(host)
@@ -180,6 +181,8 @@ private class StarterHostSession private constructor(
     private val mapper: String,
     private val sql: String,
     private val probe: PostgreSqlExecutionProbe,
+    private val repeatSql: String,
+    private val repeatProbe: PostgreSqlExecutionProbe,
     private val database: FoundationPostgreSqlTargetFixture,
     private val phases: FoundationPhases,
 ) : HostSession {
@@ -261,9 +264,9 @@ private class StarterHostSession private constructor(
         phases.mark("target_ready")
     }
 
-    private fun Driver.invokeMapper() {
+    private fun Driver.invokeMapper(sqlLine: Int = 3) {
         openFile(mapper)
-        ui.codeEditorForFile(Path.of(mapper).fileName.toString()).clickOnPosition(3, 20)
+        ui.codeEditorForFile(Path.of(mapper).fileName.toString()).clickOnPosition(sqlLine, 20)
         ideFrame { invokeAction("zMyBatis.Execute", now = false) }
     }
 
@@ -271,6 +274,7 @@ private class StarterHostSession private constructor(
         phases.mark("cold_refusal_begin")
         inHost {
             probe.assertNotExecuted()
+            repeatProbe.assertNotExecuted()
             invokeMapper()
             claims.observe("typed-refusal") {
                 ui.dialog(title = "zMyBatis: Execution Target Unavailable") { button("OK").click() }
@@ -280,72 +284,105 @@ private class StarterHostSession private constructor(
             claims.observe("no-execution") {
                 check(visibleResults().isEmpty())
                 probe.assertNotExecuted()
+                repeatProbe.assertNotExecuted()
             }
         }
         phases.mark("cold_refusal_end")
     }
 
-    fun nativeSelect(claims: Claims) {
+    /** Self-contained two-invocation journey; targeted selection never runs a hidden scenario. */
+    fun nativeSelectRepeat(claims: Claims) {
         phases.mark("native_select_begin")
-        claims.afterClose("post-close-execution") { probe.assertExecutedOnce() }
+        claims.afterClose("post-close-executions") {
+            probe.assertExecutedOnce()
+            repeatProbe.assertExecutedOnce()
+        }
         inHost {
             val expectedTarget = checkNotNull(target)
-            val expected = listOf(listOf("731", database.targetUser, database.schema))
+            check(nativeConsoleObservations().isEmpty()) { "Fresh project already has a native console" }
+            claims.observe("first-execution") {
+                val before = visibleResults()
+                invokeMapper()
+                chooseTarget()
+                verifySelect(expectedTarget, sql, probe, "731", before)
+                repeatProbe.assertNotExecuted()
+            }
+            val first = requireSoleNativeConsole(expectedTarget.datasourceId)
+            val identity = rememberNativeConsole(first)
+            phases.mark("native_select_end")
+            phases.mark("native_repeat_begin")
             val before = visibleResults()
-            val executionsBefore = probe.executionCount()
-            check(executionsBefore == 0L && expected !in before)
-            invokeMapper()
-            waitFor("fixture datasource chooser or refusal", timeout = 30.seconds) {
-                executionFailure() != null || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
-            }
-            check(executionFailure() == null)
-            val list = ui.popup().list()
-            list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = true)
-            list.setFocus()
-            list.keyboard { right() }
-            // The fixture already proved this schema exists in the live model.
-            // Match the actual schema popup, not its position in the UI tree.
-            waitFor("explicit nondefault schema or refusal", timeout = 30.seconds) {
-                executionFailure() != null || ui.popups().list().any { it.hasText(database.schema) }
-            }
-            check(executionFailure() == null) { "Product refused explicit target selection" }
-            val schemaPopup = ui.popups().list().filter { it.hasText(database.schema) }.single()
-            schemaPopup.waitOneText(database.schema).click()
-            phases.mark("schema_selected")
-            claims.observe("exact-preview") {
-                ui.dialog(title = "zMyBatis — SQL Preview") {
-                    check(textArea().text.trim() == sql) { "Preview does not match independently constructed SQL" }
-                    probe.assertNotExecuted()
-                    button("Execute").click()
+            // A different statement from the same saved mapper, not an edit or SaveAll.
+            // The remembered target should lead directly to the exact second preview.
+            invokeMapper(sqlLine = 6)
+            claims.observe("persisted-target-repeat") {
+                waitFor("second preview, unexpected chooser or refusal", timeout = 30.seconds) {
+                    executionFailure() != null || ui.popups().list().isNotEmpty() ||
+                        ui.isDialogOpened("//div[@title='zMyBatis — SQL Preview']")
                 }
+                check(executionFailure() == null) { "Product refused repeated invocation" }
+                check(ui.popups().list().isEmpty()) { "Repeated invocation unexpectedly requested target/console selection" }
+                check(ui.isDialogOpened("//div[@title='zMyBatis — SQL Preview']")) { "Second preview not reached" }
             }
-            waitFor("native result or explicit refusal", timeout = 2.minutes) {
-                executionFailure() != null || try {
-                    visibleResults().any { matrix -> matrix.any { it.firstOrNull() == "731" } }
-                } catch (_: com.intellij.driver.sdk.WaitForException) {
-                    false
-                }
-            }
-            check(executionFailure() == null) { "Product refused native execution" }
-            val after = visibleResults()
-            val result = after.filter { matrix -> matrix.any { it.firstOrNull() == "731" } }.single()
-            val row = result.single()
-            check(row.size == 3 && row[0] == "731") { "Expected one three-column execution witness" }
-            val actualTarget = observedExecutionTarget(configuredBindings(), row[1], row[2])
-            claims.observe("actual-connection-and-schema") {
-                check(actualTarget == expectedTarget) {
-                    "Wrong native execution connection/schema: expected $expectedTarget, observed $actualTarget"
-                }
-                println("ZMYBATIS_FOUNDATION_EXECUTION_TARGET datasource_id=${actualTarget.datasourceId} schema=${actualTarget.schema}")
-            }
-            claims.observe("fresh-native-result") {
-                verifyFreshResult(expectedTarget, actualTarget, expected, before, after,
-                    executionsBefore, probe.executionCount())
+            claims.observe("second-execution") {
+                verifySelect(expectedTarget, repeatSql, repeatProbe, "732", before)
                 probe.assertExecutedOnce()
-                ui.waitForNoOpenedDialogs()
+            }
+            claims.observe("native-console-reuse") {
+                val second = requireSoleNativeConsole(expectedTarget.datasourceId)
+                requireSameNativeConsole(identity, second)
+                println("ZMYBATIS_FOUNDATION_NATIVE_CONSOLE_REUSE datasource_id=${expectedTarget.datasourceId} result=PASS")
+            }
+            phases.mark("native_repeat_end")
+        }
+    }
+
+    private fun Driver.chooseTarget() {
+        waitFor("fixture datasource chooser or refusal", timeout = 30.seconds) {
+            executionFailure() != null || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+        }
+        check(executionFailure() == null)
+        val list = ui.popup().list()
+        list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = true)
+        list.setFocus()
+        list.keyboard { right() }
+        waitFor("explicit nondefault schema or refusal", timeout = 30.seconds) {
+            executionFailure() != null || ui.popups().list().any { it.hasText(database.schema) }
+        }
+        check(executionFailure() == null) { "Product refused explicit target selection" }
+        val schemaPopup = ui.popups().list().filter { it.hasText(database.schema) }.single()
+        schemaPopup.waitOneText(database.schema).click()
+        phases.mark("schema_selected")
+    }
+
+    private fun Driver.verifySelect(expectedTarget: TargetIdentity, approvedSql: String,
+                                    executionProbe: PostgreSqlExecutionProbe, resultValue: String,
+                                    before: List<List<List<String>>>) {
+        val expected = listOf(listOf(resultValue, database.targetUser, database.schema))
+        val executionsBefore = executionProbe.executionCount()
+        check(executionsBefore == 0L && expected !in before)
+        ui.dialog(title = "zMyBatis — SQL Preview") {
+            check(textArea().text.trim() == approvedSql) { "Preview does not match independently constructed SQL" }
+            executionProbe.assertNotExecuted()
+            button("Execute").click()
+        }
+        waitFor("native result or explicit refusal ($resultValue)", timeout = 2.minutes) {
+            executionFailure() != null || try {
+                visibleResults().any { matrix -> matrix.any { it.firstOrNull() == resultValue } }
+            } catch (_: com.intellij.driver.sdk.WaitForException) {
+                false
             }
         }
-        phases.mark("native_select_end")
+        check(executionFailure() == null) { "Product refused native execution" }
+        val after = visibleResults()
+        val row = after.filter { matrix -> matrix.any { it.firstOrNull() == resultValue } }.single().single()
+        check(row.size == 3 && row[0] == resultValue) { "Expected one three-column execution witness" }
+        val actualTarget = observedExecutionTarget(configuredBindings(), row[1], row[2])
+        verifyFreshResult(expectedTarget, actualTarget, expected, before, after,
+            executionsBefore, executionProbe.executionCount())
+        executionProbe.assertExecutedOnce()
+        ui.waitForNoOpenedDialogs()
+        println("ZMYBATIS_FOUNDATION_EXECUTION_TARGET datasource_id=${actualTarget.datasourceId} schema=${actualTarget.schema} result_value=$resultValue")
     }
 
     private fun Driver.visibleResults(): List<List<List<String>>> =
@@ -379,8 +416,14 @@ private class StarterHostSession private constructor(
             val probe = PostgreSqlExecutionProbe.create()
             resources.ownFixture { probe.close() }
             probe.grantExecutionTo(listOf(database.targetUser, database.decoyUser))
-            val sql = "SELECT 731 AS RESULT_VALUE, CAST(session_user AS text) AS LOGIN_ID, " +
-                "CAST(current_schema() AS text) AS SCHEMA_ID WHERE ${probe.firstExecutionPredicate()}"
+            val repeatProbe = PostgreSqlExecutionProbe.create()
+            resources.ownFixture { repeatProbe.close() }
+            repeatProbe.grantExecutionTo(listOf(database.targetUser, database.decoyUser))
+            fun witnessSql(value: Int, executionProbe: PostgreSqlExecutionProbe) =
+                "SELECT $value AS RESULT_VALUE, CAST(session_user AS text) AS LOGIN_ID, " +
+                    "CAST(current_schema() AS text) AS SCHEMA_ID WHERE ${executionProbe.firstExecutionPredicate()}"
+            val sql = witnessSql(731, probe)
+            val repeatSql = witnessSql(732, repeatProbe)
             database.verifyIndependentControls()
             val mapper = if (host == Host.IDEA) "src/main/resources/mappers/FoundationProbeMapper.xml" else "FoundationProbeMapper.xml"
             Files.writeString(projectDir.resolve(mapper), """
@@ -388,6 +431,9 @@ private class StarterHostSession private constructor(
                 <mapper namespace="fixture.FoundationProbeMapper">
                   <select id="ping">
                     $sql
+                  </select>
+                  <select id="repeatPing">
+                    $repeatSql
                   </select>
                 </mapper>
             """.trimIndent())
@@ -440,7 +486,7 @@ private class StarterHostSession private constructor(
                 }
                 actual
             }
-            return StarterHostSession(host, observed, started, projectDir, mapper, sql, probe, database, phases)
+            return StarterHostSession(host, observed, started, projectDir, mapper, sql, probe, repeatSql, repeatProbe, database, phases)
         }
 
         private fun dataGripContext(archive: Path, projectDir: Path): IDETestContext {

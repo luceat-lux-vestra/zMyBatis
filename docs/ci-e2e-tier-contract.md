@@ -53,8 +53,11 @@ claim is removed or reclassified by this document. The ledger must prove
 replacement coverage before removing any current required evidence.
 The connection/schema discriminator candidate uses distinct datasource logins,
 a nondefault schema and server-side session_user/current_schema() readback.
-Actual native console/session object identity and reuse remain independent
-proof obligations; the new candidate is not yet runtime verified. #591 RED
+Both exact 94aa5d7 host runs proved representative execution target
+discrimination. The follow-up native-select-repeat candidate independently
+enumerates live Database Tools sessions/consoles and compares actual object
+identity with a remote identity map, with two per-invocation DB witnesses.
+The new repeated-invocation candidate is not yet runtime verified. #591 RED
 (unsaved Document/disk mutation) remains a required regression, #573/#592
 remain independent blockers and #561 is NO-GO.
 

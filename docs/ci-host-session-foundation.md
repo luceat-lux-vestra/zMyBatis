@@ -62,8 +62,28 @@ refusal, and bound the already-introspected schema wait to 30 seconds.
 Underscore-containing datasource/schema/console labels must receive literal
 display and selection regression coverage in #589; the observed label defect
 is unresolved and cannot be considered covered by this probe. No shipping
-code or required gate was changed. New-head runtime remains unverified.
-Neither the synthetic query nor a diagnostic pass proves release readiness.
+code or required gate was changed. Exact HEAD 94aa5d7 passed both IDEA
+(47700670500) and DataGrip (47703340662), same candidate archive digest;
+both diagnostic artifacts independently hashed and manifest/JUnit verified.
+
+The next candidate replaces the single-select diagnostic ID with the
+self-contained native-select-repeat journey: two different statements in the
+same saved mapper, two independent PostgreSQL sequence probes and distinct
+exact results 731/732, explicit target selection once, no chooser on repeat,
+exact preview and actual login/schema for each, both once-only after close.
+No extra IDE start, datasource re-provision or mapper mutation. The direct
+Database Tools session/client registry must be empty of live JDBC consoles
+before the first execution, then contain exactly one valid console across both
+sources on the selected datasource after each. Remote IdentityHashMap keeps
+the first actual Session and JdbcConsole objects and checks reference identity
+of the independently read second objects; Driver reference IDs and identity
+hashes alone do not prove identity. The integration-only SDK owner generator
+also resolves manager/session/console classes. The actual SDK signatures,
+remote identity-map and two-invocation runtime remain unverified until the
+new exact host runs. This is a synthetic repeat foundation (partial RJ02/RJ03),
+not the complete ordinary customer resultMap journey, editor invariants or
+unsaved Document contract. Neither a synthetic query nor a diagnostic pass
+proves release readiness.
 
 ## Bounded local diagnostic
 
@@ -72,7 +92,7 @@ plugin), independently computed SHA-256, a disposable PostgreSQL fixture per
 the existing E2E contract, and the appropriate GUI display/license environment.
 Set absolute ZMYBATIS_E2E_PLUGIN_ARCHIVE, ZMYBATIS_E2E_CANDIDATE_VERSION,
 ZMYBATIS_E2E_CANDIDATE_SHA256 and ZMYBATIS_FOUNDATION_SCENARIOS
-(cold-refusal,native-select, or one explicit ID). Run either:
+(cold-refusal,native-select-repeat, or one explicit ID). Run either:
 
     ./gradlew -PzmybatisE2eTaskTiming=true ideaFoundationDiagnostic
     ./gradlew -PzmybatisE2eTaskTiming=true dataGripFoundationDiagnostic
@@ -94,7 +114,7 @@ Example (from a checkout of the candidate branch):
 
     gh workflow run e2e-main.yml --ref "$(git branch --show-current)" \
       -f diagnostic_host=IDEA \
-      -f diagnostic_scenarios=cold-refusal,native-select \
+      -f diagnostic_scenarios=cold-refusal,native-select-repeat \
       -f diagnostic_expected_sha="$(git rev-parse HEAD)"
 
 Use DATAGRIP for its independently selected run. The route validator rejects
