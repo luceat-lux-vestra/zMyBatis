@@ -14,6 +14,8 @@ import com.algorist.zMyBatis.e2e.foundation.ConnectionBinding
 import com.algorist.zMyBatis.e2e.foundation.observedExecutionTarget
 import com.algorist.zMyBatis.e2e.foundation.hostFromProductCode
 import com.algorist.zMyBatis.e2e.foundation.verifyFreshResult
+import com.algorist.zMyBatis.e2e.foundation.FOUNDATION_CUSTOMER_SQL
+import com.algorist.zMyBatis.e2e.foundation.canonicalCustomerRows
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
 import com.intellij.driver.client.impl.RefWrapper
@@ -143,16 +145,24 @@ class FoundationHostDiagnosticTest {
     fun selectedHostScenarios(@TempDir tempDir: Path) {
         val host = Host.valueOf(requireNotNull(System.getProperty("zmybatis.foundation.host")))
         val input = DiagnosticInput.read()
-        val registry = listOf(
-            Scenario<StarterHostSession>("cold-refusal", host, HostState.NO_TARGET, setOf("typed-refusal", "no-execution")) { session, claims ->
+        val registry = buildList {
+            add(Scenario<StarterHostSession>("cold-refusal", host, HostState.NO_TARGET, setOf("typed-refusal", "no-execution")) { session, claims ->
                 session.coldRefusal(claims)
-            },
-            Scenario<StarterHostSession>("native-select-repeat", host, HostState.CONFIGURED,
-                setOf("first-execution", "persisted-target-repeat", "second-execution", "native-console-reuse"),
-                setOf("post-close-executions")) { session, claims ->
-                session.nativeSelectRepeat(claims)
-            },
-        )
+            })
+            if (host == Host.IDEA) {
+                add(Scenario<StarterHostSession>("customer-mapper-repeat", host, HostState.CONFIGURED,
+                    setOf("first-execution", "second-execution", "native-console-reuse", "editor-preservation"),
+                    setOf("post-close-executions")) { session, claims ->
+                    session.customerMapperRepeat(claims)
+                })
+            } else {
+                add(Scenario<StarterHostSession>("native-select-repeat", host, HostState.CONFIGURED,
+                    setOf("first-execution", "persisted-target-repeat", "second-execution", "native-console-reuse"),
+                    setOf("post-close-executions")) { session, claims ->
+                    session.nativeSelectRepeat(claims)
+                })
+            }
+        }
         val phases = FoundationPhases(host)
         val report = HostSessionPlan(host, input.candidate, registry).run(RunMode.TARGETED, input.selected) { resources ->
             StarterHostSession.open(host, input, tempDir, resources, phases)
@@ -184,6 +194,7 @@ private class StarterHostSession private constructor(
     private val repeatSql: String,
     private val repeatProbe: PostgreSqlExecutionProbe,
     private val database: FoundationPostgreSqlTargetFixture,
+    private val customer: FoundationCustomerData?,
     private val phases: FoundationPhases,
 ) : HostSession {
     private val processId = run.process.id
@@ -275,6 +286,7 @@ private class StarterHostSession private constructor(
         inHost {
             probe.assertNotExecuted()
             repeatProbe.assertNotExecuted()
+            customer?.assertCompleted(0)
             invokeMapper()
             claims.observe("typed-refusal") {
                 ui.dialog(title = "zMyBatis: Execution Target Unavailable") { button("OK").click() }
@@ -285,6 +297,7 @@ private class StarterHostSession private constructor(
                 check(visibleResults().isEmpty())
                 probe.assertNotExecuted()
                 repeatProbe.assertNotExecuted()
+                customer?.assertCompleted(0)
             }
         }
         phases.mark("cold_refusal_end")
@@ -335,6 +348,73 @@ private class StarterHostSession private constructor(
             }
             phases.mark("native_repeat_end")
         }
+    }
+
+    fun customerMapperRepeat(claims: Claims) {
+        val data = checkNotNull(customer) { "Customer fixture was not selected" }
+        val expectedTarget = checkNotNull(target)
+        phases.mark("customer_begin")
+        claims.afterClose("post-close-executions") { data.assertCompleted(2) }
+        inHost {
+            check(nativeConsoleObservations().isEmpty()) { "Ordinary journey must begin without an eligible console" }
+            var preserved = 0
+            fun execute(expected: List<List<String>>, prior: Long, selectTarget: Boolean) {
+                data.assertCompleted(prior)
+                val before = visibleResults().map(::canonicalCustomerRows)
+                check(expected !in before) { "Stale customer result already visible" }
+                val editor = invokeCustomerContextMenu(projectDir)
+                if (selectTarget) chooseTarget()
+                waitFor("customer preview or refusal", timeout = 30.seconds) {
+                    executionFailure() != null || ui.isDialogOpened("//div[@title='zMyBatis — SQL Preview']") ||
+                        ui.popups().list().isNotEmpty()
+                }
+                check(executionFailure() == null) { "Product refused customer execution" }
+                check(ui.popups().list().isEmpty()) { "Unexpected target or console chooser" }
+                ui.dialog(title = "zMyBatis — SQL Preview") {
+                    check(textArea().text.trim() == FOUNDATION_CUSTOMER_SQL) { "Ordinary SELECT preview changed" }
+                    data.assertCompleted(prior)
+                    button("Execute").click()
+                }
+                waitFor("fresh exact customer rows or refusal", timeout = 2.minutes) {
+                    executionFailure() != null || try {
+                        visibleResults().map(::canonicalCustomerRows).count { it == expected } == 1
+                    } catch (_: com.intellij.driver.sdk.WaitForException) {
+                        false
+                    }
+                }
+                check(executionFailure() == null) { "Product refused customer execution" }
+                check(visibleResults().map(::canonicalCustomerRows).count { it == expected } == 1)
+                // Independent completed-call counters identify both the login and
+                // parsed relation identity, not a selected UI label or grid alone.
+                data.assertCompleted(prior + 1)
+                check(configuredBindings() == bindings)
+                ui.waitForNoOpenedDialogs()
+                check(customerEditorSnapshot(projectDir) == editor) {
+                    "Execution changed saved mapper Document, caret, selection, editor or disk state"
+                }
+                preserved++
+                println("ZMYBATIS_FOUNDATION_CUSTOMER_EXECUTION datasource_id=${expectedTarget.datasourceId} schema=${expectedTarget.schema} completed=${prior + 1}")
+            }
+            claims.observe("first-execution") {
+                val expected = data.rows()
+                check(expected == listOf(listOf("1", "alice"), listOf("2", "bob")))
+                execute(expected, 0, true)
+            }
+            val first = requireSoleNativeConsole(expectedTarget.datasourceId)
+            val identity = rememberNativeConsole(first)
+            phases.mark("customer_first_end")
+            data.advanceNames()
+            claims.observe("second-execution") {
+                val expected = data.rows()
+                check(expected == listOf(listOf("1", "alice_next"), listOf("2", "bob_next")))
+                execute(expected, 1, false)
+            }
+            claims.observe("native-console-reuse") {
+                requireSameNativeConsole(identity, requireSoleNativeConsole(expectedTarget.datasourceId))
+            }
+            claims.observe("editor-preservation") { check(preserved == 2) }
+        }
+        phases.mark("customer_end")
     }
 
     private fun Driver.chooseTarget() {
@@ -413,6 +493,13 @@ private class StarterHostSession private constructor(
             if (host == Host.IDEA) copyMavenFixture(projectDir)
             val database = FoundationPostgreSqlTargetFixture.create()
             resources.ownFixture { database.close(); phases.mark("fixture_closed") }
+            val customer = if (host == Host.IDEA && "customer-mapper-repeat" in input.selected) {
+                FoundationCustomerData.create(database, Path.of("samples/manual-release-validation/db/customer-journey.sql"))
+                    .also { data ->
+                        resources.ownFixture { data.close() }
+                        data.calibrate()
+                    }
+            } else null
             val probe = PostgreSqlExecutionProbe.create()
             resources.ownFixture { probe.close() }
             probe.grantExecutionTo(listOf(database.targetUser, database.decoyUser))
@@ -486,7 +573,7 @@ private class StarterHostSession private constructor(
                 }
                 actual
             }
-            return StarterHostSession(host, observed, started, projectDir, mapper, sql, probe, repeatSql, repeatProbe, database, phases)
+            return StarterHostSession(host, observed, started, projectDir, mapper, sql, probe, repeatSql, repeatProbe, database, customer, phases)
         }
 
         private fun dataGripContext(archive: Path, projectDir: Path): IDETestContext {
@@ -537,9 +624,13 @@ private class StarterHostSession private constructor(
                     ?.getContainingFile()?.getVirtualFile()?.getPath()
                 val mapper = facade.findClass("fixture.ProductMapper", scope)
                     ?.getContainingFile()?.getVirtualFile()?.getPath()
+                val customerMapper = facade.findClass("fixture.CustomerMapper", scope)
+                    ?.getContainingFile()?.getVirtualFile()?.getPath()
                 annotation?.contains("/mybatis-$version.jar!/") == true &&
                     mapper != null && Path.of(mapper).toAbsolutePath().normalize() ==
-                    projectDir.resolve("src/main/java/fixture/ProductMapper.java").toAbsolutePath().normalize()
+                    projectDir.resolve("src/main/java/fixture/ProductMapper.java").toAbsolutePath().normalize() &&
+                    customerMapper != null && Path.of(customerMapper).toAbsolutePath().normalize() ==
+                    projectDir.resolve("src/main/java/fixture/CustomerMapper.java").toAbsolutePath().normalize()
             }
             if (!attached() || !resolved()) importMavenProject()
             waitFor("actual Maven library and Java PSI ready", timeout = 5.minutes) { attached() && resolved() }

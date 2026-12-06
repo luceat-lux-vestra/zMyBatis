@@ -79,11 +79,33 @@ the first actual Session and JdbcConsole objects and checks reference identity
 of the independently read second objects; Driver reference IDs and identity
 hashes alone do not prove identity. The integration-only SDK owner generator
 also resolves manager/session/console classes. The actual SDK signatures,
-remote identity-map and two-invocation runtime remain unverified until the
-new exact host runs. This is a synthetic repeat foundation (partial RJ02/RJ03),
-not the complete ordinary customer resultMap journey, editor invariants or
-unsaved Document contract. Neither a synthetic query nor a diagnostic pass
-proves release readiness.
+remote identity-map and two-invocation runtime passed on exact df3df7b:
+IDEA 47712814003, DataGrip 47716128967, same candidate ZIP digest.
+The user now directs IDEA-only intermediate targeted validation; keep the
+DataGrip diagnostic route and existing mandatory DataGrip gate, and require
+final applicable exact-candidate evidence before replacing existing gates.
+
+IDEA replaces the synthetic repeat ID with customer-mapper-repeat, using
+the actual shared Maven sample CustomerMapper resultMap and unchanged
+SELECT * FROM customers. Two saved invocations from the real editor context
+menu use the same selected nondefault schema and actual native Session and
+Console, exact preview and full unordered two-column rows before/after an
+independent DB update. Snapshot Document text, selection, caret, unsaved,
+active/open files and disk at each boundary. The new shared seed is applied
+within the unique schema, accessible to both disposable logins, absent in
+their default public schema. Targeted IDEA preloads pg_stat_statements on the
+existing pinned PostgreSQL service and creates the extension; routine service
+and existing gate remain unchanged. Independent exact JDBC controls calibrate
+one parsed query ID and one completed call per login before IDE launch; then
+require target call deltas 0/1/2, decoy unchanged, same parsed query ID and
+stats epoch/no evictions, no execution before approval, and final post-close
+proof. The role/DB/query-ID association and full result witness do not depend
+on the product's requested identity or log. No SQL rewrite, counter reset,
+extra IDE launch or datasource provisioning. New runtime and actual
+extension/counter behavior are unverified; this covers saved RJ02/RJ03,
+not unsaved Document, all focus/console-state variants or full RJ01.
+#591 RED/#592 unsaved preservation, #573 and literal-label defect remain
+independent; no release readiness claim.
 
 ## Bounded local diagnostic
 
@@ -92,7 +114,10 @@ plugin), independently computed SHA-256, a disposable PostgreSQL fixture per
 the existing E2E contract, and the appropriate GUI display/license environment.
 Set absolute ZMYBATIS_E2E_PLUGIN_ARCHIVE, ZMYBATIS_E2E_CANDIDATE_VERSION,
 ZMYBATIS_E2E_CANDIDATE_SHA256 and ZMYBATIS_FOUNDATION_SCENARIOS
-(cold-refusal,native-select-repeat, or one explicit ID). Run either:
+(cold-refusal,customer-mapper-repeat for IDEA; cold-refusal,native-select-repeat
+for DataGrip, or one explicit ID). The customer local diagnostic requires
+a disposable PostgreSQL with pg_stat_statements preloaded, compute_query_id
+enabled and the extension installed in public. Run either:
 
     ./gradlew -PzmybatisE2eTaskTiming=true ideaFoundationDiagnostic
     ./gradlew -PzmybatisE2eTaskTiming=true dataGripFoundationDiagnostic
@@ -114,10 +139,11 @@ Example (from a checkout of the candidate branch):
 
     gh workflow run e2e-main.yml --ref "$(git branch --show-current)" \
       -f diagnostic_host=IDEA \
-      -f diagnostic_scenarios=cold-refusal,native-select-repeat \
+      -f diagnostic_scenarios=cold-refusal,customer-mapper-repeat \
       -f diagnostic_expected_sha="$(git rev-parse HEAD)"
 
-Use DATAGRIP for its independently selected run. The route validator rejects
+Use DATAGRIP with native-select-repeat only for explicitly required
+DataGrip qualification, not intermediate iteration. The route validator rejects
 non-dispatch events, unexpected hosts/callers, stray routine inputs, invalid
 or duplicate scenario IDs and mismatched dispatch/checkout/expected SHA.
 The scenario registry rejects unknown IDs. The selected existing host job
@@ -137,9 +163,8 @@ its actual graph and timing are inspected.
 Build already packages the PR artifact once; IDEA/DataGrip download it; unit,
 verifier and analysis do not need Build. No change to that DAG in this slice.
 E2E main/manual has distinct packaging/cache paths. Release has CodeQL/Qodana
-preflight but no reusable exact-E2E publication gate. The adapter has representative cross-host proof; before routine/extended
-reclassification finish independent console identity, add #589 normal
-user journeys and lower-layer replacement evidence, and prove the trusted
+preflight but no reusable exact-E2E publication gate. The adapter has representative cross-host console identity proof; before
+routine/extended reclassification add #589 normal user journeys and lower-layer replacement evidence, and prove the trusted
 scope/evidence collectors and exact release candidate qualification. Preserve #591 RED,
 #573/#592 independent blockers and #561 NO-GO. Extended restart/SCRAM/scale
 needs fail-closed applicable-change and exact-candidate release enforcement.

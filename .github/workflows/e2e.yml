@@ -176,13 +176,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          diagnostic_postgres_args=()
+          if [ "$DIAGNOSTIC_HOST" = IDEA ]; then
+            diagnostic_postgres_args=(-c shared_preload_libraries=pg_stat_statements -c compute_query_id=on)
+          fi
           docker run --detach --rm \
             --name zmybatis-postgres-e2e \
             -e POSTGRES_USER=zmybatis \
             -e POSTGRES_DB=zmybatis \
             -e POSTGRES_HOST_AUTH_METHOD=trust \
             -p 5432:5432 \
-            postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa
+            postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa "${diagnostic_postgres_args[@]}"
           # The official image starts a temporary Unix-socket-only server during
           # initdb and then shuts it down before launching the final TCP server. Waiting
           # without -h can therefore produce a false-ready race. Require the final TCP
@@ -199,6 +203,12 @@ jobs:
             sleep 1
           done
           docker exec zmybatis-postgres-e2e             psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select version()'
+          if [ "$DIAGNOSTIC_HOST" = IDEA ]; then
+            docker exec zmybatis-postgres-e2e psql -h 127.0.0.1 -U zmybatis -d zmybatis -v ON_ERROR_STOP=1 \
+              -c 'CREATE EXTENSION pg_stat_statements WITH SCHEMA public' \
+              -c 'SELECT dealloc, stats_reset FROM public.pg_stat_statements_info'
+            exit 0
+          fi
           if [ -n "$DIAGNOSTIC_HOST" ]; then exit 0; fi
           # Require a password only for the disposable restart role. Ordinary
           # fixtures and the native materialization proof retain their trust path.

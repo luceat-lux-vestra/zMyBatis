@@ -57,7 +57,7 @@ Both exact 94aa5d7 host runs proved representative execution target
 discrimination. The follow-up native-select-repeat candidate independently
 enumerates live Database Tools sessions/consoles and compares actual object
 identity with a remote identity map, with two per-invocation DB witnesses.
-The new repeated-invocation candidate is not yet runtime verified. #591 RED
+Both IDEA and DataGrip repeated-invocation exact-head df3df7b runs passed. Intermediate targeted checks are now IDEA-only by user direction; final mandatory cross-host evidence remains required before gate replacement. The IDEA customer-mapper-repeat candidate migrates the literal ordinary resultMap journey with independent completed query counts and saved editor snapshot; its runtime is unverified. #591 RED
 (unsaved Document/disk mutation) remains a required regression, #573/#592
 remain independent blockers and #561 is NO-GO.
 

@@ -84,6 +84,16 @@ validator/date:     ____________________
 `git status --short` must be empty. Install that exact ZIP through
 **Settings/Preferences → Plugins → ⚙ → Install Plugin from Disk…**.
 
+## Ordinary customer Mapper shared fixture
+
+`src/main/resources/mappers/CustomerMapper.xml` is the literal resultMap
+`SELECT * FROM customers` reproduction from #573/#589. For a separate
+disposable database/schema, run `db/customer-journey.sql` once in the selected
+schema (the seed intentionally fails on a pre-existing table). It is also
+used by the shared automated IDEA journey. Do not run it against real data;
+the default manual fixture remains unchanged until this optional seed is applied.
+Expected rows are (1, alice) and (2, bob).
+
 ## 2. Open the sample and PostgreSQL fixture
 
 macOS (Apple Silicon or Intel) with [Homebrew](https://brew.sh/) is the maintained manual fixture environment. No Docker or system PostgreSQL service is needed.
