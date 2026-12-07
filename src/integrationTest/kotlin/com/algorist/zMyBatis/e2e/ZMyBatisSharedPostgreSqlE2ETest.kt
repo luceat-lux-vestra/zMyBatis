@@ -72,7 +72,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     private var dataSourceId: String? = null
     private lateinit var processId: String
     private val probes = mutableListOf<PostgreSqlExecutionProbe>()
-    private data class Obligation(val claim: String, val verify: () -> Unit, var completed: Boolean = false)
+    private data class Obligation(val claim: String, val verify: (() -> Unit)?, var completed: Boolean = false)
     private val obligations = mutableListOf<Obligation>()
     private var startedAt = 0L
     private var launch = 0
@@ -88,7 +88,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     }
 
     fun probe(mutation: Boolean = false): PostgreSqlExecutionProbe =
-        PostgreSqlExecutionProbe.create(withMutationTable = mutation).also { probes.add(it) }
+        PostgreSqlExecutionProbe.reserve(withMutationTable = mutation).also { probes.add(it) }
 
     fun start(tempDir: Path, largeProject: Path, prepare: (Path) -> Unit) {
         startedAt = System.nanoTime()
@@ -192,6 +192,8 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         val watchdog = Executors.newSingleThreadScheduledExecutor { task ->
             Thread(task, "zmybatis-project-open-watchdog").apply { isDaemon = true }
         }
+        val startedAtNanos = System.nanoTime()
+        val timeoutNanos = TimeUnit.SECONDS.toNanos(90)
         val deadline = watchdog.schedule({
             if (pending.compareAndSet(true, false)) {
                 projectOpenTimedOut = true
@@ -204,7 +206,10 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         try {
             open()
         } finally {
-            if (!pending.compareAndSet(true, false)) projectOpenTimedOut = true
+            val returnedBeforeDeadline = System.nanoTime() - startedAtNanos < timeoutNanos
+            if (!pending.compareAndSet(true, false) || !returnedBeforeDeadline) {
+                projectOpenTimedOut = true
+            }
             deadline.cancel(false)
             watchdog.shutdown()
             // Let a triggered kill complete before the class owner performs cleanup.
@@ -217,7 +222,8 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         claim: String,
         preview: Boolean?,
         switchTo: Path? = null,
-        afterClose: () -> Unit = {},
+        afterClose: (() -> Unit)? = null,
+        requiredProbes: List<PostgreSqlExecutionProbe> = emptyList(),
         body: Driver.() -> Unit,
     ) {
         // A failed assertion can leave an approval dialog, chooser or native
@@ -229,6 +235,9 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         val obligation = Obligation(claim, afterClose).also { obligations.add(it) }
         val testStarted = System.nanoTime()
         try {
+            check(requiredProbes.all { it in probes }) { "claim must use class-owned probes" }
+            check(preview != null || requiredProbes.isEmpty()) { "refusal must not provision database probes" }
+            requiredProbes.forEach { it.provision() }
             val started = checkNotNull(run)
             assertTrue(started.process.isAlive)
             assertEquals(processId, started.process.id)
@@ -373,8 +382,13 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
             obligations.forEach { obligation ->
                 attempt {
                     check(obligation.completed) { "incomplete deferred proof: ${obligation.claim}" }
-                    obligation.verify()
-                    println("ZMYBATIS_E2E_SHARED claim=${obligation.claim} process=$processId result=PASS")
+                    val verify = obligation.verify
+                    if (verify == null) {
+                        println("ZMYBATIS_E2E_SHARED claim=${obligation.claim} process=$processId result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE")
+                    } else {
+                        verify()
+                        println("ZMYBATIS_E2E_SHARED claim=${obligation.claim} process=$processId result=PASS deferred_proof=VERIFIED")
+                    }
                 }
             }
         } else if (obligations.isNotEmpty()) {
@@ -455,16 +469,25 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private lateinit var xmlProbe: PostgreSqlExecutionProbe
     private lateinit var javaProbe: PostgreSqlExecutionProbe
     private lateinit var largeProjectDir: Path
+    private lateinit var popupZeroProbe: PostgreSqlExecutionProbe
+    private lateinit var popupBoundProbe: PostgreSqlExecutionProbe
+    private lateinit var largeZeroProbe: PostgreSqlExecutionProbe
+    private lateinit var largeBoundProbe: PostgreSqlExecutionProbe
     private var generatedMapperCount = 0
 
     @BeforeAll
     fun startSharedFixture(@TempDir tempDir: Path) {
         largeProjectDir = copySampleProject(tempDir.toRealPath().resolve("large-project")).toRealPath()
-        generatedMapperCount = writeLargeCrossDocumentMapperProject(largeProjectDir)
+        largeZeroProbe = fixture.probe()
+        largeBoundProbe = fixture.probe()
+        generatedMapperCount = writeLargeCrossDocumentMapperProject(largeProjectDir, largeZeroProbe, largeBoundProbe)
         assertEquals(258, generatedMapperCount, "large-project regression fixture must keep its bounded mapper scale stable")
         fixture.start(tempDir, largeProjectDir) { projectDir ->
             writeDirectJavaProviderMapper(projectDir)
-            writeEditorPopupContextMapperProject(projectDir, zeroResult = 7301L, boundDelta = 1L)
+            popupZeroProbe = fixture.probe()
+            popupBoundProbe = fixture.probe()
+            writeEditorPopupContextMapperProject(projectDir, zeroResult = 7301L, boundDelta = 1L,
+                zeroProbe = popupZeroProbe, boundProbe = popupBoundProbe)
             mutationProbe = fixture.probe(mutation = true)
             xmlProbe = fixture.probe()
             javaProbe = fixture.probe()
@@ -574,7 +597,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     @Order(2)
     fun registeredMutationDeclarationForcesPreviewWhenSettingDisabled() {
         val probe = mutationProbe
-        fixture.claim("mutation_cancel", preview = false, afterClose = {
+        fixture.claim("mutation_cancel", preview = false, requiredProbes = listOf(probe), afterClose = {
             probe.assertNotExecuted()
             probe.proveJdbcPositiveControl(probe.mutationSql, 1L)
         }) {
@@ -617,7 +640,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     @Order(3)
     fun registeredRawInterpolationForcesPreviewWhenSettingDisabled() {
         val probe = xmlProbe
-        fixture.claim("xml_raw_cancel", preview = false, afterClose = {
+        fixture.claim("xml_raw_cancel", preview = false, requiredProbes = listOf(probe), afterClose = {
             probe.assertNotExecuted()
             probe.proveJdbcPositiveControl(probe.rawSql("7"), 7L)
         }) {
@@ -664,7 +687,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         val probe = javaProbe
         val cancelledSql = probe.rawSql("45001")
         val executedSql = probe.rawSql("45002")
-        fixture.claim("java_raw", preview = false, afterClose = {
+        fixture.claim("java_raw", preview = false, requiredProbes = listOf(probe), afterClose = {
             assertNativePostgreSqlHistoryContainsAndExcludes(fixture.configDir, executedSql, cancelledSql)
             probe.assertExecutedOnce()
         }) {
@@ -767,7 +790,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     @Order(7)
     fun registeredActionExecutesMultiBindingPlanThroughNativeResult() {
         val probe = multiProbe
-        fixture.claim("multi_binding", preview = true, afterClose = { probe.assertExecutedOnce() }) {
+        fixture.claim("multi_binding", preview = true, requiredProbes = listOf(probe), afterClose = { probe.assertExecutedOnce() }) {
             probe.assertNotExecuted()
             assertFalse(nativeMatrices().any { it == mapOf(0 to mapOf(0 to "7", 1 to "8")) }, "stale multi-binding grid")
             openFile("PostgreSqlQuery.xml")
@@ -857,7 +880,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     @Order(8)
     fun registeredActionExecutesBuiltInParameterTypeThroughNativeResult() {
         val probe = builtinProbe
-        fixture.claim("parameter_type", preview = true, afterClose = { probe.assertExecutedOnce() }) {
+        fixture.claim("parameter_type", preview = true, requiredProbes = listOf(probe), afterClose = { probe.assertExecutedOnce() }) {
             probe.assertNotExecuted()
             rejectStaleResult("41")
             openFile("PostgreSqlParameterTypeQuery.xml")
@@ -925,7 +948,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         expectedValue: String,
         probe: PostgreSqlExecutionProbe,
     ) {
-        fixture.claim(claim, preview = true, afterClose = { probe.assertExecutedOnce() }) {
+        fixture.claim(claim, preview = true, requiredProbes = listOf(probe), afterClose = { probe.assertExecutedOnce() }) {
             probe.assertNotExecuted()
             rejectStaleResult(expectedValue)
             openFile(mapper)
@@ -963,7 +986,12 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         val zeroResult = 7301L
         val boundInput = 41L
         val boundDelta = 1L
-        fixture.claim("editor_popup", preview = false) {
+        fixture.claim("editor_popup", preview = false, requiredProbes = listOf(popupZeroProbe, popupBoundProbe), afterClose = {
+            popupZeroProbe.assertExecutedOnce()
+            popupBoundProbe.assertExecutedOnce()
+        }) {
+            popupZeroProbe.assertNotExecuted()
+            popupBoundProbe.assertNotExecuted()
             rejectStaleResult(zeroResult.toString())
             openFile("EditorPopupMapper.xml")
             invokeZMyBatisFromEditorPopup(
@@ -1007,6 +1035,8 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             )
             ui.waitForNoOpenedDialogs()
 
+            popupZeroProbe.assertExecutedOnce()
+            popupBoundProbe.assertNotExecuted()
             val expectedBoundResult = (boundInput + boundDelta).toString()
             rejectStaleResult(expectedBoundResult)
             invokeZMyBatisFromEditorPopup(
@@ -1057,7 +1087,13 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     @Order(10)
     fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject() {
         println("ZMYBATIS_E2E_REAL_PROJECT_SCALE generated_mapper_xml_count=$generatedMapperCount noise_mapper_count=256 cross_document_include=true")
-        fixture.claim("large_project", preview = false, switchTo = largeProjectDir) {
+        fixture.claim("large_project", preview = false, switchTo = largeProjectDir,
+            requiredProbes = listOf(largeZeroProbe, largeBoundProbe), afterClose = {
+                largeZeroProbe.assertExecutedOnce()
+                largeBoundProbe.assertExecutedOnce()
+            }) {
+            largeZeroProbe.assertNotExecuted()
+            largeBoundProbe.assertNotExecuted()
             assertNoNativeGrid("large project must begin without native results from the previous project")
             rejectStaleResult("7007")
             rejectStaleResult("42")
@@ -1092,6 +1128,8 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             )
             ui.waitForNoOpenedDialogs()
 
+            largeZeroProbe.assertExecutedOnce()
+            largeBoundProbe.assertNotExecuted()
             rejectStaleResult("42")
             // Same source file: the first invocation persisted the exact datasource + public
             // schema. The second invocation must not ask for the target again. It also carries
@@ -1190,14 +1228,16 @@ private fun writeEditorPopupContextMapperProject(
     projectDir: Path,
     zeroResult: Long,
     boundDelta: Long,
+    zeroProbe: PostgreSqlExecutionProbe,
+    boundProbe: PostgreSqlExecutionProbe,
 ) {
     Files.writeString(
         projectDir.resolve("EditorPopupMapper.xml"),
         """
         <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
         <mapper namespace="fixture.EditorPopupMapper">
-        <select id="zeroBinding">SELECT $zeroResult AS RESULT_VALUE</select>
-        <select id="boundValue">SELECT #{value,jdbcType=BIGINT}::BIGINT + $boundDelta AS RESULT_VALUE</select>
+        <select id="zeroBinding">SELECT $zeroResult AS RESULT_VALUE WHERE ${zeroProbe.firstExecutionPredicate()}</select>
+        <select id="boundValue">SELECT #{value,jdbcType=BIGINT}::BIGINT + $boundDelta AS RESULT_VALUE WHERE ${boundProbe.firstExecutionPredicate()}</select>
         </mapper>
         """.trimIndent(),
     )
@@ -1216,14 +1256,18 @@ private fun writeEditorPopupContextMapperProject(
     )
 }
 
-private fun writeLargeCrossDocumentMapperProject(projectDir: Path): Int {
+private fun writeLargeCrossDocumentMapperProject(
+    projectDir: Path,
+    zeroProbe: PostgreSqlExecutionProbe,
+    boundProbe: PostgreSqlExecutionProbe,
+): Int {
     Files.writeString(
         projectDir.resolve("LargeProjectMapper.xml"),
         """
         <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
         <mapper namespace="fixture.LargeProjectMapper">
-        <select id="zeroBinding">SELECT <include refid="fixture.SharedFragments.zeroValue"/> AS RESULT_VALUE</select>
-        <select id="boundValue">SELECT #{value,jdbcType=BIGINT}::BIGINT + <include refid="fixture.SharedFragments.boundDelta"/> AS RESULT_VALUE</select>
+        <select id="zeroBinding">SELECT <include refid="fixture.SharedFragments.zeroValue"/> AS RESULT_VALUE WHERE ${zeroProbe.firstExecutionPredicate()}</select>
+        <select id="boundValue">SELECT #{value,jdbcType=BIGINT}::BIGINT + <include refid="fixture.SharedFragments.boundDelta"/> AS RESULT_VALUE WHERE ${boundProbe.firstExecutionPredicate()}</select>
         </mapper>
         """.trimIndent(),
     )

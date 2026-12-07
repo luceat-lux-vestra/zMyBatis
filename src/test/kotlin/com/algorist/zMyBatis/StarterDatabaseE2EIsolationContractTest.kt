@@ -335,7 +335,7 @@ class StarterDatabaseE2EIsolationContractTest {
             "one ordinary cohort retains ten independent JUnit claims over one lifecycle",
             shared.contains("@TestInstance(TestInstance.Lifecycle.PER_CLASS)") &&
                 shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
-                shared.split("@Test\n").size - 1 == 10 &&
+                countTestAnnotations(shared) == 10 &&
                 !shared.contains("class ZMyBatisSharedApprovalE2ETest") &&
                 shared.split("fixture.start(tempDir, largeProjectDir)").size - 1 == 1 &&
                 shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 1 &&
@@ -345,7 +345,10 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.indexOf("failedClaim?.let { previous ->") in 0 until shared.indexOf("val obligation = Obligation(claim, afterClose)") &&
                 shared.contains("failedClaim = claim") &&
                 shared.contains("obligation.completed = true") &&
-                shared.contains("obligation.verify()") &&
+                shared.contains("val verify = obligation.verify") &&
+                shared.contains("verify()") &&
+                shared.contains("deferred_proof=VERIFIED") &&
+                shared.contains("result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE") &&
                 shared.contains("probe.proveJdbcPositiveControl(probe.mutationSql, 1L)") &&
                 shared.contains("probe.proveJdbcPositiveControl(probe.rawSql(\"7\"), 7L)") &&
                 shared.contains("assertNativePostgreSqlHistoryContainsAndExcludes(fixture.configDir, executedSql, cancelledSql)") &&
@@ -355,7 +358,7 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("started.closeIdeAndWait()") &&
                 build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest\")") &&
                 !build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedApprovalE2ETest\")") &&
-                shared.contains("fixture.claim(\"multi_binding\", preview = true, afterClose = { probe.assertExecutedOnce() })") &&
+                shared.contains("fixture.claim(\"multi_binding\", preview = true, requiredProbes = listOf(probe), afterClose = { probe.assertExecutedOnce() })") &&
                 shared.contains("if (closed) return") &&
                 shared.contains("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(") &&
                 shared.contains("fun registeredActionSelectsTargetDatabaseIdVariant("),
@@ -399,9 +402,32 @@ class StarterDatabaseE2EIsolationContractTest {
                 switch.indexOf(".openOrImport(") in 0 until switch.indexOf("phase(\"project_open_returned\")") &&
                 switch.indexOf("phase(\"project_open_returned\")") in 0 until switch.indexOf("waitFor(") &&
                 shared.contains("pending.compareAndSet(true, false)") &&
+                shared.contains("System.nanoTime() - startedAtNanos < timeoutNanos") &&
+                shared.contains("|| !returnedBeforeDeadline") &&
                 shared.contains("}, 90, TimeUnit.SECONDS)") &&
                 shared.contains("runCatching { started.forceKill() }") &&
                 shared.contains("check(!projectOpenTimedOut) { \"timed-out project open cannot establish normal shutdown\" }"),
+        )
+        val probeFixture = source("src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/PostgreSqlStarterFixture.kt")
+        val reserve = probeFixture.substringAfter("fun reserve(").substringBefore("fun create(")
+        assertTrue(
+            "refusal-only selection reserves names but never contacts PostgreSQL; only selected DB claims provision probes",
+            shared.contains("PostgreSqlExecutionProbe.reserve(withMutationTable = mutation)") &&
+                !reserve.contains("connect()") &&
+                !reserve.contains("provision()") &&
+                shared.contains("requiredProbes: List<PostgreSqlExecutionProbe> = emptyList()") &&
+                shared.contains("check(preview != null || requiredProbes.isEmpty())") &&
+                shared.contains("requiredProbes.forEach { it.provision() }") &&
+                shared.indexOf("failedClaim?.let { previous ->") in 0 until shared.indexOf("requiredProbes.forEach { it.provision() }") &&
+                probeFixture.contains("if (!provisioned) return"),
+        )
+        assertTrue(
+            "shared popup and large project require separate actual DB witnesses for both positive executions",
+            shared.contains("requiredProbes = listOf(popupZeroProbe, popupBoundProbe), afterClose = {") &&
+                shared.contains("requiredProbes = listOf(largeZeroProbe, largeBoundProbe), afterClose = {") &&
+                listOf("popupZeroProbe", "popupBoundProbe", "largeZeroProbe", "largeBoundProbe").all { probe ->
+                    shared.contains("$probe.assertNotExecuted()") && shared.contains("$probe.assertExecutedOnce()")
+                },
         )
         val expectedMethods = setOf(
             "editorPopupMenuPreservesMapperContextForZeroAndBoundExecution",
@@ -419,6 +445,10 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         assertTrue("exact maintained IDEA method inventory; no new or omitted journeys",
             hasExactTestInventory(e2e, expectedMethods))
+        assertFalse("a fully qualified JUnit test must not escape the inventory",
+            hasExactTestInventory(e2e + "\n@org.junit.jupiter.api.Test\nfun anotherJourney() {}", expectedMethods))
+        assertTrue("qualified JUnit annotations are counted when expected",
+            hasExactTestInventory("@org.junit.jupiter.api.Test\nfun anotherJourney() {}", setOf("anotherJourney")))
         assertFalse("a backtick-named test must not escape the inventory",
             hasExactTestInventory(e2e + "\n@Test\nfun `another IDEA journey`() {}", expectedMethods))
         assertFalse("an unsupported test declaration must fail closed",
@@ -483,7 +513,7 @@ class StarterDatabaseE2EIsolationContractTest {
             "XML raw confirmation must retain real Java mapper caller authority",
             e2e.contains("registeredRawInterpolationForcesPreviewWhenSettingDisabled") &&
                 e2e.contains("writeMapperInterface(projectDir, \"java.lang.String\", \"RawQueryMapper\")") &&
-                shared.contains("fixture.claim(\"xml_raw_cancel\", preview = false, afterClose ="),
+                shared.contains("fixture.claim(\"xml_raw_cancel\", preview = false, requiredProbes = listOf(probe), afterClose ="),
         )
         assertTrue(
             "direct Java annotation raw proof must exercise the registered action, non-retention, exact approval, native result, and native history",
@@ -590,12 +620,12 @@ class StarterDatabaseE2EIsolationContractTest {
         assertTrue(
             "real-project regression must cover large cross-document mapper expansion plus persisted-target bound and zero-binding UX",
             e2e.contains("registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject") &&
-                e2e.contains("writeLargeCrossDocumentMapperProject(largeProjectDir)") &&
+                e2e.contains("writeLargeCrossDocumentMapperProject(largeProjectDir, largeZeroProbe, largeBoundProbe)") &&
                 e2e.contains("generated_mapper_xml_count=") &&
                 e2e.contains("noise_mapper_count=256") &&
                 e2e.contains("fixture.SharedFragments.zeroValue") &&
                 e2e.contains("fixture.SharedFragments.boundDelta") &&
-                e2e.contains("fixture.claim(\"large_project\", preview = false, switchTo = largeProjectDir)") &&
+                e2e.contains("fixture.claim(\"large_project\", preview = false, switchTo = largeProjectDir,") &&
                 e2e.contains("persisted target must bypass datasource/schema chooser on the second invocation") &&
                 e2e.contains("persisted target plus large mapper expansion must reach the parameter dialog") &&
                 e2e.contains("large-project zero-binding native result becomes visible") &&
@@ -632,9 +662,12 @@ class StarterDatabaseE2EIsolationContractTest {
         )
     }
 
+    private fun countTestAnnotations(source: String): Int =
+        Regex("""(?m)^[ \t]*@(?:org\.junit\.jupiter\.api\.)?Test\b""").findAll(source).count()
+
     private fun hasExactTestInventory(source: String, expected: Set<String>): Boolean {
-        val annotations = Regex("""(?m)^[ \t]*@Test\b""").findAll(source).count()
-        val declarations = Regex("""(?m)^[ \t]*@Test\s+(?:@Order\(\d+\)\s+)?fun\s+(\w+|`[^`\r\n]+`)\s*\(""")
+        val annotations = countTestAnnotations(source)
+        val declarations = Regex("""(?m)^[ \t]*@(?:org\.junit\.jupiter\.api\.)?Test\s+(?:@Order\(\d+\)\s+)?fun\s+(\w+|`[^`\r\n]+`)\s*\(""")
             .findAll(source).map { it.groupValues[1].removeSurrounding("`") }.toList()
         // Unsupported declaration shapes cannot silently disappear from the count.
         return annotations == declarations.size &&
