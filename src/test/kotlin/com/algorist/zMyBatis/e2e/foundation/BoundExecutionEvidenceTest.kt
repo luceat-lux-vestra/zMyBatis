@@ -5,13 +5,22 @@ import org.junit.Test
 class BoundExecutionEvidenceTest {
     private fun rejects(block: () -> Unit) = check(runCatching(block).isFailure)
 
-    @Test fun calibratedQueryMustAdvanceExactlyOne() {
-        check(completedQueryId(mapOf(8L to 1L), mapOf(8L to 2L)) == 8L)
-        check(completedQueryId(emptyMap(), mapOf(8L to 1L)) == 8L)
-        rejects { completedQueryId(mapOf(8L to 1L), mapOf(8L to 3L)) }
-        rejects { completedQueryId(emptyMap(), mapOf(8L to 1L, 9L to 1L)) }
-        rejects { completedQueryId(mapOf(8L to 1L), emptyMap()) }
-        rejects { completedQueryId(emptyMap(), emptyMap()) }
+    @Test fun explainIdentifiesExactlyOneNonzeroSignedQueryId() {
+        check(explainQueryId(listOf("Seq Scan on products", "Query Identifier: 8")) == 8L)
+        check(explainQueryId(listOf("Result", "  Query Identifier: -9223372036854775808")) == Long.MIN_VALUE)
+        rejects { explainQueryId(listOf("Result")) }
+        rejects { explainQueryId(listOf("Query Identifier: 0")) }
+        rejects { explainQueryId(listOf("Query Identifier: 8", "Query Identifier: 9")) }
+        rejects { explainQueryId(listOf("Query Identifier: invalid")) }
+    }
+
+    @Test fun identifiedQueryMustAdvanceExactlyOneDespiteHousekeeping() {
+        requireCompletedQuery(8L, mapOf(8L to 1L), mapOf(8L to 2L, 9L to 1L))
+        requireCompletedQuery(8L, emptyMap(), mapOf(8L to 1L, 9L to 4L))
+        rejects { requireCompletedQuery(8L, mapOf(8L to 1L), mapOf(8L to 3L)) }
+        rejects { requireCompletedQuery(8L, emptyMap(), mapOf(9L to 1L)) }
+        rejects { requireCompletedQuery(8L, mapOf(8L to 1L), emptyMap()) }
+        rejects { requireCompletedQuery(8L, emptyMap(), emptyMap()) }
     }
 
     @Test fun repeatedShapeCountsAreCumulativeAndDecoyMustStayUnchanged() {

@@ -135,6 +135,21 @@ diagnostics. No new generic JDBC type system, no weakened preview, grid,
 binding or execution assertions; native grid renderer remains unchanged until
 actual evidence. New PostgreSQL/IDE runtime is unverified. Production
 parameter/type simplification is deferred to #593 after CI cutover.
+
+Exact IDEA 47737540117 on 74f264b passed integration compilation and
+advanced beyond the JDBC display control and first result comparison,
+but failed before IDE launch: completedQueryId assumed only one
+top-level counter would change across a JDBC query. Multiple counters
+changed; the failure did not identify the other statements. PostgreSQL
+17.11 EXPLAIN VERBOSE exposes the underlying planned statement's signed
+Query Identifier (same representation as pg_stat_statements.queryid).
+Obtain it using EXPLAIN without ANALYZE on the exact expected SQL in each
+disposable role/schema, then require precisely one completed call of that
+ID per calibration. Retain exact role-to-ID agreement, final calibrated
+counts for every tracked ID, no decoy runtime increments, unchanged stats
+epoch, and all subsequent cumulative and post-close assertions. Unrelated
+driver activity does not decide the identity. No reset, no product hook,
+no extra host or broad type validation. New runtime remains unverified.
 #591 RED/#592 unsaved preservation, #573 and literal-label defect remain
 independent; no release readiness claim.
 

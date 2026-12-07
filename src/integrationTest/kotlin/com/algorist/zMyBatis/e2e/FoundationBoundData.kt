@@ -2,7 +2,8 @@ package com.algorist.zMyBatis.e2e
 
 import com.algorist.zMyBatis.e2e.foundation.CustomerStatsEpoch
 import com.algorist.zMyBatis.e2e.foundation.canonicalCustomerRows
-import com.algorist.zMyBatis.e2e.foundation.completedQueryId
+import com.algorist.zMyBatis.e2e.foundation.explainQueryId
+import com.algorist.zMyBatis.e2e.foundation.requireCompletedQuery
 import com.algorist.zMyBatis.e2e.foundation.verifyBoundCounts
 import org.postgresql.Driver as PostgreSqlDriver
 import java.nio.file.Files
@@ -53,6 +54,13 @@ internal class FoundationBoundData private constructor(private val target: Found
                     }
                     statement.execute("SET search_path TO ${target.schema}")
                     FOUNDATION_BOUND_CASES.associate { case ->
+                        // EXPLAIN (without ANALYZE) identifies the parsed statement
+                        // in this role/schema without executing the SELECT.
+                        val queryId = statement.executeQuery("EXPLAIN (VERBOSE, COSTS OFF) ${case.sql}").use { plan ->
+                            explainQueryId(buildList {
+                                while (plan.next()) add(plan.getString(1))
+                            })
+                        }
                         val before = stats.counts(role)
                         statement.executeQuery(case.sql).use { rows ->
                             val metadata = rows.metaData
@@ -71,7 +79,10 @@ internal class FoundationBoundData private constructor(private val target: Found
                                 "Independent JDBC control failed for ${case.id}: expected=${case.rows}, actual=$actual, types=$types"
                             }
                         }
-                        case.id to completedQueryId(before, stats.counts(role))
+                        val after = stats.counts(role)
+                        requireCompletedQuery(queryId, before, after)
+                        println("ZMYBATIS_FOUNDATION_BOUND_CALIBRATION case=${case.id} role=$role query_id=$queryId completed=${after.getValue(queryId)}")
+                        case.id to queryId
                     }
                 }
             }

@@ -23,11 +23,20 @@ internal fun verifyBoundPreview(preview: String, sql: String, properties: List<S
     }
 }
 
-/** A single real JDBC calibration must increase exactly one completed-query counter. */
-internal fun completedQueryId(before: Map<Long, Long>, after: Map<Long, Long>): Long {
-    val changed = (before.keys + after.keys).filter { before.getOrDefault(it, 0) != after.getOrDefault(it, 0) }.single()
-    check(changed != 0L && after.getOrDefault(changed, 0) == before.getOrDefault(changed, 0) + 1)
-    return changed
+/** PostgreSQL EXPLAIN VERBOSE reports the underlying planned statement's signed query ID. */
+internal fun explainQueryId(lines: List<String>): Long {
+    val ids = lines.mapNotNull { Regex("^Query Identifier: (-?[0-9]+)$").matchEntire(it.trim()) }
+    check(ids.size == 1) { "Expected exactly one EXPLAIN Query Identifier: $lines" }
+    return ids.single().groupValues[1].toLong().also { check(it != 0L) }
+}
+
+/** Observe the independently identified query, not JDBC housekeeping statements. */
+internal fun requireCompletedQuery(queryId: Long, before: Map<Long, Long>, after: Map<Long, Long>) {
+    require(queryId != 0L)
+    val expected = before.getOrDefault(queryId, 0) + 1
+    check(after[queryId] == expected) {
+        "Query $queryId: expected $expected completed calls, observed ${after[queryId]}"
+    }
 }
 
 /** Cumulative expected counts: multiple literal values can have the same parsed query ID. */
