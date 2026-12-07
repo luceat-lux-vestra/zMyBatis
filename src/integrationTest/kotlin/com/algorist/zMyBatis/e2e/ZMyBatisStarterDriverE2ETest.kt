@@ -7,14 +7,11 @@ import com.algorist.zMyBatis.e2e.IdeaStarterFixture.strictCIServer
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
 import com.intellij.driver.model.RemoteMouseButton
-import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.openFile
-import com.intellij.driver.sdk.singleProject
 import com.intellij.driver.sdk.ui.Finder
 import com.intellij.driver.sdk.ui.components.ComponentData
 import com.intellij.driver.sdk.ui.components.UiComponent
 import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
-import com.intellij.driver.sdk.ui.components.common.ideFrame
 import com.intellij.driver.sdk.ui.components.elements.accessibleTable
 import com.intellij.driver.sdk.ui.components.elements.button
 import com.intellij.driver.sdk.ui.components.elements.dialog
@@ -143,10 +140,6 @@ class ZMyBatisStarterDriverE2ETest {
         println("ZMYBATIS_E2E_TEST_END name=${testInfo.displayName} duration_ms=$durationMs")
     }
 
-    companion object {
-        private const val EXECUTE_ACTION_TEXT = "Execute (zMyBatis)"
-    }
-
     @Test
     fun known262ThemeFailureIsStrictlyReportedOn263() {
         // The 262 platform-specific Islands Dark exemption is deliberately
@@ -167,259 +160,6 @@ class ZMyBatisStarterDriverE2ETest {
             )
         }
         assertTrue(failure.message?.contains("legacy-platform-theme fails: $message") == true)
-    }
-
-    @Test
-    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-postgresql-large-mapper-project"))
-        val generatedMapperCount = writeLargeCrossDocumentMapperProject(projectDir)
-        assertEquals(
-            258,
-            generatedMapperCount,
-            "large-project regression fixture must keep its bounded mapper scale stable",
-        )
-        println(
-            "ZMYBATIS_E2E_REAL_PROJECT_SCALE generated_mapper_xml_count=$generatedMapperCount " +
-                "noise_mapper_count=256 cross_document_include=true",
-        )
-
-        val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
-        val context = starterContext("action-postgresql-large-mapper-persisted-target", projectDir)
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
-
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-
-                service(ZMyBatisSettingsRemote::class).apply {
-                    setAutoFormatSql(false)
-                    setSqlPreview(false)
-                }
-
-                phaseBoundary("datasource_begin")
-                preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
-                phaseBoundary("datasource_ready")
-
-                openFile("LargeProjectMapper.xml")
-                ui.codeEditorForFile("LargeProjectMapper.xml").clickOnPosition(3, 40)
-                val zeroStartedAt = System.nanoTime()
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
-
-                waitFor("large-project zero-binding datasource chooser", timeout = 30.seconds) {
-                    ui.popups().list().isNotEmpty()
-                }
-                val dataSourceList = ui.popup().list()
-                dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
-                dataSourceList.setFocus()
-                dataSourceList.keyboard { right() }
-                waitFor("large-project explicit public schema submenu", timeout = 3.minutes) {
-                    ui.popups().list().last().hasText("public")
-                }
-                ui.popups().list().last().waitOneText("public").click()
-
-                waitFor(
-                    message = "large-project zero-binding native result becomes visible",
-                    timeout = 2.minutes,
-                ) {
-                    try {
-                        ui.accessibleTable {
-                            byType("com.intellij.database.run.ui.table.TableResultView")
-                        }.content().values.any { row ->
-                            row.values.any { cell -> cell.trim() == "7007" }
-                        }
-                    } catch (_: com.intellij.driver.sdk.WaitForException) {
-                        false
-                    }
-                }
-                println(
-                    "ZMYBATIS_E2E_REAL_PROJECT_SCALE phase=zero-binding-native-result " +
-                        "elapsed_ms=${(System.nanoTime() - zeroStartedAt) / 1_000_000}",
-                )
-                ui.waitForNoOpenedDialogs()
-
-                // Same source file: the first invocation persisted the exact datasource + public
-                // schema. The second invocation must not ask for the target again. It also carries
-                // a cross-document include, forcing the registered action through the real
-                // project-expansion/source-selection path before the parameter dialog can appear.
-                ui.codeEditorForFile("LargeProjectMapper.xml").clickOnPosition(4, 40)
-                val boundStartedAt = System.nanoTime()
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
-
-                waitFor(
-                    message = "large-project bound parameter dialog or unexpected target chooser",
-                    timeout = 90.seconds,
-                ) {
-                    ui.isDialogOpened("//div[@title='Enter MyBatis Parameters']") ||
-                        ui.popups().list().isNotEmpty()
-                }
-                assertTrue(
-                    ui.isDialogOpened("//div[@title='Enter MyBatis Parameters']"),
-                    "persisted target plus large mapper expansion must reach the parameter dialog",
-                )
-                assertTrue(
-                    ui.popups().list().isEmpty(),
-                    "persisted target must bypass datasource/schema chooser on the second invocation",
-                )
-                println(
-                    "ZMYBATIS_E2E_REAL_PROJECT_SCALE phase=bound-parameter-dialog " +
-                        "elapsed_ms=${(System.nanoTime() - boundStartedAt) / 1_000_000}",
-                )
-
-                submitSingleParameterDialogValue("41")
-
-                waitFor(
-                    message = "large-project bound native result becomes visible",
-                    timeout = 2.minutes,
-                ) {
-                    try {
-                        ui.accessibleTable {
-                            byType("com.intellij.database.run.ui.table.TableResultView")
-                        }.content().values.any { row ->
-                            row.values.any { cell -> cell.trim() == "42" }
-                        }
-                    } catch (_: com.intellij.driver.sdk.WaitForException) {
-                        false
-                    }
-                }
-                assertFalse(
-                    ui.isDialogOpened("//div[@title='zMyBatis: Query Result']"),
-                    "large-project bound execution must remain on the native Database Tools result path",
-                )
-                ui.waitForNoOpenedDialogs()
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
-    }
-
-    @Test
-    fun editorPopupMenuPreservesMapperContextForZeroAndBoundExecution(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-editor-popup-context-project"))
-        val zeroResult = 7301L
-        val boundInput = 41L
-        val boundDelta = 1L
-        writeEditorPopupContextMapperProject(
-            projectDir = projectDir,
-            zeroResult = zeroResult,
-            boundDelta = boundDelta,
-        )
-
-        val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
-        val context = starterContext("action-editor-popup-context", projectDir)
-        writePostgreSqlDatabaseToolsDriverFixture(context.paths.configDir, postgresJar)
-
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-
-                service(ZMyBatisSettingsRemote::class).apply {
-                    setAutoFormatSql(false)
-                    setSqlPreview(false)
-                }
-
-                phaseBoundary("datasource_begin")
-                preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
-                phaseBoundary("datasource_ready")
-
-                openFile("EditorPopupMapper.xml")
-                invokeZMyBatisFromEditorPopup(
-                    fileName = "EditorPopupMapper.xml",
-                    statementMarker = "zeroBinding",
-                )
-
-                waitFor(
-                    message = "editor-popup zero-binding target chooser or explicit zMyBatis refusal",
-                    timeout = 30.seconds,
-                ) {
-                    openZMyBatisExecutionFailureTitle() != null ||
-                        ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
-                }
-                assertNoZMyBatisExecutionFailure("editor-popup zero-binding invocation")
-                assertTrue(
-                    ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) },
-                    "editor popup invocation must reach the datasource/schema chooser",
-                )
-
-                val dataSourceList = ui.popup().list()
-                dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
-                dataSourceList.setFocus()
-                dataSourceList.keyboard { right() }
-                waitFor("editor-popup explicit public schema submenu", timeout = 3.minutes) {
-                    ui.popups().list().last().hasText("public")
-                }
-                ui.popups().list().last().waitOneText("public").click()
-
-                waitFor(
-                    message = "editor-popup zero-binding native result or explicit zMyBatis refusal",
-                    timeout = 2.minutes,
-                ) {
-                    nativeResultContains(zeroResult.toString()) ||
-                        openZMyBatisExecutionFailureTitle() != null
-                }
-                assertNoZMyBatisExecutionFailure("editor-popup zero-binding delivery")
-                assertTrue(
-                    nativeResultContains(zeroResult.toString()),
-                    "editor popup zero-binding execution must land in the native Database Tools result",
-                )
-                ui.waitForNoOpenedDialogs()
-
-                invokeZMyBatisFromEditorPopup(
-                    fileName = "EditorPopupMapper.xml",
-                    statementMarker = "boundValue",
-                )
-
-                waitFor(
-                    message = "editor-popup bound parameter dialog, unexpected chooser, or explicit refusal",
-                    timeout = 90.seconds,
-                ) {
-                    ui.isDialogOpened("//div[@title='$PARAMETER_DIALOG_TITLE']") ||
-                        ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
-                        openZMyBatisExecutionFailureTitle() != null
-                }
-                assertNoZMyBatisExecutionFailure("editor-popup bound invocation")
-                assertTrue(
-                    ui.isDialogOpened("//div[@title='$PARAMETER_DIALOG_TITLE']"),
-                    "real EditorPopupMenu invocation must preserve mapper context through actionPerformed",
-                )
-                assertFalse(
-                    ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) },
-                    "persisted editor-popup target must bypass datasource/schema chooser",
-                )
-
-                submitSingleParameterDialogValue(boundInput.toString())
-
-                val expectedBoundResult = (boundInput + boundDelta).toString()
-                waitFor(
-                    message = "editor-popup bound native result or explicit zMyBatis refusal",
-                    timeout = 2.minutes,
-                ) {
-                    nativeResultContains(expectedBoundResult) ||
-                        openZMyBatisExecutionFailureTitle() != null
-                }
-                assertNoZMyBatisExecutionFailure("editor-popup bound delivery")
-                assertTrue(
-                    nativeResultContains(expectedBoundResult),
-                    "editor popup bound execution must land in the native Database Tools result",
-                )
-                assertFalse(
-                    ui.isDialogOpened("//div[@title='zMyBatis: Query Result']"),
-                    "editor popup bound execution must remain on the native Database Tools result path",
-                )
-                ui.waitForNoOpenedDialogs()
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
     }
 
     @Test
@@ -623,67 +363,6 @@ class ZMyBatisStarterDriverE2ETest {
         }
     }
 
-    @Test
-    fun registeredActionReachesProductionFailClosedPath(@TempDir tempDir: Path) {
-        val projectDir = copySampleProject(tempDir.resolve("action-project"))
-        writeDirectJavaProviderMapper(projectDir)
-
-        // The read-only service smoke and two no-database refusals belong to one
-        // ordered user scenario. Never retain a Driver across JUnit lifecycles.
-        val context = starterContext("action-no-datasource", projectDir)
-        beginIdeLaunch()
-        context
-            .runIdeWithDriver()
-            .useDriverAndCloseIde {
-                phaseBoundary("driver_connected")
-                waitForIndicators(5.minutes)
-                phaseBoundary("indicators_ready")
-
-                assertNoDatabaseRefusalState()
-                // The shipping application service is reached over Driver JMX/RMI.
-                assertTrue(service(ZMyBatisSettingsRemote::class).getAutoFormatSql())
-                println("ZMYBATIS_E2E_REFUSAL_CLAIM claim=production_service result=PASS")
-
-                openFile("Query.xml")
-                ideFrame {
-                    // Keep the supported statement's no-datasource refusal as the first action.
-                    invokeAction("EditorDown")
-                    invokeAction("zMyBatis.Execute", now = false)
-                    dialog(title = "zMyBatis: Execution Target Unavailable") {
-                        button("OK").click()
-                    }
-                    waitForNoOpenedDialogs()
-                }
-                assertNoDatabaseRefusalState()
-                println("ZMYBATIS_E2E_REFUSAL_CLAIM claim=no_datasource result=PASS")
-
-                openFile("JavaProviderMapper.java")
-                ui.codeEditorForFile("JavaProviderMapper.java").clickOnPosition(7, 12)
-                ideFrame {
-                    invokeAction("zMyBatis.Execute", now = false)
-                }
-                ui.dialog(title = "zMyBatis: Provider Not Supported") {
-                    button("OK").click()
-                }
-                ui.waitForNoOpenedDialogs()
-                assertNoDatabaseRefusalState()
-                println("ZMYBATIS_E2E_REFUSAL_CLAIM claim=unsupported_provider result=PASS")
-
-                phaseBoundary("body_complete")
-            }
-        phaseBoundary("ide_closed")
-    }
-
-    private fun Driver.assertNoDatabaseRefusalState() {
-        ui.waitForNoOpenedDialogs()
-        val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(singleProject())
-        assertTrue(facade.getDataSources().isEmpty(), "refusal scenario must not acquire a datasource")
-        assertFalse(ui.accessibleTable {
-            byType("com.intellij.database.run.ui.table.TableResultView")
-        }.present(), "refusal scenario must not create a native result grid")
-        assertTrue(service(ZMyBatisSettingsRemote::class).getAutoFormatSql())
-    }
-
     private fun openTestCaseProjectWithPersistentPasswordSafe(
         runContext: IDERunContext,
     ): IDECommandLine {
@@ -728,28 +407,6 @@ class ZMyBatisStarterDriverE2ETest {
             "//div[contains(@title, 'Connecting to') and .//div[@visible_text='Please provide database credentials.']]",
         )
 
-    private fun Driver.invokeZMyBatisFromEditorPopup(
-        fileName: String,
-        statementMarker: String,
-    ) {
-        val editor = ui.codeEditorForFile(fileName)
-        editor.clickOn(statementMarker)
-        editor.clickOn(statementMarker, RemoteMouseButton.RIGHT)
-
-        val menu = ui.popupMenu()
-        val actionItem = menu.findMenuItemByText(EXECUTE_ACTION_TEXT)
-        assertEquals(
-            EXECUTE_ACTION_TEXT,
-            actionItem.getText(),
-            "real editor context menu must expose the registered zMyBatis action",
-        )
-        actionItem.click()
-
-        waitFor("real editor context menu closes after zMyBatis action click", timeout = 10.seconds) {
-            ui.popups().list().none { it.hasText(EXECUTE_ACTION_TEXT) }
-        }
-    }
-
     private fun Driver.nativeResultContains(expectedValue: String): Boolean =
         try {
             ui.accessibleTable {
@@ -760,79 +417,6 @@ class ZMyBatisStarterDriverE2ETest {
         } catch (_: com.intellij.driver.sdk.WaitForException) {
             false
         }
-
-    private fun Driver.openZMyBatisExecutionFailureTitle(): String? =
-        listOf(
-            "zMyBatis: Execution Context Unavailable",
-            "zMyBatis: Mapper Source Resolution Interrupted",
-            "zMyBatis: Mapper Source Not Executable",
-            "zMyBatis: Execution Target Unavailable",
-            "zMyBatis: Database Console Unavailable",
-            "zMyBatis: Database Console Selection Unavailable",
-            "zMyBatis: Execution Refused",
-        ).firstOrNull { title ->
-            ui.isDialogOpened("//div[@title='$title']")
-        }
-
-    private fun Driver.assertNoZMyBatisExecutionFailure(stage: String) {
-        val failureTitle = openZMyBatisExecutionFailureTitle()
-        assertTrue(
-            failureTitle == null,
-            "$stage must not stop at an explicit zMyBatis refusal; got: $failureTitle",
-        )
-    }
-
-    /**
-     * Submit the single required parameter through the visible dialog exactly as a user would.
-     *
-     * Do not mutate JTextComponent state through Remote Driver JMX here. Build #2027 proved that
-     * a modal text set/get call can remain blocked until Starter's whole-IDE timeout even while
-     * the dialog itself stays healthy and responsive. Robot keyboard input keeps this acceptance
-     * path on the user-visible UI surface and lets missing/invalid dialogs fail at the normal
-     * component lookup boundary instead of hanging the IDE process.
-     */
-    private fun writeDirectJavaProviderMapper(projectDir: Path) {
-        val annotationDir = Files.createDirectories(
-            projectDir.resolve("org/apache/ibatis/annotations"),
-        )
-        Files.writeString(
-            annotationDir.resolve("SelectProvider.java"),
-            """
-            package org.apache.ibatis.annotations;
-
-            public @interface SelectProvider {
-                Class<?> type();
-                String method();
-            }
-            """.trimIndent(),
-        )
-
-        Files.writeString(
-            projectDir.resolve("SqlProvider.java"),
-            """
-            package fixture;
-
-            public final class SqlProvider {
-                public static String sql() {
-                    return "SELECT 1";
-                }
-            }
-            """.trimIndent(),
-        )
-        Files.writeString(
-            projectDir.resolve("JavaProviderMapper.java"),
-            """
-            package fixture;
-
-            import org.apache.ibatis.annotations.SelectProvider;
-
-            public interface JavaProviderMapper {
-                @SelectProvider(type = SqlProvider.class, method = "sql")
-                Object ping();
-            }
-            """.trimIndent(),
-        )
-    }
 
     private fun writeRestartLifecycleMapperProject(
         projectDir: Path,
@@ -867,99 +451,63 @@ class ZMyBatisStarterDriverE2ETest {
         )
     }
 
-    private fun writeEditorPopupContextMapperProject(
-        projectDir: Path,
-        zeroResult: Long,
-        boundDelta: Long,
-    ) {
-        Files.writeString(
-            projectDir.resolve("EditorPopupMapper.xml"),
-            """
-            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-            <mapper namespace="fixture.EditorPopupMapper">
-            <select id="zeroBinding">SELECT $zeroResult AS RESULT_VALUE</select>
-            <select id="boundValue">SELECT #{value,jdbcType=BIGINT}::BIGINT + $boundDelta AS RESULT_VALUE</select>
-            </mapper>
-            """.trimIndent(),
-        )
-
-        val packageDir = Files.createDirectories(projectDir.resolve("fixture"))
-        Files.writeString(
-            packageDir.resolve("EditorPopupMapper.java"),
-            """
-            package fixture;
-
-            public interface EditorPopupMapper {
-                Object zeroBinding();
-                Object boundValue(long value);
-            }
-            """.trimIndent(),
-        )
-    }
-
-    private fun writeLargeCrossDocumentMapperProject(projectDir: Path): Int {
-        Files.writeString(
-            projectDir.resolve("LargeProjectMapper.xml"),
-            """
-            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-            <mapper namespace="fixture.LargeProjectMapper">
-            <select id="zeroBinding">SELECT <include refid="fixture.SharedFragments.zeroValue"/> AS RESULT_VALUE</select>
-            <select id="boundValue">SELECT #{value,jdbcType=BIGINT}::BIGINT + <include refid="fixture.SharedFragments.boundDelta"/> AS RESULT_VALUE</select>
-            </mapper>
-            """.trimIndent(),
-        )
-        Files.writeString(
-            projectDir.resolve("SharedFragments.xml"),
-            """
-            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-            <mapper namespace="fixture.SharedFragments">
-            <sql id="zeroValue">7007</sql>
-            <sql id="boundDelta">1</sql>
-            </mapper>
-            """.trimIndent(),
-        )
-
-        val packageDir = Files.createDirectories(projectDir.resolve("fixture"))
-        Files.writeString(
-            packageDir.resolve("LargeProjectMapper.java"),
-            """
-            package fixture;
-
-            public interface LargeProjectMapper {
-                Object zeroBinding();
-                Object boundValue(long value);
-            }
-            """.trimIndent(),
-        )
-
-        val inertPayload = "x".repeat(4 * 1024)
-        var mapperCount = 2
-        repeat(8) { moduleIndex ->
-            val mapperDir = Files.createDirectories(
-                projectDir.resolve("module-$moduleIndex/src/main/resources/mappers"),
-            )
-            repeat(32) { mapperIndex ->
-                val mapperName = "NoiseMapper%02d_%02d".format(moduleIndex, mapperIndex)
-                Files.writeString(
-                    mapperDir.resolve("$mapperName.xml"),
-                    """
-                    <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-                    <mapper namespace="fixture.noise.module$moduleIndex.$mapperName">
-                    <!-- $inertPayload -->
-                    <sql id="fragment">$mapperIndex</sql>
-                    </mapper>
-                    """.trimIndent(),
-                )
-                mapperCount += 1
-            }
-        }
-        return mapperCount
-    }
-
 }
 
-private const val PARAMETER_DIALOG_TITLE = "Enter MyBatis Parameters"
+internal const val PARAMETER_DIALOG_TITLE = "Enter MyBatis Parameters"
+private const val EXECUTE_ACTION_TEXT = "Execute (zMyBatis)"
 
+internal fun Driver.invokeZMyBatisFromEditorPopup(
+    fileName: String,
+    statementMarker: String,
+) {
+    val editor = ui.codeEditorForFile(fileName)
+    editor.clickOn(statementMarker)
+    editor.clickOn(statementMarker, RemoteMouseButton.RIGHT)
+
+    val menu = ui.popupMenu()
+    val actionItem = menu.findMenuItemByText(EXECUTE_ACTION_TEXT)
+    assertEquals(
+        EXECUTE_ACTION_TEXT,
+        actionItem.getText(),
+        "real editor context menu must expose the registered zMyBatis action",
+    )
+    actionItem.click()
+
+    waitFor("real editor context menu closes after zMyBatis action click", timeout = 10.seconds) {
+        ui.popups().list().none { it.hasText(EXECUTE_ACTION_TEXT) }
+    }
+}
+
+internal fun Driver.openZMyBatisExecutionFailureTitle(): String? =
+    listOf(
+        "zMyBatis: Execution Context Unavailable",
+        "zMyBatis: Mapper Source Resolution Interrupted",
+        "zMyBatis: Mapper Source Not Executable",
+        "zMyBatis: Execution Target Unavailable",
+        "zMyBatis: Database Console Unavailable",
+        "zMyBatis: Database Console Selection Unavailable",
+        "zMyBatis: Execution Refused",
+    ).firstOrNull { title ->
+        ui.isDialogOpened("//div[@title='$title']")
+    }
+
+internal fun Driver.assertNoZMyBatisExecutionFailure(stage: String) {
+    val failureTitle = openZMyBatisExecutionFailureTitle()
+    assertTrue(
+        failureTitle == null,
+        "$stage must not stop at an explicit zMyBatis refusal; got: $failureTitle",
+    )
+}
+
+/**
+ * Submit the single required parameter through the visible dialog exactly as a user would.
+ *
+ * Do not mutate JTextComponent state through Remote Driver JMX here. Build #2027 proved that
+ * a modal text set/get call can remain blocked until Starter's whole-IDE timeout even while
+ * the dialog itself stays healthy and responsive. Robot keyboard input keeps this acceptance
+ * path on the user-visible UI surface and lets missing/invalid dialogs fail at the normal
+ * component lookup boundary instead of hanging the IDE process.
+ */
 internal fun Driver.submitSingleParameterDialogValue(value: String) {
     ui.dialog(title = PARAMETER_DIALOG_TITLE) {
         val field = textField()

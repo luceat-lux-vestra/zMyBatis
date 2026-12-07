@@ -131,7 +131,7 @@ class StarterDatabaseE2EIsolationContractTest {
     fun `IDEA editor popup reproducer uses the real context menu action surface`() {
         val e2e = source(
             "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/ZMyBatisStarterDriverE2ETest.kt",
-        )
+        ) + "\n" + source("src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/ZMyBatisSharedPostgreSqlE2ETest.kt")
 
         val scenarioStart = e2e.indexOf(
             "fun editorPopupMenuPreservesMapperContextForZeroAndBoundExecution",
@@ -144,16 +144,16 @@ class StarterDatabaseE2EIsolationContractTest {
         assertTrue(scenario.contains("statementMarker = \"boundValue\""))
         assertTrue(scenario.contains("real EditorPopupMenu invocation must preserve mapper context through actionPerformed"))
         assertTrue(scenario.contains("persisted editor-popup target must bypass datasource/schema chooser"))
-        assertTrue(scenario.contains("nativeResultContains(zeroResult.toString())"))
-        assertTrue(scenario.contains("nativeResultContains(expectedBoundResult)"))
+        assertTrue(scenario.contains("freshNativeResult(zeroResult.toString())"))
+        assertTrue(scenario.contains("freshNativeResult(expectedBoundResult)"))
         assertFalse(
             "editor-popup reproducer must not bypass the UI by invoking the action id directly",
             scenario.contains("invokeAction(\"zMyBatis.Execute\""),
         )
 
-        val helperStart = e2e.indexOf("private fun Driver.invokeZMyBatisFromEditorPopup")
+        val helperStart = e2e.indexOf("internal fun Driver.invokeZMyBatisFromEditorPopup")
         val helperEnd = e2e.indexOf(
-            "private fun Driver.nativeResultContains",
+            "internal fun Driver.openZMyBatisExecutionFailureTitle",
             helperStart,
         )
         assertTrue("editor-popup invocation helper must exist", helperStart >= 0 && helperEnd > helperStart)
@@ -177,7 +177,7 @@ class StarterDatabaseE2EIsolationContractTest {
         val scenarioStart = e2e.indexOf(
             "fun restartedIdeReusesSameStarterConfigAndExactCandidateForPersistedExecution",
         )
-        val scenarioEnd = e2e.indexOf("@Test", scenarioStart + 1)
+        val scenarioEnd = e2e.indexOf("private fun openTestCaseProjectWithPersistentPasswordSafe", scenarioStart + 1)
         assertTrue("restart lifecycle scenario must remain present", scenarioStart >= 0 && scenarioEnd > scenarioStart)
         val scenario = e2e.substring(scenarioStart, scenarioEnd)
 
@@ -265,7 +265,7 @@ class StarterDatabaseE2EIsolationContractTest {
         )
 
         val promptHelperStart = e2e.indexOf("private fun Driver.databaseCredentialsPromptOpened")
-        val promptHelperEnd = e2e.indexOf("private fun Driver.invokeZMyBatisFromEditorPopup", promptHelperStart)
+        val promptHelperEnd = e2e.indexOf("private fun Driver.nativeResultContains", promptHelperStart)
         assertTrue(
             "credential prompt classifier must remain explicit and bounded",
             promptHelperStart >= 0 && promptHelperEnd > promptHelperStart,
@@ -315,8 +315,8 @@ class StarterDatabaseE2EIsolationContractTest {
         // The shared fixture provisions real Database Tools objects. Product
         // assertions remain in each host's scenario; source checks are not runtime proof.
         assertTrue(
-            "two isolated ordinary scenarios plus one reusable class-scoped lifecycle must own datasource setup",
-            e2e.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 3 &&
+            "one reusable class-scoped lifecycle must own ordinary datasource setup",
+            e2e.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 1 &&
                 !e2e.contains("createPostgreSqlDataSourceThroughDatabaseTools("),
         )
         assertTrue(
@@ -332,13 +332,13 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         val build = source("build.gradle.kts")
         assertTrue(
-            "read-only and approval cohorts retain seven JUnit claims over one shared lifecycle implementation",
+            "one ordinary cohort retains ten independent JUnit claims over one lifecycle",
             shared.contains("@TestInstance(TestInstance.Lifecycle.PER_CLASS)") &&
                 shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
-                shared.split("@Test\n").size - 1 == 7 &&
-                shared.contains("class ZMyBatisSharedApprovalE2ETest") &&
-                shared.split("fixture.start(tempDir)").size - 1 == 2 &&
-                shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 2 &&
+                shared.split("@Test\n").size - 1 == 10 &&
+                !shared.contains("class ZMyBatisSharedApprovalE2ETest") &&
+                shared.split("fixture.start(tempDir)").size - 1 == 1 &&
+                shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 1 &&
                 shared.contains("incomplete deferred proof:") &&
                 shared.contains("throw TestAbortedException") &&
                 shared.contains("result=BLOCKED failed_claim=") &&
@@ -354,11 +354,31 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("CommonScope.scopeForProcesses === CommonScope.perClassSupervisorScope") &&
                 shared.contains("started.closeIdeAndWait()") &&
                 build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest\")") &&
-                build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedApprovalE2ETest\")") &&
+                !build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedApprovalE2ETest\")") &&
                 shared.contains("fixture.claim(\"multi_binding\", preview = true, afterClose = { probe.assertExecutedOnce() })") &&
                 shared.contains("if (closed) return") &&
                 shared.contains("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(") &&
                 shared.contains("fun registeredActionSelectsTargetDatabaseIdVariant("),
+        )
+        assertTrue(
+            "ordinary project starts without datasource or setting writes; refusal precedes DB claims and large project is last",
+            shared.substringAfter("fun start(tempDir:").substringBefore("fun claim(").contains("assertFreshProject()") &&
+                !shared.substringAfter("fun start(tempDir:").substringBefore("fun claim(").contains("preparePostgreSqlFixtureThroughDatabaseToolsApi(") &&
+                shared.contains("@Order(1)\n    fun registeredActionReachesProductionFailClosedPath()") &&
+                shared.contains("@Order(2)\n    fun registeredMutationDeclarationForcesPreviewWhenSettingDisabled()") &&
+                shared.contains("@Order(3)\n    fun registeredRawInterpolationForcesPreviewWhenSettingDisabled()") &&
+                shared.contains("@Order(4)\n    fun registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql()") &&
+                shared.contains("@Order(9)\n    fun editorPopupMenuPreservesMapperContextForZeroAndBoundExecution()") &&
+                shared.contains("@Order(10)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
+                shared.contains("check(dataSourceId == null)") &&
+                shared.contains("no-datasource claim must observe the real default setting") &&
+                shared.contains("fresh project must not inherit any datasource") &&
+                shared.contains("fresh project must not inherit native result grids") &&
+                shared.contains("manager.getOpenProjects().map") &&
+                shared.contains("checker = { it == listOf(target) }") &&
+                shared.contains("new project must own a distinct datasource UUID") &&
+                shared.contains("rejectStaleResult(\"7007\")") &&
+                shared.contains("rejectStaleResult(\"42\")"),
         )
         val expectedMethods = setOf(
             "editorPopupMenuPreservesMapperContextForZeroAndBoundExecution",
@@ -391,7 +411,7 @@ class StarterDatabaseE2EIsolationContractTest {
         val expectedCalls = mapOf(
             "registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools" to listOf(
                 "claim = \"zero_binding\",",
-                "mapper = \"Query.xml\",",
+                "mapper = \"PostgreSqlZeroQuery.xml\",",
                 "statementLine = 2,",
                 "expectedSql = zeroSql,",
                 "expectedValue = \"7\",",
@@ -439,7 +459,7 @@ class StarterDatabaseE2EIsolationContractTest {
         assertTrue(
             "XML raw confirmation must retain real Java mapper caller authority",
             e2e.contains("registeredRawInterpolationForcesPreviewWhenSettingDisabled") &&
-                e2e.contains("writeMapperInterface(projectDir, \"java.lang.String\")") &&
+                e2e.contains("writeMapperInterface(projectDir, \"java.lang.String\", \"RawQueryMapper\")") &&
                 shared.contains("fixture.claim(\"xml_raw_cancel\", preview = false, afterClose ="),
         )
         assertTrue(
@@ -462,7 +482,7 @@ class StarterDatabaseE2EIsolationContractTest {
         val javaRawScenarioStart = e2e.indexOf(
             "fun registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql",
         )
-        val javaRawScenarioEnd = e2e.indexOf("@AfterAll", javaRawScenarioStart + 1)
+        val javaRawScenarioEnd = e2e.indexOf("@Test", javaRawScenarioStart + 1)
         assertTrue(
             "direct Java raw scenario must remain present",
             javaRawScenarioStart >= 0 && javaRawScenarioEnd > javaRawScenarioStart,
@@ -529,7 +549,7 @@ class StarterDatabaseE2EIsolationContractTest {
         val refusal = e2e.substring(refusalStart, refusalEnd)
         assertTrue(
             "one managed process must prove service, XML refusal and Java Provider refusal in order",
-            refusal.split(".runIdeWithDriver()").size - 1 == 1 &&
+            refusal.contains("fixture.claim(\"no_datasource_refusal\", preview = null)") &&
                 refusal.split("assertNoDatabaseRefusalState()").size - 1 == 3 &&
                 refusal.contains("claim=production_service result=PASS") &&
                 refusal.contains("claim=no_datasource result=PASS") &&
@@ -547,12 +567,12 @@ class StarterDatabaseE2EIsolationContractTest {
         assertTrue(
             "real-project regression must cover large cross-document mapper expansion plus persisted-target bound and zero-binding UX",
             e2e.contains("registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject") &&
-                e2e.contains("writeLargeCrossDocumentMapperProject(projectDir)") &&
+                e2e.contains("writeLargeCrossDocumentMapperProject(largeProjectDir)") &&
                 e2e.contains("generated_mapper_xml_count=") &&
                 e2e.contains("noise_mapper_count=256") &&
                 e2e.contains("fixture.SharedFragments.zeroValue") &&
                 e2e.contains("fixture.SharedFragments.boundDelta") &&
-                e2e.contains("setSqlPreview(false)") &&
+                e2e.contains("fixture.claim(\"large_project\", preview = false, switchTo = largeProjectDir)") &&
                 e2e.contains("persisted target must bypass datasource/schema chooser on the second invocation") &&
                 e2e.contains("persisted target plus large mapper expansion must reach the parameter dialog") &&
                 e2e.contains("large-project zero-binding native result becomes visible") &&
