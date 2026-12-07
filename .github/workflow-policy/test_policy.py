@@ -989,6 +989,25 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
                )
            ), failures)
 
+    expect("IDEA runtime proofs share one Gradle invocation without skipping either task",
+           workflow.count("postgresMaterializationRuntimeTest --rerun integrationTest --rerun --stacktrace") == 1
+           and workflow.count('ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: "1"') == 1
+           and "Run PostgreSQL native materialization proof" not in workflow
+           and 'for task in postgresMaterializationRuntimeTest integrationTest; do' in workflow
+           and 'grep -Eq "^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$" e2e.log' in workflow
+           and "--continue" not in workflow
+           and 'mustRunAfter("postgresMaterializationRuntimeTest")' in
+               (REPO_ROOT / "build.gradle.kts").read_text(encoding="utf-8"),
+           failures)
+    expect("combined IDEA runtime log and independent reports remain in bounded diagnostics",
+           "postgres-materialization.log" not in workflow
+           and 'paths = [Path("e2e.log")]' in workflow
+           and 'for task in ("integrationTest", "postgresMaterializationRuntimeTest")' in workflow
+           and all(f"build/{kind}/{task}" in workflow
+                   for kind in ("reports/tests", "test-results")
+                   for task in ("integrationTest", "postgresMaterializationRuntimeTest")),
+           failures)
+
     expect("E2E failure diagnostics never archive the full IDE test tree",
            "\n            out/ide-tests/tests\n" not in workflow, failures)
     expect("E2E failure diagnostics retain bounded IDE logs and screenshots",

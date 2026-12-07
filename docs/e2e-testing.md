@@ -156,6 +156,8 @@ Each host manifest records:
 - the SHA-256 digest of that plugin ZIP;
 - the exact IDE release; the DataGrip manifest additionally records `host=DATAGRIP`.
 
+The IDEA CI job invokes `postgresMaterializationRuntimeTest --rerun integrationTest --rerun` in one Gradle invocation with the explicit PostgreSQL service marker and task timing enabled. The tasks retain separate test JVMs and JUnit result/report directories; `mustRunAfter` preserves the native proof before Starter without making local Starter-only execution depend on the database fixture. The normal Gradle failure stops subsequent execution, and the CI step requires actual `SUCCESS` task outcomes for both (not `SKIPPED`, `UP_TO_DATE`, or `FROM_CACHE`). The combined redacted `e2e.log` contains both task outputs; bounded diagnostics retain both tasks' separate reports. This changes invocation cost, not test obligations or exact candidate identity. DataGrip is unchanged.
+
 The DataGrip job is permanently cache-read-only and never becomes a second protected-main cache writer.
 
 On failure it archives the Gradle/JUnit result plus bounded per-test IDE diagnostics (`log/idea.log` and screenshots when present); it deliberately does not archive the entire Starter test tree. For pull requests, the canonical Build DAG feeds the applicable reusable Starter/Driver E2E result into `Merge Gate` alongside Build, Test, Qodana, Plugin Verifier, workflow-policy, dependency-submission validation, and Dependency Review.

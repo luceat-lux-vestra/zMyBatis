@@ -191,21 +191,24 @@ jobs:
           echo "::add-mask::$restart_password"
           printf 'ZMYBATIS_RESTART_FIXTURE_PASSWORD=%s\n' "$restart_password" >> "$GITHUB_ENV"
 
-      - name: Run PostgreSQL native materialization proof
+      - name: Run Starter / Driver E2E
         if: ${{ github.event_name != 'push' }}
         env:
           ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: "1"
         shell: bash
         run: |
-          set -o pipefail
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME postgresMaterializationRuntimeTest --stacktrace 2>&1 | tee postgres-materialization.log
-
-      - name: Run Starter / Driver E2E
-        if: ${{ github.event_name != 'push' }}
-        shell: bash
-        run: |
-          set -o pipefail
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true integrationTest --stacktrace 2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
+          set -euo pipefail
+          # Share configuration and task dependencies, not test JVMs or evidence.
+          # Task-local --rerun requires actual runtime work without invalidating
+          # the reusable build/compile cache.
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true --console=plain \
+            postgresMaterializationRuntimeTest --rerun integrationTest --rerun --stacktrace \
+            2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
+          # Gradle may return zero for a skipped task; require both actual task
+          # completion outcomes before this mandatory step can succeed.
+          for task in postgresMaterializationRuntimeTest integrationTest; do
+            grep -Eq "^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$" e2e.log
+          done
 
       - name: Surface real-database IDE diagnostics
         if: ${{ failure() && github.event_name != 'push' }}
@@ -242,8 +245,10 @@ jobs:
           from pathlib import Path
           value = os.environ.get("ZMYBATIS_RESTART_FIXTURE_PASSWORD", "").encode()
           if value:
-              roots = [Path("build/reports/tests/integrationTest"), Path("build/test-results/integrationTest")]
-              paths = [Path("e2e.log"), Path("postgres-materialization.log")]
+              roots = [Path("build") / kind / task
+                       for kind in ("reports/tests", "test-results")
+                       for task in ("integrationTest", "postgresMaterializationRuntimeTest")]
+              paths = [Path("e2e.log")]
               paths += list(Path("out/ide-tests/tests").glob("**/log/idea.log"))
               for root in roots:
                   paths += list(root.rglob("*"))
@@ -263,7 +268,6 @@ jobs:
           # Starter test tree (which includes downloaded/runtime bulk data).
           path: |
             e2e.log
-            postgres-materialization.log
             build/reports/tests/integrationTest
             build/test-results/integrationTest
             build/reports/tests/postgresMaterializationRuntimeTest
