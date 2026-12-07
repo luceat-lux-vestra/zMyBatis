@@ -123,7 +123,18 @@ execution and after close. Table-backed cases distinguish actual relation;
 scalar nested/conditional cases prove login and console, not independent
 schema identity. No SQL rewrite or new IDE start. whereIf multi-field,
 other tag/type combinations, exact header labels and focus/unsaved behavior
-remain pending; actual new SDK/UI/DB execution unverified.
+remain pending. Exact IDEA 47731591640 on 4de3b8f compiled successfully and
+started PostgreSQL, but the independent bound JDBC calibration failed before
+IDE launch. pgjdbc 42.7.15 maps PostgreSQL bool to Types.BIT; the previous
+Types.BOOLEAN branch was not appropriate. Read the actual Java object only
+for bool, retain string results for all other fixture columns (including bit),
+and preserve null rejection for these nonnull expected matrices. One real
+admin-only SQL control distinguishes true, false, null, bit and text without
+affecting tracked role counters. Add fixture-only expected/actual/type
+diagnostics. No new generic JDBC type system, no weakened preview, grid,
+binding or execution assertions; native grid renderer remains unchanged until
+actual evidence. New PostgreSQL/IDE runtime is unverified. Production
+parameter/type simplification is deferred to #593 after CI cutover.
 #591 RED/#592 unsaved preservation, #573 and literal-label defect remain
 independent; no release readiness claim.
 

@@ -8,8 +8,13 @@ import org.postgresql.Driver as PostgreSqlDriver
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
-import java.sql.Types
+import java.sql.ResultSet
 import java.util.Properties
+
+// Only these fixture display values are needed. pgjdbc maps bool to Types.BIT
+// and may also return Boolean for bit(1) from getObject; keep non-bool text intact.
+private fun ResultSet.fixtureValue(column: Int): String? =
+    if (metaData.getColumnTypeName(column) == "bool") getObject(column)?.toString() else getString(column)
 
 /** All expected SQL is independently specified; no query is learned from product preview. */
 internal class FoundationBoundData private constructor(private val target: FoundationPostgreSqlTargetFixture) : AutoCloseable {
@@ -25,6 +30,19 @@ internal class FoundationBoundData private constructor(private val target: Found
 
     fun calibrate() {
         check(epoch == null)
+        // One independent, admin-only control for the pinned driver; do not
+        // contribute to the disposable target/decoy execution counters.
+        connect().use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery("SELECT TRUE, FALSE, NULL::boolean, B'1', 't'::text").use { rows ->
+                    check(rows.next())
+                    val actual = (1..rows.metaData.columnCount).map(rows::fixtureValue)
+                    check(actual == listOf("true", "false", null, "1", "t") && !rows.next()) {
+                        "Unexpected JDBC fixture display values: $actual"
+                    }
+                }
+            }
+        }
         epoch = stats.epoch()
         val roles = listOf(target.targetUser, target.decoyUser)
         val idsByRole = roles.associateWith { role ->
@@ -38,14 +56,20 @@ internal class FoundationBoundData private constructor(private val target: Found
                         val before = stats.counts(role)
                         statement.executeQuery(case.sql).use { rows ->
                             val metadata = rows.metaData
-                            check(metadata.columnCount == case.columns)
+                            check(metadata.columnCount == case.columns) {
+                                "Independent JDBC control column count for ${case.id}: expected=${case.columns}, actual=${metadata.columnCount}"
+                            }
                             val actual = buildList {
                                 while (rows.next()) add((1..case.columns).map { column ->
-                                    if (metadata.getColumnType(column) == Types.BOOLEAN) rows.getBoolean(column).toString()
-                                    else checkNotNull(rows.getString(column))
+                                    checkNotNull(rows.fixtureValue(column)) {
+                                        "Unexpected JDBC NULL for ${case.id}, column=$column type=${metadata.getColumnTypeName(column)}"
+                                    }
                                 })
                             }
-                            check(canonicalCustomerRows(actual) == case.rows) { "Independent JDBC control failed for ${case.id}" }
+                            check(canonicalCustomerRows(actual) == case.rows) {
+                                val types = (1..case.columns).map(metadata::getColumnTypeName)
+                                "Independent JDBC control failed for ${case.id}: expected=${case.rows}, actual=$actual, types=$types"
+                            }
                         }
                         case.id to completedQueryId(before, stats.counts(role))
                     }
