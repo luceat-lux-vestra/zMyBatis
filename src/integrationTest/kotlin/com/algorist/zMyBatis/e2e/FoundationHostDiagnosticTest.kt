@@ -457,13 +457,16 @@ private class StarterHostSession private constructor(
                     checkNotNull(customer).assertCompleted(2)
                     val before = visibleResults().map(::canonicalCustomerRows)
                     check(case.rows !in before) { "Stale or empty native grid already matches ${case.id}" }
+                    println("ZMYBATIS_FOUNDATION_BOUND_CASE_START case=${case.id}")
                     val editor = invokeMapperContextMenu(projectDir, case.mapper, case.anchor)
                     if (firstSources.add(case.mapper)) chooseTarget()
+                    phases.mark("bound_${case.id.replace('-', '_')}_target_ready")
                     waitFor("parameter dialog or refusal (${case.id})", timeout = 30.seconds) {
                         executionFailure() != null || ui.popups().list().isNotEmpty() ||
                             ui.isDialogOpened("//div[@title='Enter MyBatis Parameters']")
                     }
                     check(executionFailure() == null && ui.popups().list().isEmpty())
+                    phases.mark("bound_${case.id.replace('-', '_')}_input_ready")
                     submitBoundInput(case.input)
                     waitFor("bound preview or refusal (${case.id})", timeout = 30.seconds) {
                         executionFailure() != null || ui.isDialogOpened("//div[@title='zMyBatis — SQL Preview']")
@@ -507,10 +510,16 @@ private class StarterHostSession private constructor(
     }
 
     private fun Driver.chooseTarget() {
-        waitFor("fixture datasource chooser or refusal", timeout = 30.seconds) {
-            executionFailure() != null || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+        waitFor("fixture datasource chooser or terminal/next-stage dialog", timeout = 30.seconds) {
+            executionFailure() != null || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
+                ui.isDialogOpened("//div[@title='Enter MyBatis Parameters']") ||
+                ui.isDialogOpened("//div[@title='zMyBatis — SQL Preview']")
         }
-        check(executionFailure() == null)
+        check(executionFailure() == null) { "Product refused explicit target selection: ${executionFailure()}" }
+        check(!ui.isDialogOpened("//div[@title='Enter MyBatis Parameters']") &&
+            !ui.isDialogOpened("//div[@title='zMyBatis — SQL Preview']")) {
+            "New mapper skipped required explicit target selection"
+        }
         val list = ui.popup().list()
         list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = true)
         list.setFocus()

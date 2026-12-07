@@ -161,7 +161,29 @@ navigation to the unique source anchor derived from the actual Document,
 check actual active-file caret within that anchor before and after the
 physical right click, then require the real Execute (zMyBatis) menu. No
 registered-action bypass, screenshot coordinate hardcoding, window hiding,
-new launch or weakened editor/result/DB assertions. New exact runtime pending.
+new launch or weakened editor/result/DB assertions.
+
+Exact IDEA 47741768928 on 9e577a6 reached the correct ProductMapper caret
+(28:25), found the real menu item and then timed out awaiting the required
+new-source target chooser. Actual idea.log shows late indexing after opening
+ProductMapper; it does not establish action dispatch, cancellation or the
+exact cause of the lost transition. The product source requires explicit
+selection for a new source and the registered action is not DumbAware.
+Audit the exact SDK tag idea/263.7307.353, not master: clickOn(text) uses
+the visual line top, clickOnPosition uses its center, postClick explicitly
+addresses a showing/enabled component without screen-position interception,
+and JTextComponentUI.setText is EDT-dispatched. Use focus/smart readiness,
+the actual visible caret point for right-click, exactly one enabled menu
+item, a single addressed postClick and the captured menu component's
+closure; closure alone never proves dispatch. Require the actual chooser
+or expected stage and fail on an unexpected skipped chooser. The product's
+parameter dialog populates widgets asynchronously; wait for the exact
+visible field count, use the SDK EDT setter and read back values, preserve
+the real Fields/JSON tab and template checks, then submit the actual enabled
+OK button once. Add case/stage markers. No action ID fallback, retry,
+hardcoded screen coordinates, production change or reduced assertions.
+The precise cause of the prior no-chooser event remains unproven; full
+new Gradle/IDE runtime pending.
 #591 RED/#592 unsaved preservation, #573 and literal-label defect remain
 independent; no release readiness claim.
 
