@@ -19,6 +19,10 @@ on:
       candidate_sha256:
         required: true
         type: string
+      idea_only:
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   # Keep a distinct identity when invoked from Build; github.workflow in a called
@@ -268,7 +272,7 @@ jobs:
             out/ide-tests/tests/**/screenshots/**
           if-no-files-found: warn
   dataGripStarterDriver:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && !inputs.idea_only) || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
     name: Starter / Driver E2E (DataGrip)
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45

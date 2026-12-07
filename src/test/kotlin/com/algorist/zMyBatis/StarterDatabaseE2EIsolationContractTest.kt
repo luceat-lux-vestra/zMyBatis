@@ -77,17 +77,17 @@ class StarterDatabaseE2EIsolationContractTest {
     fun `IDEA parameter input stays on the user visible Robot surface`() {
         val e2e = source(
             "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/ZMyBatisStarterDriverE2ETest.kt",
-        )
+        ) + "\n" + source("src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/ZMyBatisSharedPostgreSqlE2ETest.kt")
         val helperStart = e2e.indexOf(
-            "private fun Driver.submitSingleParameterDialogValue",
+            "internal fun Driver.submitSingleParameterDialogValue",
         )
-        val helperEnd = e2e.indexOf("private fun writeDirectJavaProviderMapper", helperStart)
+        val helperEnd = e2e.indexOf("internal fun writeDirectJavaRawMapper", helperStart)
         assertTrue("Robot parameter submission helper must exist", helperStart >= 0 && helperEnd > helperStart)
 
         val helper = e2e.substring(helperStart, helperEnd)
         assertTrue(
             "parameter input helper must retain explicit Driver receiver authority",
-            helper.contains("private fun Driver.submitSingleParameterDialogValue"),
+            helper.contains("internal fun Driver.submitSingleParameterDialogValue"),
         )
         assertTrue(helper.contains("ui.dialog(title = PARAMETER_DIALOG_TITLE)"))
         assertTrue(helper.contains("val field = textField()"))
@@ -121,7 +121,7 @@ class StarterDatabaseE2EIsolationContractTest {
         val scenarioStart = e2e.indexOf(
             "fun registeredActionExecutesBuiltInParameterTypeThroughNativeResult",
         )
-        val scenarioEnd = e2e.indexOf("@Test", scenarioStart + 1)
+        val scenarioEnd = e2e.indexOf("private fun executeReadOnlyClaim", scenarioStart + 1)
         assertTrue("parameterType scenario must remain present", scenarioStart >= 0 && scenarioEnd > scenarioStart)
         val scenario = e2e.substring(scenarioStart, scenarioEnd)
         assertTrue(scenario.contains("submitSingleParameterDialogValue(\"41\")"))
@@ -297,7 +297,7 @@ class StarterDatabaseE2EIsolationContractTest {
     fun `process golden path must reuse one maintained PostgreSQL Database Tools stack`() {
         val e2e = source(
             "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/ZMyBatisStarterDriverE2ETest.kt",
-        )
+        ) + "\n" + source("src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/ZMyBatisSharedPostgreSqlE2ETest.kt")
 
         assertTrue(e2e.contains("invokeAction(\"zMyBatis.Execute\", now = false)"))
         assertTrue(e2e.contains("zMyBatis — SQL Preview"))
@@ -315,8 +315,8 @@ class StarterDatabaseE2EIsolationContractTest {
         // The shared fixture provisions real Database Tools objects. Product
         // assertions remain in each host's scenario; source checks are not runtime proof.
         assertTrue(
-            "seven independently launched ordinary IDEA DB scenarios must use the API fixture",
-            e2e.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 7 &&
+            "two isolated ordinary scenarios plus one reusable class-scoped lifecycle must own datasource setup",
+            e2e.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 3 &&
                 !e2e.contains("createPostgreSqlDataSourceThroughDatabaseTools("),
         )
         assertTrue(
@@ -332,18 +332,47 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         val build = source("build.gradle.kts")
         assertTrue(
-            "shared read-only cohort must retain two separate JUnit claims, one class-owned launch and one actual datasource setup",
+            "read-only and approval cohorts retain seven JUnit claims over one shared lifecycle implementation",
             shared.contains("@TestInstance(TestInstance.Lifecycle.PER_CLASS)") &&
                 shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
-                shared.split("@Test\n").size - 1 == 2 &&
+                shared.split("@Test\n").size - 1 == 7 &&
+                shared.contains("class ZMyBatisSharedApprovalE2ETest") &&
+                shared.split("fixture.start(tempDir)").size - 1 == 2 &&
+                shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 2 &&
+                shared.contains("incomplete deferred proof:") &&
+                shared.contains("obligation.verify()") &&
+                shared.contains("probe.proveJdbcPositiveControl(probe.mutationSql, 1L)") &&
+                shared.contains("probe.proveJdbcPositiveControl(probe.rawSql(\"7\"), 7L)") &&
+                shared.contains("assertNativePostgreSqlHistoryContainsAndExcludes(fixture.configDir, executedSql, cancelledSql)") &&
                 shared.split(".runIdeWithDriver()").size - 1 == 1 &&
                 shared.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 1 &&
                 shared.contains("CommonScope.scopeForProcesses === CommonScope.perClassSupervisorScope") &&
                 shared.contains("started.closeIdeAndWait()") &&
                 build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest\")") &&
-                !e2e.contains("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(") &&
-                !e2e.contains("fun registeredActionSelectsTargetDatabaseIdVariant("),
+                build.contains("includeTestsMatching(\"com.algorist.zMyBatis.e2e.ZMyBatisSharedApprovalE2ETest\")") &&
+                shared.contains("fixture.claim(\"multi_binding\", preview = true, afterClose = { probe.assertExecutedOnce() })") &&
+                shared.contains("if (closed) return") &&
+                shared.contains("fun registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools(") &&
+                shared.contains("fun registeredActionSelectsTargetDatabaseIdVariant("),
         )
+        val expectedMethods = setOf(
+            "editorPopupMenuPreservesMapperContextForZeroAndBoundExecution",
+            "known262ThemeFailureIsStrictlyReportedOn263",
+            "registeredActionExecutesBuiltInParameterTypeThroughNativeResult",
+            "registeredActionExecutesMultiBindingPlanThroughNativeResult",
+            "registeredActionExecutesZeroBindingQueryThroughRealDatabaseTools",
+            "registeredActionReachesProductionFailClosedPath",
+            "registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject",
+            "registeredActionSelectsTargetDatabaseIdVariant",
+            "registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql",
+            "registeredMutationDeclarationForcesPreviewWhenSettingDisabled",
+            "registeredRawInterpolationForcesPreviewWhenSettingDisabled",
+            "restartedIdeReusesSameStarterConfigAndExactCandidateForPersistedExecution",
+        )
+        val actualMethods = Regex("""@Test\s+(?:@Order\(\d+\)\s+)?fun (\w+)\(""")
+            .findAll(e2e).map { it.groupValues[1] }.toList()
+        assertTrue("exact maintained IDEA method inventory; no new or omitted journeys",
+            actualMethods.size == expectedMethods.size && actualMethods.toSet() == expectedMethods)
         // Match the entire thin method body, not a file-wide presence of helper strings.
         // A deleted call, swapped probe, or different mapper must fail the structural guard.
         val expectedCalls = mapOf(
@@ -380,7 +409,7 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("assertEquals(expectedSql, textArea().text.trim()") &&
                 shared.contains("TableResultView") &&
                 shared.contains("it.component.isShowing()") &&
-                shared.contains(".singleOrNull { grid -> grid.values.any { row -> row.values.any { it.trim() == expectedValue } } }") &&
+                shared.contains("nativeMatrices().count { it == expected } == 1") &&
                 shared.contains("stale visible native result must not satisfy a new claim") &&
                 shared.contains("probe.assertNotExecuted()") &&
                 shared.contains("probe.assertExecutedOnce()") &&
@@ -397,12 +426,12 @@ class StarterDatabaseE2EIsolationContractTest {
             "XML raw confirmation must retain real Java mapper caller authority",
             e2e.contains("registeredRawInterpolationForcesPreviewWhenSettingDisabled") &&
                 e2e.contains("writeMapperInterface(projectDir, \"java.lang.String\")") &&
-                e2e.contains("action-raw-confirmation-postgresql"),
+                shared.contains("fixture.claim(\"xml_raw_cancel\", preview = false, afterClose ="),
         )
         assertTrue(
             "direct Java annotation raw proof must exercise the registered action, non-retention, exact approval, native result, and native history",
             e2e.contains("registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql") &&
-                e2e.contains("writeDirectJavaRawMapper(projectDir, probe)") &&
+                e2e.contains("writeDirectJavaRawMapper(projectDir, javaProbe)") &&
                 e2e.contains("public interface JavaRawQueryMapper") &&
                 e2e.contains("@Select(value =") &&
                 e2e.contains("@Param(value = \"value\")") &&
@@ -419,7 +448,7 @@ class StarterDatabaseE2EIsolationContractTest {
         val javaRawScenarioStart = e2e.indexOf(
             "fun registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql",
         )
-        val javaRawScenarioEnd = e2e.indexOf("@Test", javaRawScenarioStart + 1)
+        val javaRawScenarioEnd = e2e.indexOf("@AfterAll", javaRawScenarioStart + 1)
         assertTrue(
             "direct Java raw scenario must remain present",
             javaRawScenarioStart >= 0 && javaRawScenarioEnd > javaRawScenarioStart,
@@ -445,10 +474,10 @@ class StarterDatabaseE2EIsolationContractTest {
         )
 
         val rawParameterHelperStart = e2e.indexOf(
-            "private fun Driver.submitRawParameterDialogValue",
+            "internal fun Driver.submitRawParameterDialogValue",
         )
         val rawParameterHelperEnd = e2e.indexOf(
-            "private fun writeDirectJavaProviderMapper",
+            "internal fun writeDirectJavaRawMapper",
             rawParameterHelperStart,
         )
         assertTrue(
@@ -469,7 +498,7 @@ class StarterDatabaseE2EIsolationContractTest {
             "P5 packaged acceptance must prove mutation declaration forces approval even when ordinary preview is disabled",
             e2e.contains("registeredMutationDeclarationForcesPreviewWhenSettingDisabled") &&
                 e2e.contains("mutation declaration must force final-plan approval when sqlPreview=false") &&
-                e2e.contains("cancelling mandatory mutation approval must not execute the declared mutation"),
+                e2e.contains("assertNoNativeGrid(\"cancelling mandatory mutation approval must not execute the declared mutation\")"),
         )
         assertTrue(
             "P5 packaged acceptance must prove target-derived databaseId selects the PostgreSQL variant",

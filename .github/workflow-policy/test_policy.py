@@ -887,7 +887,13 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            failures)
     expect("DataGrip host evidence never becomes a second protected-main cache writer",
            "          cache-read-only: true" in workflow
-           and "github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)" in workflow,
+           and "(github.event_name == 'workflow_dispatch' && !inputs.idea_only) || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)" in workflow,
+           failures)
+    expect("IDEA-only is an explicit manual diagnostic, never a PR or push scope reduction",
+           "      idea_only:\n        required: false\n        type: boolean\n        default: false" in workflow
+           and "idea_only: ${{ github.event_name == 'workflow_dispatch' && inputs.idea_only }}" in caller
+           and "idea_only:" not in (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
+           and "if: ${{ (github.event_name == 'workflow_dispatch' && !inputs.idea_only) || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}" in workflow,
            failures)
     expect("DataGrip prepared XML evidence owns a pinned PostgreSQL service",
            "Start pinned PostgreSQL E2E service for DataGrip" in workflow

@@ -518,6 +518,7 @@ intellijPlatformTesting.testIdeUi.register("integrationTest") {
         filter {
             includeTestsMatching("com.algorist.zMyBatis.e2e.ZMyBatisStarterDriverE2ETest")
             includeTestsMatching("com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest")
+            includeTestsMatching("com.algorist.zMyBatis.e2e.ZMyBatisSharedApprovalE2ETest")
         }
         testLogging {
             events("passed", "failed")
