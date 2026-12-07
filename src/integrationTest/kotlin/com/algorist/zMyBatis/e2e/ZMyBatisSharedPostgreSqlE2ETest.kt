@@ -167,7 +167,8 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         var failure: Throwable? = null
         fun attempt(block: () -> Unit) {
             try { block() } catch (error: Throwable) {
-                if (failure == null) failure = error else if (failure !== error) failure?.addSuppressed(error)
+                val previous = failure
+                if (previous == null) failure = error else if (previous !== error) previous.addSuppressed(error)
             }
         }
         val started = run
