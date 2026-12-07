@@ -20,6 +20,7 @@ import com.algorist.zMyBatis.e2e.foundation.verifyCustomerCompleted
 internal class FoundationCustomerData private constructor(
     private val target: FoundationPostgreSqlTargetFixture,
 ) : AutoCloseable {
+    private val stats = FoundationStatementStats()
     private var baseline: CustomerStatsEpoch? = null
     private var queryId: Long? = null
 
@@ -27,45 +28,15 @@ internal class FoundationCustomerData private constructor(
         PostgreSqlDriver().connect(POSTGRES_E2E_URL, Properties().apply { setProperty("user", user) }),
     )
 
-    private fun statsInfo(): CustomerStatsEpoch = connect().use { connection ->
-        connection.createStatement().use { statement ->
-            statement.executeQuery("SELECT dealloc, stats_reset::text FROM public.pg_stat_statements_info").use { rs ->
-                check(rs.next())
-                CustomerStatsEpoch(rs.getLong(1), checkNotNull(rs.getString(2))).also { check(!rs.next()) }
-            }
-        }
-    }
-
-    private fun entries(role: String): List<CustomerStatementEntry> = connect().use { connection ->
-        connection.prepareStatement("""
-            SELECT s.queryid, s.query, s.calls
-            FROM public.pg_stat_statements s
-            JOIN pg_catalog.pg_roles r ON r.oid = s.userid
-            JOIN pg_catalog.pg_database d ON d.oid = s.dbid
-            WHERE r.rolname = ? AND d.datname = current_database() AND s.toplevel
-        """.trimIndent()).use { statement ->
-            statement.setString(1, role)
-            statement.executeQuery().use { rs ->
-                buildList {
-                    while (rs.next()) {
-                        val id = rs.getLong(1)
-                        check(!rs.wasNull()) { "Missing query identity" }
-                        add(CustomerStatementEntry(id, checkNotNull(rs.getString(2)), rs.getLong(3)))
-                    }
-                }
-            }
-        }
-    }
-
     private fun literalEntries(role: String): List<CustomerStatementEntry> =
-        entries(role).filter(::isLiteralCustomerQuery)
+        stats.entries(role).filter(::isLiteralCustomerQuery)
 
     // Control: same exact statement, same actual relation, two different
     // login identities. Both roles can execute; an accidental decoy call is
     // detectable, not rejected merely because of missing privileges.
     fun calibrate() {
         check(baseline == null && queryId == null)
-        baseline = statsInfo()
+        baseline = stats.epoch()
         check(literalEntries(target.targetUser).isEmpty() && literalEntries(target.decoyUser).isEmpty())
         val expected = rows()
         for (role in listOf(target.targetUser, target.decoyUser)) {
@@ -97,10 +68,10 @@ internal class FoundationCustomerData private constructor(
     fun assertCompleted(expected: Long) {
         val id = checkNotNull(queryId)
         val info = checkNotNull(baseline)
-        val before = statsInfo()
-        val selected = entries(target.targetUser)
-        val decoy = entries(target.decoyUser)
-        verifyCustomerCompleted(id, info, before, statsInfo(), selected, decoy, expected)
+        val before = stats.epoch()
+        val selected = stats.entries(target.targetUser)
+        val decoy = stats.entries(target.decoyUser)
+        verifyCustomerCompleted(id, info, before, stats.epoch(), selected, decoy, expected)
     }
 
     fun rows(): List<List<String>> = connect().use { connection ->

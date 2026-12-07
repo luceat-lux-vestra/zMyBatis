@@ -16,6 +16,7 @@ import com.algorist.zMyBatis.e2e.foundation.hostFromProductCode
 import com.algorist.zMyBatis.e2e.foundation.verifyFreshResult
 import com.algorist.zMyBatis.e2e.foundation.FOUNDATION_CUSTOMER_SQL
 import com.algorist.zMyBatis.e2e.foundation.canonicalCustomerRows
+import com.algorist.zMyBatis.e2e.foundation.verifyBoundPreview
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
 import com.intellij.driver.client.impl.RefWrapper
@@ -67,6 +68,12 @@ import java.util.HexFormat
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+
+@Remote("javax.swing.JTable")
+interface FoundationResultTable {
+    fun getRowCount(): Int
+    fun getColumnCount(): Int
+}
 
 @Remote("com.intellij.openapi.application.ApplicationInfo")
 interface FoundationApplicationInfo {
@@ -155,6 +162,12 @@ class FoundationHostDiagnosticTest {
                     setOf("post-close-executions")) { session, claims ->
                     session.customerMapperRepeat(claims)
                 })
+                add(Scenario<StarterHostSession>("bound-xml-journeys", host, HostState.CONFIGURED,
+                    setOf("qualified-include", "empty-result", "conditional-positive", "conditional-negative",
+                        "foreach-order", "nested-fields", "nested-json", "native-console-reuse", "editor-preservation"),
+                    setOf("post-close-bound-executions")) { session, claims ->
+                    session.boundXmlJourneys(claims)
+                })
             } else {
                 add(Scenario<StarterHostSession>("native-select-repeat", host, HostState.CONFIGURED,
                     setOf("first-execution", "persisted-target-repeat", "second-execution", "native-console-reuse"),
@@ -162,6 +175,10 @@ class FoundationHostDiagnosticTest {
                     session.nativeSelectRepeat(claims)
                 })
             }
+        }
+        // Explicit dependency: selecting bound XML alone must fail before any fixture or IDE opens.
+        require("bound-xml-journeys" !in input.selected || "customer-mapper-repeat" in input.selected) {
+            "bound-xml-journeys requires explicitly selected customer-mapper-repeat"
         }
         val phases = FoundationPhases(host)
         val report = HostSessionPlan(host, input.candidate, registry).run(RunMode.TARGETED, input.selected) { resources ->
@@ -195,6 +212,7 @@ private class StarterHostSession private constructor(
     private val repeatProbe: PostgreSqlExecutionProbe,
     private val database: FoundationPostgreSqlTargetFixture,
     private val customer: FoundationCustomerData?,
+    private val bound: FoundationBoundData?,
     private val phases: FoundationPhases,
 ) : HostSession {
     private val processId = run.process.id
@@ -287,6 +305,7 @@ private class StarterHostSession private constructor(
             probe.assertNotExecuted()
             repeatProbe.assertNotExecuted()
             customer?.assertCompleted(0)
+            bound?.assertCompleted(emptyList())
             invokeMapper()
             claims.observe("typed-refusal") {
                 ui.dialog(title = "zMyBatis: Execution Target Unavailable") { button("OK").click() }
@@ -298,6 +317,7 @@ private class StarterHostSession private constructor(
                 probe.assertNotExecuted()
                 repeatProbe.assertNotExecuted()
                 customer?.assertCompleted(0)
+                bound?.assertCompleted(emptyList())
             }
         }
         phases.mark("cold_refusal_end")
@@ -362,7 +382,7 @@ private class StarterHostSession private constructor(
                 data.assertCompleted(prior)
                 val before = visibleResults().map(::canonicalCustomerRows)
                 check(expected !in before) { "Stale customer result already visible" }
-                val editor = invokeCustomerContextMenu(projectDir)
+                val editor = invokeMapperContextMenu(projectDir, CUSTOMER_MAPPER, FOUNDATION_CUSTOMER_SQL)
                 if (selectTarget) chooseTarget()
                 waitFor("customer preview or refusal", timeout = 30.seconds) {
                     executionFailure() != null || ui.isDialogOpened("//div[@title='zMyBatis — SQL Preview']") ||
@@ -389,7 +409,7 @@ private class StarterHostSession private constructor(
                 data.assertCompleted(prior + 1)
                 check(configuredBindings() == bindings)
                 ui.waitForNoOpenedDialogs()
-                check(customerEditorSnapshot(projectDir) == editor) {
+                check(mapperEditorSnapshot(projectDir, CUSTOMER_MAPPER) == editor) {
                     "Execution changed saved mapper Document, caret, selection, editor or disk state"
                 }
                 preserved++
@@ -415,6 +435,75 @@ private class StarterHostSession private constructor(
             claims.observe("editor-preservation") { check(preserved == 2) }
         }
         phases.mark("customer_end")
+    }
+
+    fun boundXmlJourneys(claims: Claims) {
+        val data = checkNotNull(bound)
+        val expectedTarget = checkNotNull(target)
+        val completed = mutableListOf<String>()
+        val firstSources = mutableSetOf<String>()
+        claims.afterClose("post-close-bound-executions") {
+            check(completed == FOUNDATION_BOUND_CASES.map { it.id })
+            data.assertCompleted(completed)
+        }
+        phases.mark("bound_begin")
+        inHost {
+            // The explicit preceding customer journey established one eligible console.
+            val identity = rememberNativeConsole(requireSoleNativeConsole(expectedTarget.datasourceId))
+            var preserved = 0
+            for (case in FOUNDATION_BOUND_CASES) {
+                claims.observe(case.id) {
+                    data.assertCompleted(completed)
+                    checkNotNull(customer).assertCompleted(2)
+                    val before = visibleResults().map(::canonicalCustomerRows)
+                    check(case.rows !in before) { "Stale or empty native grid already matches ${case.id}" }
+                    val editor = invokeMapperContextMenu(projectDir, case.mapper, case.anchor)
+                    if (firstSources.add(case.mapper)) chooseTarget()
+                    waitFor("parameter dialog or refusal (${case.id})", timeout = 30.seconds) {
+                        executionFailure() != null || ui.popups().list().isNotEmpty() ||
+                            ui.isDialogOpened("//div[@title='Enter MyBatis Parameters']")
+                    }
+                    check(executionFailure() == null && ui.popups().list().isEmpty())
+                    submitBoundInput(case.input)
+                    waitFor("bound preview or refusal (${case.id})", timeout = 30.seconds) {
+                        executionFailure() != null || ui.isDialogOpened("//div[@title='zMyBatis — SQL Preview']")
+                    }
+                    check(executionFailure() == null && ui.popups().list().isEmpty())
+                    ui.dialog(title = "zMyBatis — SQL Preview") {
+                        verifyBoundPreview(textArea().text, case.sql, case.properties)
+                        data.assertCompleted(completed)
+                        button("Execute").click()
+                    }
+                    waitFor("fresh native bound result or refusal (${case.id})", timeout = 2.minutes) {
+                        executionFailure() != null || try {
+                            visibleResults().map(::canonicalCustomerRows).count { it == case.rows } == 1
+                        } catch (_: com.intellij.driver.sdk.WaitForException) { false }
+                    }
+                    check(executionFailure() == null) { "Product refused ${case.id}" }
+                    check(visibleResults().map(::canonicalCustomerRows).count { it == case.rows } == 1)
+                    if (case.rows.isEmpty()) {
+                        check(visibleEmptyResultColumns() == listOf(case.columns)) {
+                            "Expected an actual visible zero-row native grid with ${case.columns} columns"
+                        }
+                    }
+                    completed.add(case.id)
+                    data.assertCompleted(completed)
+                    checkNotNull(customer).assertCompleted(2)
+                    check(configuredBindings() == bindings)
+                    ui.waitForNoOpenedDialogs()
+                    check(mapperEditorSnapshot(projectDir, case.mapper) == editor)
+                    preserved++
+                    requireSameNativeConsole(identity, requireSoleNativeConsole(expectedTarget.datasourceId))
+                    println("ZMYBATIS_FOUNDATION_BOUND_EXECUTION case=${case.id} completed=${completed.size}")
+                    phases.mark("bound_${case.id.replace('-', '_')}_end")
+                }
+            }
+            claims.observe("native-console-reuse") {
+                requireSameNativeConsole(identity, requireSoleNativeConsole(expectedTarget.datasourceId))
+            }
+            claims.observe("editor-preservation") { check(preserved == FOUNDATION_BOUND_CASES.size) }
+        }
+        phases.mark("bound_end")
     }
 
     private fun Driver.chooseTarget() {
@@ -468,11 +557,20 @@ private class StarterHostSession private constructor(
     private fun Driver.visibleResults(): List<List<List<String>>> =
         ui.xx(JTableUiComponent::class.java) { byType("com.intellij.database.run.ui.table.TableResultView") }
             .list().filter { it.component.isShowing() }.map { table ->
+                if (cast(table.component, FoundationResultTable::class).getRowCount() == 0) {
+                    return@map emptyList()
+                }
                 table.replaceCellRendererReader {
                     new(AccessibleNameCellRendererReader::class, rdTarget = (it as RefWrapper).getRef().rdTarget)
                 }
                 table.content().toSortedMap().values.map { row -> row.toSortedMap().values.map(String::trim) }
             }
+
+    private fun Driver.visibleEmptyResultColumns(): List<Int> =
+        ui.xx(JTableUiComponent::class.java) { byType("com.intellij.database.run.ui.table.TableResultView") }
+            .list().filter { it.component.isShowing() }
+            .map { cast(it.component, FoundationResultTable::class) }
+            .filter { it.getRowCount() == 0 }.map { it.getColumnCount() }
 
     private fun Driver.executionFailure(): String? = listOf(
         "zMyBatis: Execution Context Unavailable",
@@ -495,6 +593,13 @@ private class StarterHostSession private constructor(
             resources.ownFixture { database.close(); phases.mark("fixture_closed") }
             val customer = if (host == Host.IDEA && "customer-mapper-repeat" in input.selected) {
                 FoundationCustomerData.create(database, Path.of("samples/manual-release-validation/db/customer-journey.sql"))
+                    .also { data ->
+                        resources.ownFixture { data.close() }
+                        data.calibrate()
+                    }
+            } else null
+            val bound = if (host == Host.IDEA && "bound-xml-journeys" in input.selected) {
+                FoundationBoundData.create(database, Path.of("samples/manual-release-validation/db/init.sql"))
                     .also { data ->
                         resources.ownFixture { data.close() }
                         data.calibrate()
@@ -573,7 +678,7 @@ private class StarterHostSession private constructor(
                 }
                 actual
             }
-            return StarterHostSession(host, observed, started, projectDir, mapper, sql, probe, repeatSql, repeatProbe, database, customer, phases)
+            return StarterHostSession(host, observed, started, projectDir, mapper, sql, probe, repeatSql, repeatProbe, database, customer, bound, phases)
         }
 
         private fun dataGripContext(archive: Path, projectDir: Path): IDETestContext {

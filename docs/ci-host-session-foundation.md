@@ -104,6 +104,26 @@ on the product's requested identity or log. No SQL rewrite, counter reset,
 extra IDE launch or datasource provisioning. New runtime and actual
 extension/counter behavior are unverified; this covers saved RJ02/RJ03,
 not unsaved Document, all focus/console-state variants or full RJ01.
+Exact IDEA 19e7b02 (47721972465) passed real PostgreSQL extension and
+saved customer execution, fresh rows, completed counts and editor checks.
+The next bound-xml-journeys scope explicitly requires customer-mapper-repeat
+selected in the same run (reject before opening otherwise). The shared session
+adds seven actual sample calls: Product qualified include and zero rows,
+positive/negative conditional, foreach ordered [2,1], XML-only nested Fields
+and JSON. New source selects target once; subsequent same-source invocations
+reuse it, all use the prior sole valid native Session/Console. Parameter widgets,
+nested generated template, approved SQL tokens and ordered binding metadata
+are inspected, exact fresh native matrices and saved editor snapshots checked.
+Zero rows require a newly visible actual empty grid with expected column count,
+not an absent grid. Independent JDBC controls calibrate each expected literal
+SQL on both logins in the explicit schema, demand one completed-call delta
+and same parsed query identity, accumulate repeated normalized shapes, and
+check calibrated counts and unchanged decoy/epoch before approval, after
+execution and after close. Table-backed cases distinguish actual relation;
+scalar nested/conditional cases prove login and console, not independent
+schema identity. No SQL rewrite or new IDE start. whereIf multi-field,
+other tag/type combinations, exact header labels and focus/unsaved behavior
+remain pending; actual new SDK/UI/DB execution unverified.
 #591 RED/#592 unsaved preservation, #573 and literal-label defect remain
 independent; no release readiness claim.
 
@@ -114,7 +134,7 @@ plugin), independently computed SHA-256, a disposable PostgreSQL fixture per
 the existing E2E contract, and the appropriate GUI display/license environment.
 Set absolute ZMYBATIS_E2E_PLUGIN_ARCHIVE, ZMYBATIS_E2E_CANDIDATE_VERSION,
 ZMYBATIS_E2E_CANDIDATE_SHA256 and ZMYBATIS_FOUNDATION_SCENARIOS
-(cold-refusal,customer-mapper-repeat for IDEA; cold-refusal,native-select-repeat
+(cold-refusal,customer-mapper-repeat,bound-xml-journeys for IDEA; cold-refusal,native-select-repeat
 for DataGrip, or one explicit ID). The customer local diagnostic requires
 a disposable PostgreSQL with pg_stat_statements preloaded, compute_query_id
 enabled and the extension installed in public. Run either:
@@ -139,7 +159,7 @@ Example (from a checkout of the candidate branch):
 
     gh workflow run e2e-main.yml --ref "$(git branch --show-current)" \
       -f diagnostic_host=IDEA \
-      -f diagnostic_scenarios=cold-refusal,customer-mapper-repeat \
+      -f diagnostic_scenarios=cold-refusal,customer-mapper-repeat,bound-xml-journeys \
       -f diagnostic_expected_sha="$(git rev-parse HEAD)"
 
 Use DATAGRIP with native-select-repeat only for explicitly required
