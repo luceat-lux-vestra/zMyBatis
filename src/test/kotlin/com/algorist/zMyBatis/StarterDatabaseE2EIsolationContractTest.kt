@@ -337,7 +337,7 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
                 shared.split("@Test\n").size - 1 == 10 &&
                 !shared.contains("class ZMyBatisSharedApprovalE2ETest") &&
-                shared.split("fixture.start(tempDir)").size - 1 == 1 &&
+                shared.split("fixture.start(tempDir, largeProjectDir)").size - 1 == 1 &&
                 shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 1 &&
                 shared.contains("incomplete deferred proof:") &&
                 shared.contains("throw TestAbortedException") &&
@@ -349,7 +349,7 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("probe.proveJdbcPositiveControl(probe.mutationSql, 1L)") &&
                 shared.contains("probe.proveJdbcPositiveControl(probe.rawSql(\"7\"), 7L)") &&
                 shared.contains("assertNativePostgreSqlHistoryContainsAndExcludes(fixture.configDir, executedSql, cancelledSql)") &&
-                shared.split(".runIdeWithDriver()").size - 1 == 1 &&
+                shared.split(".runIdeWithDriver(commandLine = ::openTrustedFixtureProject)").size - 1 == 1 &&
                 shared.split("preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)").size - 1 == 1 &&
                 shared.contains("CommonScope.scopeForProcesses === CommonScope.perClassSupervisorScope") &&
                 shared.contains("started.closeIdeAndWait()") &&
@@ -379,6 +379,29 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("new project must own a distinct datasource UUID") &&
                 shared.contains("rejectStaleResult(\"7007\")") &&
                 shared.contains("rejectStaleResult(\"42\")"),
+        )
+        assertTrue(
+            "the two generated sibling projects alone are trusted at the final launch boundary",
+            shared.contains("projectDir.parent == fixtureRoot && large.parent == fixtureRoot && projectDir != large") &&
+                shared.contains("trustedProjects = setOf(projectDir, large)") &&
+                shared.contains("val command = openTestCaseProject(runContext)") &&
+                shared.contains("options/trusted-paths.xml") &&
+                shared.contains("writer.writeAttribute(\"name\", \"TRUSTED_PROJECT_PATHS\")") &&
+                shared.contains("actual.size == expected.size && actual.toSet() == expected") &&
+                shared.contains("target in trustedProjects") &&
+                !shared.contains("idea.trust.all.projects"),
+        )
+        val switch = shared.substringAfter("private fun Driver.switchProject(").substringBefore("private fun Driver.assertSharedBoundary")
+        assertTrue(
+            "the synchronous open RPC must be inside a separately scheduled deadline before the readiness wait",
+            switch.indexOf("assertTrustedFixturePaths()") in 0 until switch.indexOf("openProjectWithDeadline {") &&
+                switch.indexOf("openProjectWithDeadline {") in 0 until switch.indexOf(".openOrImport(") &&
+                switch.indexOf(".openOrImport(") in 0 until switch.indexOf("phase(\"project_open_returned\")") &&
+                switch.indexOf("phase(\"project_open_returned\")") in 0 until switch.indexOf("waitFor(") &&
+                shared.contains("pending.compareAndSet(true, false)") &&
+                shared.contains("}, 90, TimeUnit.SECONDS)") &&
+                shared.contains("runCatching { started.forceKill() }") &&
+                shared.contains("check(!projectOpenTimedOut) { \"timed-out project open cannot establish normal shutdown\" }"),
         )
         val expectedMethods = setOf(
             "editorPopupMenuPreservesMapperContextForZeroAndBoundExecution",

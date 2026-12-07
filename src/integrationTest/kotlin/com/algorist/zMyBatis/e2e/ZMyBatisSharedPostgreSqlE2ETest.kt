@@ -31,8 +31,18 @@ import com.intellij.ide.starter.coroutine.CommonScope
 import com.intellij.ide.starter.driver.engine.BackgroundRun
 import com.intellij.ide.starter.driver.engine.runIdeWithDriver
 import com.intellij.ide.starter.junit5.TestCleanupListener
+import com.intellij.ide.starter.runner.IDECommandLine
+import com.intellij.ide.starter.runner.IDERunContext
+import com.intellij.ide.starter.runner.openTestCaseProject
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.stream.XMLOutputFactory
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import org.junit.jupiter.api.AfterAll
@@ -68,6 +78,9 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     private var launch = 0
     private var closed = false
     private var failedClaim: String? = null
+    private lateinit var trustedProjects: Set<Path>
+    @Volatile
+    private var projectOpenTimedOut = false
 
     private fun phase(phase: String) {
         val ms = (System.nanoTime() - startedAt) / 1_000_000
@@ -77,7 +90,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     fun probe(mutation: Boolean = false): PostgreSqlExecutionProbe =
         PostgreSqlExecutionProbe.create(withMutationTable = mutation).also { probes.add(it) }
 
-    fun start(tempDir: Path, prepare: (Path) -> Unit) {
+    fun start(tempDir: Path, largeProject: Path, prepare: (Path) -> Unit) {
         startedAt = System.nanoTime()
         phase("scenario_begin")
         try {
@@ -86,7 +99,13 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
                 val jar = Path.of(type.protectionDomain.codeSource.location.toURI()).fileName
                 println("ZMYBATIS_E2E_STARTER_CLASS type=${type.simpleName} artifact=$jar")
             }
-            projectDir = copySampleProject(tempDir.resolve(scenario))
+            val fixtureRoot = tempDir.toRealPath()
+            projectDir = copySampleProject(fixtureRoot.resolve(scenario)).toRealPath()
+            val large = largeProject.toRealPath()
+            check(projectDir.parent == fixtureRoot && large.parent == fixtureRoot && projectDir != large) {
+                "only the two generated sibling fixture projects may be trusted"
+            }
+            trustedProjects = setOf(projectDir, large)
             prepare(projectDir)
             val context = starterContext(scenario, projectDir)
             configDir = context.paths.configDir
@@ -94,7 +113,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
             writePostgreSqlDatabaseToolsDriverFixture(configDir, postgresJar)
             launch++
             phase("launch_begin")
-            val started = context.runIdeWithDriver().also { run = it }
+            val started = context.runIdeWithDriver(commandLine = ::openTrustedFixtureProject).also { run = it }
             processId = started.process.id
             started.driver.withContext {
                 phase("driver_connected")
@@ -108,6 +127,90 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
             runCatching { close() }.exceptionOrNull()?.let(failure::addSuppressed)
             throw failure
         }
+    }
+
+    private fun openTrustedFixtureProject(runContext: IDERunContext): IDECommandLine {
+        // Starter initially trusts only its LocalProjectInfo path. Write at the
+        // command-line boundary, after context initialization, just for this sandbox.
+        val command = openTestCaseProject(runContext)
+        check(runContext.testContext.paths.configDir.toAbsolutePath().normalize() == configDir.toAbsolutePath().normalize())
+        val file = configDir.resolve("options/trusted-paths.xml")
+        Files.createDirectories(file.parent)
+        Files.newOutputStream(file).use { output ->
+            val writer = XMLOutputFactory.newFactory().createXMLStreamWriter(output, "UTF-8")
+            try {
+                writer.writeStartDocument("UTF-8", "1.0")
+                writer.writeStartElement("application")
+                writer.writeStartElement("component")
+                writer.writeAttribute("name", "Trusted.Paths")
+                writer.writeStartElement("option")
+                writer.writeAttribute("name", "TRUSTED_PROJECT_PATHS")
+                writer.writeStartElement("map")
+                trustedProjects.forEach { path ->
+                    writer.writeEmptyElement("entry")
+                    writer.writeAttribute("key", path.toString().replace(File.separatorChar, '/'))
+                    writer.writeAttribute("value", "true")
+                }
+                repeat(4) { writer.writeEndElement() }
+                writer.writeEndDocument()
+            } finally {
+                writer.close()
+            }
+        }
+        assertTrustedFixturePaths()
+        println("ZMYBATIS_E2E_SHARED phase=trusted_fixture_paths_ready count=${trustedProjects.size}")
+        return command
+    }
+
+    private fun assertTrustedFixturePaths() {
+        val file = configDir.resolve("options/trusted-paths.xml")
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
+        }
+        val document = factory.newDocumentBuilder().parse(file.toFile())
+        val entries = document.getElementsByTagName("entry")
+        val actual = (0 until entries.length).map { index ->
+            val entry = entries.item(index) as org.w3c.dom.Element
+            check(entry.getAttribute("value") == "true") { "fixture trust entry must be explicitly trusted" }
+            entry.getAttribute("key")
+        }
+        val expected = trustedProjects.map { it.toString().replace(File.separatorChar, '/') }.toSet()
+        check(actual.size == expected.size && actual.toSet() == expected) {
+            "sandbox trust must contain exactly the two generated fixture paths"
+        }
+    }
+
+    // A synchronous Driver RPC can block before waitFor is reached. An independent
+    // watchdog terminates only this class-owned disposable process on deadline.
+    // A forced exit never satisfies the normal-close or deferred-proof contract.
+    private fun openProjectWithDeadline(open: () -> Unit) {
+        val started = checkNotNull(run)
+        val pending = AtomicBoolean(true)
+        val watchdog = Executors.newSingleThreadScheduledExecutor { task ->
+            Thread(task, "zmybatis-project-open-watchdog").apply { isDaemon = true }
+        }
+        val deadline = watchdog.schedule({
+            if (pending.compareAndSet(true, false)) {
+                projectOpenTimedOut = true
+                println("ZMYBATIS_E2E_SHARED phase=project_open_timeout timeout_seconds=90")
+                runCatching { started.forceKill() }.onFailure {
+                    println("ZMYBATIS_E2E_SHARED phase=project_open_kill_failed type=${it.javaClass.simpleName}")
+                }
+            }
+        }, 90, TimeUnit.SECONDS)
+        try {
+            open()
+        } finally {
+            if (!pending.compareAndSet(true, false)) projectOpenTimedOut = true
+            deadline.cancel(false)
+            watchdog.shutdown()
+            // Let a triggered kill complete before the class owner performs cleanup.
+            if (projectOpenTimedOut) watchdog.awaitTermination(15, TimeUnit.SECONDS)
+        }
+        check(!projectOpenTimedOut) { "project open exceeded the fixture deadline" }
     }
 
     fun claim(
@@ -185,13 +288,17 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
 
     private fun Driver.switchProject(destination: Path) {
         val previousId = dataSourceId
-        val target = destination.toAbsolutePath().normalize()
-        check(target != projectDir.toAbsolutePath().normalize())
+        val target = destination.toRealPath()
+        check(target != projectDir.toAbsolutePath().normalize() && target in trustedProjects)
+        assertTrustedFixturePaths()
         val previous = singleProject()
         phase("project_switch_begin")
         // Open the other fixture in the same window through pinned Driver APIs.
-        service(SharedGeneralSettingsRemote::class).setConfirmOpenNewProject(OPEN_PROJECT_SAME_WINDOW)
-        checkNotNull(utility(SharedProjectUtilRemote::class).openOrImport(target.toString(), previous, false))
+        openProjectWithDeadline {
+            service(SharedGeneralSettingsRemote::class).setConfirmOpenNewProject(OPEN_PROJECT_SAME_WINDOW)
+            checkNotNull(utility(SharedProjectUtilRemote::class).openOrImport(target.toString(), previous, false))
+        }
+        phase("project_open_returned")
         val manager = service(ProjectManager::class)
         waitFor(
             message = "old project closes and large fixture is sole open project",
@@ -251,6 +358,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         if (started != null) {
             attempt {
                 try {
+                    check(!projectOpenTimedOut) { "timed-out project open cannot establish normal shutdown" }
                     started.closeIdeAndWait()
                     assertFalse(started.process.isAlive, "shared IDE must terminate normally")
                     closedNormally = true
@@ -351,10 +459,10 @@ class ZMyBatisSharedPostgreSqlE2ETest {
 
     @BeforeAll
     fun startSharedFixture(@TempDir tempDir: Path) {
-        largeProjectDir = copySampleProject(tempDir.resolve("large-project"))
+        largeProjectDir = copySampleProject(tempDir.toRealPath().resolve("large-project")).toRealPath()
         generatedMapperCount = writeLargeCrossDocumentMapperProject(largeProjectDir)
         assertEquals(258, generatedMapperCount, "large-project regression fixture must keep its bounded mapper scale stable")
-        fixture.start(tempDir) { projectDir ->
+        fixture.start(tempDir, largeProjectDir) { projectDir ->
             writeDirectJavaProviderMapper(projectDir)
             writeEditorPopupContextMapperProject(projectDir, zeroResult = 7301L, boundDelta = 1L)
             mutationProbe = fixture.probe(mutation = true)
