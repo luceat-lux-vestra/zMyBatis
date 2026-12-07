@@ -56,11 +56,25 @@ internal fun Driver.mapperEditorSnapshot(projectDir: Path, mapperPath: String): 
 internal fun Driver.invokeMapperContextMenu(projectDir: Path, mapperPath: String, anchor: String): MapperEditorSnapshot {
     openFile(mapperPath)
     val mapper = ui.codeEditorForFile(Path.of(mapperPath).fileName.toString())
-    mapper.clickOn(anchor)
+    // clickOn(text) does not scroll: a line outside the viewport can send
+    // the physical click to another tool window. Navigate to the exact
+    // unique source anchor before using the actual editor context menu.
+    val text = mapper.text
+    val start = text.indexOf(anchor)
+    check(start >= 0 && start == text.lastIndexOf(anchor)) { "Missing or ambiguous mapper anchor: $anchor" }
+    val offset = start + anchor.length / 2
+    val line = mapper.document.getLineNumber(offset)
+    val column = offset - mapper.document.getLineStartOffset(line)
+    mapper.clickOnPosition(line + 1, column + 1)
+    val positioned = mapperEditorSnapshot(projectDir, mapperPath)
+    check(positioned.caret in start until start + anchor.length) {
+        "Mapper caret missed source anchor: $mapperPath line=${line + 1} offset=${positioned.caret}"
+    }
     mapper.clickOn(anchor, RemoteMouseButton.RIGHT)
     val action = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
     check(action.getText() == "Execute (zMyBatis)")
     val before = mapperEditorSnapshot(projectDir, mapperPath)
+    check(before.caret in start until start + anchor.length) { "Context menu moved outside source anchor" }
     check(!before.unsaved && before.text == before.diskText) { "Expected original saved mapper" }
     action.click()
     waitFor("mapper context menu closes", timeout = 10.seconds) {

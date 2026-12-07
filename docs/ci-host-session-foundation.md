@@ -149,7 +149,19 @@ ID per calibration. Retain exact role-to-ID agreement, final calibrated
 counts for every tracked ID, no decoy runtime increments, unchanged stats
 epoch, and all subsequent cumulative and post-close assertions. Unrelated
 driver activity does not decide the identity. No reset, no product hook,
-no extra host or broad type validation. New runtime remains unverified.
+no extra host or broad type validation. Exact IDEA run 47738861803 on
+07f5275 passed all seven independent JDBC controls for both roles (five
+distinct query IDs), full calibration, cold refusal and both saved customer
+invocations in one ordinary host. The first bound case failed before the
+parameter dialog: the failure screenshot shows ProductMapper open with the
+target line below the editor viewport and a Services tool-window context
+menu, not the editor menu. Driver JEditorUiComponent.clickOn(text) computes a
+point but does not scroll. Use the already exercised clickOnPosition
+navigation to the unique source anchor derived from the actual Document,
+check actual active-file caret within that anchor before and after the
+physical right click, then require the real Execute (zMyBatis) menu. No
+registered-action bypass, screenshot coordinate hardcoding, window hiding,
+new launch or weakened editor/result/DB assertions. New exact runtime pending.
 #591 RED/#592 unsaved preservation, #573 and literal-label defect remain
 independent; no release readiness claim.
 
