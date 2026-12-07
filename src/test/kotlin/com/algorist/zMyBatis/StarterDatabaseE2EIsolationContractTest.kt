@@ -409,12 +409,16 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("check(!projectOpenTimedOut) { \"timed-out project open cannot establish normal shutdown\" }"),
         )
         val probeFixture = source("src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/PostgreSqlStarterFixture.kt")
-        val reserve = probeFixture.substringAfter("fun reserve(").substringBefore("fun create(")
+        val reserveStart = probeFixture.indexOf("fun reserve(")
+        val reserveEnd = probeFixture.indexOf("\n    }\n}", reserveStart)
+        assertTrue("reserve must retain its companion boundary", reserveStart >= 0 && reserveEnd > reserveStart)
+        val reserve = probeFixture.substring(reserveStart, reserveEnd)
         assertTrue(
             "refusal-only selection reserves names but never contacts PostgreSQL; only selected DB claims provision probes",
             shared.contains("PostgreSqlExecutionProbe.reserve(withMutationTable = mutation)") &&
                 !reserve.contains("connect()") &&
                 !reserve.contains("provision()") &&
+                !probeFixture.contains("fun create(withMutationTable:") &&
                 shared.contains("requiredProbes: List<PostgreSqlExecutionProbe> = emptyList()") &&
                 shared.contains("check(preview != null || requiredProbes.isEmpty())") &&
                 shared.contains("requiredProbes.forEach { it.provision() }") &&

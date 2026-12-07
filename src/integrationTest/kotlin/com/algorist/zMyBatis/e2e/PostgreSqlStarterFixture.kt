@@ -362,9 +362,6 @@ internal class PostgreSqlExecutionProbe private constructor(
             val table = if (withMutationTable) "public.zmybatis_probe_row_$suffix" else null
             return PostgreSqlExecutionProbe(sequence, table)
         }
-
-        fun create(withMutationTable: Boolean = false): PostgreSqlExecutionProbe =
-            reserve(withMutationTable).also { it.provision() }
     }
 }
 
