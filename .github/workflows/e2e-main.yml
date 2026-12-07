@@ -18,6 +18,11 @@ on:
       - '.github/workflows/java-lts.yml'
       - '.github/workflows/build.yml'
   workflow_dispatch:
+    inputs:
+      idea_only:
+        description: 'Intermediate IDEA-only diagnostic (not full PR evidence)'
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -38,3 +43,4 @@ jobs:
       candidate_sha: ''
       candidate_version: ''
       candidate_sha256: ''
+      idea_only: ${{ github.event_name == 'workflow_dispatch' && inputs.idea_only }}

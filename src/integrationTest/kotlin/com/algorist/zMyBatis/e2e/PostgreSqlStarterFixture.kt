@@ -240,6 +240,7 @@ internal class PostgreSqlExecutionProbe private constructor(
     private val table: String?,
 ) : AutoCloseable {
     private val nextValue = "nextval('$sequence')"
+    private var provisioned = false
 
     val mutationSql: String
         get() = "UPDATE ${checkNotNull(table)} SET observed_value = $nextValue WHERE id = 1 RETURNING observed_value AS RESULT_VALUE"
@@ -264,23 +265,26 @@ internal class PostgreSqlExecutionProbe private constructor(
 
     private data class Observation(val lastValue: Long, val called: Boolean, val rowValue: Long?)
 
-    private fun observe(): Observation = connect().use { connection ->
-        connection.createStatement().use { statement ->
-            val (lastValue, called) = statement.executeQuery("SELECT last_value, is_called FROM $sequence").use { rows ->
-                check(rows.next()) { "Execution probe sequence must exist" }
-                val value = rows.getLong(1) to rows.getBoolean(2)
-                check(!rows.next())
-                value
-            }
-            val rowValue = table?.let { name ->
-                statement.executeQuery("SELECT observed_value FROM $name WHERE id = 1").use { rows ->
-                    check(rows.next()) { "Execution probe row must exist" }
-                    val value = rows.getLong(1)
+    private fun observe(): Observation {
+        check(provisioned) { "execution probe must be provisioned before observation" }
+        return connect().use { connection ->
+            connection.createStatement().use { statement ->
+                val (lastValue, called) = statement.executeQuery("SELECT last_value, is_called FROM $sequence").use { rows ->
+                    check(rows.next()) { "Execution probe sequence must exist" }
+                    val value = rows.getLong(1) to rows.getBoolean(2)
                     check(!rows.next())
                     value
                 }
+                val rowValue = table?.let { name ->
+                    statement.executeQuery("SELECT observed_value FROM $name WHERE id = 1").use { rows ->
+                        check(rows.next()) { "Execution probe row must exist" }
+                        val value = rows.getLong(1)
+                        check(!rows.next())
+                        value
+                    }
+                }
+                Observation(lastValue, called, rowValue)
             }
-            Observation(lastValue, called, rowValue)
         }
     }
 
@@ -316,7 +320,24 @@ internal class PostgreSqlExecutionProbe private constructor(
         assertExecutedOnce()
     }
 
+    fun provision() {
+        check(!provisioned) { "execution probe must not be provisioned twice" }
+        connect().use { connection ->
+            connection.autoCommit = false
+            connection.createStatement().use { statement ->
+                statement.execute("CREATE SEQUENCE $sequence START WITH 1 INCREMENT BY 1 CACHE 1")
+                if (table != null) {
+                    statement.execute("CREATE TABLE $table (id integer PRIMARY KEY, observed_value bigint NOT NULL)")
+                    statement.execute("INSERT INTO $table VALUES (1, 0)")
+                }
+            }
+            connection.commit()
+        }
+        provisioned = true
+    }
+
     override fun close() {
+        if (!provisioned) return
         connect().use { connection ->
             connection.autoCommit = false
             connection.createStatement().use { statement ->
@@ -332,21 +353,13 @@ internal class PostgreSqlExecutionProbe private constructor(
             PostgreSqlDriver().connect(POSTGRES_E2E_URL, Properties().apply { setProperty("user", "zmybatis") }),
         )
 
-        fun create(withMutationTable: Boolean = false): PostgreSqlExecutionProbe {
+        // Reserve SQL identifiers without contacting PostgreSQL. Mapper sources
+        // can be written before IDEA indexes them; only the selected DB claim
+        // provisions its own real database objects.
+        fun reserve(withMutationTable: Boolean = false): PostgreSqlExecutionProbe {
             val suffix = UUID.randomUUID().toString().replace("-", "")
             val sequence = "public.zmybatis_probe_seq_$suffix"
             val table = if (withMutationTable) "public.zmybatis_probe_row_$suffix" else null
-            connect().use { connection ->
-                connection.autoCommit = false
-                connection.createStatement().use { statement ->
-                    statement.execute("CREATE SEQUENCE $sequence START WITH 1 INCREMENT BY 1 CACHE 1")
-                    if (table != null) {
-                        statement.execute("CREATE TABLE $table (id integer PRIMARY KEY, observed_value bigint NOT NULL)")
-                        statement.execute("INSERT INTO $table VALUES (1, 0)")
-                    }
-                }
-                connection.commit()
-            }
             return PostgreSqlExecutionProbe(sequence, table)
         }
     }

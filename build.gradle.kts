@@ -501,6 +501,9 @@ val kotlinBoundaryTest = intellijPlatformTesting.testIde.register("kotlinBoundar
 // separate from `check`: #130 requires process-level evidence to remain independently visible.
 intellijPlatformTesting.testIdeUi.register("integrationTest") {
     task {
+        // When both runtime tasks are selected in CI, finish the independent
+        // native PostgreSQL proof first. Local Starter-only execution stays independent.
+        mustRunAfter("postgresMaterializationRuntimeTest")
         systemProperty("zmybatis.ide.release", providers.gradleProperty("platformVersion").get())
         dependsOn(verifyStarterSecurityGraph)
         val integrationTestSourceSet = sourceSets.getByName("integrationTest")

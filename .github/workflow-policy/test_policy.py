@@ -840,6 +840,27 @@ def check_zizmor(failures: list[str]) -> None:
 
 
 
+def main_manual_dispatch_is_scoped(caller: str) -> bool:
+    """Accept only the explicit, default-off diagnostic input in the canonical caller."""
+    events = re.findall(r"(?ms)^on:\n(.*?)(?=^\S|\Z)", caller)
+    if len(events) != 1:
+        return False
+    event_names = re.findall(r"(?m)^  (\S+):[^\n]*$", events[0])
+    if sorted(event_names) != ["push", "workflow_dispatch"]:
+        return False
+    dispatch = re.findall(
+        r"(?ms)^  workflow_dispatch:\n(.*?)(?=^  \S|\Z)", events[0]
+    )
+    return len(dispatch) == 1 and re.fullmatch(
+        r"    inputs:\n"
+        r"      idea_only:\n"
+        r"        description: '[^'\n]+'\n"
+        r"        type: boolean\n"
+        r"        default: false\n*",
+        dispatch[0],
+    ) is not None
+
+
 def check_main_e2e_cache_seed(failures: list[str]) -> None:
     """Guard dependency-only cache production without a second writer/job key."""
     workflow = (WORKFLOWS_DIR / "e2e.yml").read_text(encoding="utf-8")
@@ -862,7 +883,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
     )
     expect("main push seed matches exact Gradle input allowlist", actual == expected, failures)
     expect("main/manual E2E uses a single isolated resolver without user version input",
-           "  workflow_dispatch:\n\npermissions:" in caller
+           main_manual_dispatch_is_scoped(caller)
            and "  pull_request:" not in caller and "  workflow_call:" not in caller
            and caller.count("uses: ./.github/workflows/java-lts.yml") == 1
            and "    needs: javaLts" in caller
@@ -871,6 +892,32 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            and all(f"      {key}: ''" in caller for key in (
                "candidate_artifact_name", "candidate_sha", "candidate_version", "candidate_sha256"
            )), failures)
+    # Exercise the caller's exact event/input authority without changing
+    # real workflow files. No user-controlled candidate or toolchain version.
+    invalid_dispatches = {
+        "extra input": caller.replace(
+            "        default: false\n",
+            "        default: false\n      java_lts:\n        type: string\n",
+            1,
+        ),
+        "default-on": caller.replace("        default: false\n", "        default: true\n", 1),
+        "nonboolean": caller.replace("        type: boolean\n", "        type: string\n", 1),
+        "duplicate dispatch": caller.replace(
+            "\npermissions:", "\n  workflow_dispatch:\n\npermissions:", 1
+        ),
+        "extra event": caller.replace(
+            "\npermissions:", "\n  pull_request:\n\npermissions:", 1
+        ),
+        "missing dispatch": re.sub(
+            r"(?ms)^  workflow_dispatch:\n.*?(?=^\S|\Z)", "", caller
+        ),
+    }
+    for label, invalid_caller in invalid_dispatches.items():
+        expect(
+            f"main/manual E2E rejects {label}",
+            invalid_caller != caller and not main_manual_dispatch_is_scoped(invalid_caller),
+            failures,
+        )
     expect("seed never gates on all-source, docs, or every push", not (
         {"src/**", "**", "docs/**", "**/*.kt", "**/*.java"} & actual
     ), failures)
@@ -887,7 +934,13 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            failures)
     expect("DataGrip host evidence never becomes a second protected-main cache writer",
            "          cache-read-only: true" in workflow
-           and "github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)" in workflow,
+           and "(github.event_name == 'workflow_dispatch' && !inputs.idea_only) || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)" in workflow,
+           failures)
+    expect("IDEA-only is an explicit manual diagnostic, never a PR or push scope reduction",
+           "      idea_only:\n        required: false\n        type: boolean\n        default: false" in workflow
+           and "idea_only: ${{ github.event_name == 'workflow_dispatch' && inputs.idea_only }}" in caller
+           and "idea_only:" not in (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
+           and "if: ${{ (github.event_name == 'workflow_dispatch' && !inputs.idea_only) || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}" in workflow,
            failures)
     expect("DataGrip prepared XML evidence owns a pinned PostgreSQL service",
            "Start pinned PostgreSQL E2E service for DataGrip" in workflow
@@ -935,6 +988,25 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
                    "Run Starter / Driver E2E",
                )
            ), failures)
+
+    expect("IDEA runtime proofs share one Gradle invocation without skipping either task",
+           workflow.count("postgresMaterializationRuntimeTest --rerun integrationTest --rerun --stacktrace") == 1
+           and workflow.count('ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: "1"') == 1
+           and "Run PostgreSQL native materialization proof" not in workflow
+           and 'for task in postgresMaterializationRuntimeTest integrationTest; do' in workflow
+           and 'grep -Eq "^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$" e2e.log' in workflow
+           and "--continue" not in workflow
+           and 'mustRunAfter("postgresMaterializationRuntimeTest")' in
+               (REPO_ROOT / "build.gradle.kts").read_text(encoding="utf-8"),
+           failures)
+    expect("combined IDEA runtime log and independent reports remain in bounded diagnostics",
+           "postgres-materialization.log" not in workflow
+           and 'paths = [Path("e2e.log")]' in workflow
+           and 'for task in ("integrationTest", "postgresMaterializationRuntimeTest")' in workflow
+           and all(f"build/{kind}/{task}" in workflow
+                   for kind in ("reports/tests", "test-results")
+                   for task in ("integrationTest", "postgresMaterializationRuntimeTest")),
+           failures)
 
     expect("E2E failure diagnostics never archive the full IDE test tree",
            "\n            out/ide-tests/tests\n" not in workflow, failures)
