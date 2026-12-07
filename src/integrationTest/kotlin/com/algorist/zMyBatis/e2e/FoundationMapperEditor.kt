@@ -13,6 +13,7 @@ import com.intellij.driver.sdk.ui.components.elements.popupMenu
 import com.intellij.driver.sdk.ui.ui
 import com.intellij.driver.sdk.waitFor
 import java.awt.Point
+import java.awt.Rectangle
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.time.Duration.Companion.seconds
@@ -23,6 +24,13 @@ internal const val CUSTOMER_MAPPER = "src/main/resources/mappers/CustomerMapper.
 interface FoundationFileDocumentManager {
     fun getInstance(): FoundationFileDocumentManager
     fun isDocumentUnsaved(document: Document): Boolean
+}
+
+// The pinned Driver SDK ScrollingModel proxy exposes only scrollTo/scrollToCaret.
+// The actual platform interface also declares Rectangle getVisibleArea().
+@Remote("com.intellij.openapi.editor.ScrollingModel")
+interface FoundationScrollingViewport {
+    fun getVisibleArea(): Rectangle
 }
 
 internal data class MapperEditorSnapshot(
@@ -82,7 +90,8 @@ internal fun Driver.invokeMapperContextMenu(projectDir: Path, mapperPath: String
     val point = mapper.interact {
         val top = visualPositionToXY(offsetToVisualPosition(positioned.caret))
         Point(top.x, top.y + getLineHeight() / 2).also {
-            check(getScrollingModel().getVisibleArea().contains(it)) { "Mapper anchor is outside the editor viewport" }
+            val viewport = cast(getScrollingModel(), FoundationScrollingViewport::class).getVisibleArea()
+            check(viewport.contains(it)) { "Mapper anchor is outside the editor viewport" }
         }
     }
     mapper.rightClick(point)

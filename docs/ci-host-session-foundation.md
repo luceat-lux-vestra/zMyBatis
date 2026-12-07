@@ -182,8 +182,18 @@ visible field count, use the SDK EDT setter and read back values, preserve
 the real Fields/JSON tab and template checks, then submit the actual enabled
 OK button once. Add case/stage markers. No action ID fallback, retry,
 hardcoded screen coordinates, production change or reduced assertions.
-The precise cause of the prior no-chooser event remains unproven; full
-new Gradle/IDE runtime pending.
+The precise cause of the prior no-chooser event remains unproven.
+
+Exact IDEA 47745467464 on 82ea7d6 failed at compileIntegrationTestKotlin
+before any fixture or IDE invocation: the pinned Driver SDK ScrollingModel
+proxy exposes only scrollTo and scrollToCaret, not getVisibleArea.
+The same idea/263.7307.353 platform ScrollingModel.java does declare
+Rectangle getVisibleArea(), and Driver.kt exposes cast(instance, KClass)
+for another remote interface on the same object. Explicitly map just
+that platform method in FoundationScrollingViewport and cast the existing
+remote scrolling model before checking its visible rectangle. No change
+to the intended viewport/gesture behavior, input path, DB assertions or
+other scenarios. New full Gradle/IDE runtime remains unverified.
 #591 RED/#592 unsaved preservation, #573 and literal-label defect remain
 independent; no release readiness claim.
 
