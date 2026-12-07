@@ -44,6 +44,7 @@ import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
 import org.junit.jupiter.api.parallel.Isolated
+import org.opentest4j.TestAbortedException
 import org.postgresql.Driver as PostgreSqlDriver
 import org.junit.jupiter.api.Order
 
@@ -62,6 +63,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     private var startedAt = 0L
     private var launch = 0
     private var closed = false
+    private var failedClaim: String? = null
 
     private fun phase(phase: String) {
         val ms = (System.nanoTime() - startedAt) / 1_000_000
@@ -111,29 +113,42 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         }
     }
 
-    fun claim(claim: String, preview: Boolean, afterClose: (() -> Unit)? = null, body: Driver.() -> Unit) {
-        val obligation = afterClose?.let { Obligation(claim, it).also { proof -> obligations.add(proof) } }
-        val testStarted = System.nanoTime()
-        val started = checkNotNull(run)
-        assertTrue(started.process.isAlive)
-        assertEquals(processId, started.process.id)
-        check(CommonScope.scopeForProcesses === CommonScope.perClassSupervisorScope)
-        started.driver.withContext {
-            assertTrue(isConnected)
-            ui.waitForNoOpenedDialogs()
-            assertTrue(ui.popups().list().isEmpty())
-            service(ZMyBatisSettingsRemote::class).apply {
-                setAutoFormatSql(false)
-                setSqlPreview(preview)
-            }
-            assertSharedBoundary(preview)
-            body()
-            assertSharedBoundary(preview)
+    fun claim(claim: String, preview: Boolean, afterClose: () -> Unit, body: Driver.() -> Unit) {
+        // A failed assertion can leave an approval dialog, chooser or native
+        // execution in flight. Never attempt another action in that session.
+        failedClaim?.let { previous ->
+            println("ZMYBATIS_E2E_SHARED claim=$claim result=BLOCKED failed_claim=$previous")
+            throw TestAbortedException("Shared session quarantined after $previous; $claim was not executed")
         }
-        obligation?.completed = true
-        val elapsed = (System.nanoTime() - testStarted) / 1_000_000
-        val result = if (obligation == null) "PASS" else "BODY_COMPLETE"
-        println("ZMYBATIS_E2E_SHARED claim=$claim process=$processId result=$result duration_ms=$elapsed")
+        val obligation = Obligation(claim, afterClose).also { obligations.add(it) }
+        val testStarted = System.nanoTime()
+        try {
+            val started = checkNotNull(run)
+            assertTrue(started.process.isAlive)
+            assertEquals(processId, started.process.id)
+            check(CommonScope.scopeForProcesses === CommonScope.perClassSupervisorScope)
+            started.driver.withContext {
+                assertTrue(isConnected)
+                ui.waitForNoOpenedDialogs()
+                assertTrue(ui.popups().list().isEmpty())
+                service(ZMyBatisSettingsRemote::class).apply {
+                    setAutoFormatSql(false)
+                    setSqlPreview(preview)
+                }
+                assertSharedBoundary(preview)
+                body()
+                assertSharedBoundary(preview)
+            }
+            obligation.completed = true
+            val elapsed = (System.nanoTime() - testStarted) / 1_000_000
+            println("ZMYBATIS_E2E_SHARED claim=$claim process=$processId result=BODY_COMPLETE duration_ms=$elapsed")
+        } catch (failure: Throwable) {
+            failedClaim = claim
+            println("ZMYBATIS_E2E_SHARED claim=$claim result=FAIL")
+            // Preserve the first exception and leave cleanup to the class owner.
+            // Do not blindly dismiss or approve a dialog, or start a new IDE.
+            throw failure
+        }
     }
 
     private fun Driver.assertSharedBoundary(preview: Boolean) {
@@ -221,18 +236,20 @@ internal fun Driver.visibleNativeResults(): List<Map<Int, Map<Int, String>>> =
 private fun Driver.nativeMatrices(): List<Map<Int, Map<Int, String>>> =
     visibleNativeResults().map { grid -> grid.mapValues { (_, row) -> row.mapValues { (_, cell) -> cell.trim() } } }
 
-private fun Driver.exactNativeResult(expected: Map<Int, Map<Int, String>>): Boolean =
+private fun Map<Int, Map<Int, String>>.containsNativeValue(value: String): Boolean =
+    values.any { row -> value in row.values }
+
+private fun Driver.freshNativeResult(value: String): Boolean =
     try {
-        nativeMatrices().count { it == expected } == 1
+        // Identify the sole grid containing the sentinel BEFORE validating
+        // its shape. A second, malformed grid with that value is ambiguous.
+        nativeMatrices().singleOrNull { it.containsNativeValue(value) } == mapOf(0 to mapOf(0 to value))
     } catch (_: com.intellij.driver.sdk.WaitForException) {
         false
     }
 
-private fun Driver.freshNativeResult(value: String): Boolean =
-    exactNativeResult(mapOf(0 to mapOf(0 to value)))
-
 private fun Driver.rejectStaleResult(value: String) {
-    assertFalse(nativeMatrices().any { it == mapOf(0 to mapOf(0 to value)) },
+    assertFalse(nativeMatrices().any { it.containsNativeValue(value) },
         "stale visible native result must not satisfy a new claim")
 }
 

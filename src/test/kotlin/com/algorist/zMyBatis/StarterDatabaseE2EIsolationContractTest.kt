@@ -340,6 +340,11 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.split("fixture.start(tempDir)").size - 1 == 2 &&
                 shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 2 &&
                 shared.contains("incomplete deferred proof:") &&
+                shared.contains("throw TestAbortedException") &&
+                shared.contains("result=BLOCKED failed_claim=") &&
+                shared.indexOf("failedClaim?.let { previous ->") in 0 until shared.indexOf("val obligation = Obligation(claim, afterClose)") &&
+                shared.contains("failedClaim = claim") &&
+                shared.contains("obligation.completed = true") &&
                 shared.contains("obligation.verify()") &&
                 shared.contains("probe.proveJdbcPositiveControl(probe.mutationSql, 1L)") &&
                 shared.contains("probe.proveJdbcPositiveControl(probe.rawSql(\"7\"), 7L)") &&
@@ -369,10 +374,18 @@ class StarterDatabaseE2EIsolationContractTest {
             "registeredRawInterpolationForcesPreviewWhenSettingDisabled",
             "restartedIdeReusesSameStarterConfigAndExactCandidateForPersistedExecution",
         )
-        val actualMethods = Regex("""@Test\s+(?:@Order\(\d+\)\s+)?fun (\w+)\(""")
-            .findAll(e2e).map { it.groupValues[1] }.toList()
         assertTrue("exact maintained IDEA method inventory; no new or omitted journeys",
-            actualMethods.size == expectedMethods.size && actualMethods.toSet() == expectedMethods)
+            hasExactTestInventory(e2e, expectedMethods))
+        assertFalse("a backtick-named test must not escape the inventory",
+            hasExactTestInventory(e2e + "\n@Test\nfun `another IDEA journey`() {}", expectedMethods))
+        assertFalse("an unsupported test declaration must fail closed",
+            hasExactTestInventory(e2e + "\n@Test\n@Deprecated(\"fixture\")\nfun unexpected() {}", expectedMethods))
+        assertFalse("a duplicate test declaration must not escape the inventory",
+            hasExactTestInventory(e2e + "\n@Test\nfun registeredActionSelectsTargetDatabaseIdVariant() {}", expectedMethods))
+        assertFalse("a missing test must fail the inventory",
+            hasExactTestInventory(e2e, expectedMethods + "missingJourney"))
+        assertTrue("backtick names are valid declarations when they are expected",
+            hasExactTestInventory("@Test\nfun `another IDEA journey`() {}", setOf("another IDEA journey")))
         // Match the entire thin method body, not a file-wide presence of helper strings.
         // A deleted call, swapped probe, or different mapper must fail the structural guard.
         val expectedCalls = mapOf(
@@ -409,7 +422,8 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("assertEquals(expectedSql, textArea().text.trim()") &&
                 shared.contains("TableResultView") &&
                 shared.contains("it.component.isShowing()") &&
-                shared.contains("nativeMatrices().count { it == expected } == 1") &&
+                shared.contains("nativeMatrices().singleOrNull { it.containsNativeValue(value) } == mapOf(0 to mapOf(0 to value))") &&
+                shared.contains("nativeMatrices().any { it.containsNativeValue(value) }") &&
                 shared.contains("stale visible native result must not satisfy a new claim") &&
                 shared.contains("probe.assertNotExecuted()") &&
                 shared.contains("probe.assertExecutedOnce()") &&
@@ -573,6 +587,15 @@ class StarterDatabaseE2EIsolationContractTest {
                 e2e.contains("positiveArtifact.executionSql") ||
                 e2e.contains("negativeArtifact.executionSql"),
         )
+    }
+
+    private fun hasExactTestInventory(source: String, expected: Set<String>): Boolean {
+        val annotations = Regex("""(?m)^[ \t]*@Test\b""").findAll(source).count()
+        val declarations = Regex("""(?m)^[ \t]*@Test\s+(?:@Order\(\d+\)\s+)?fun\s+(\w+|`[^`\r\n]+`)\s*\(""")
+            .findAll(source).map { it.groupValues[1].removeSurrounding("`") }.toList()
+        // Unsupported declaration shapes cannot silently disappear from the count.
+        return annotations == declarations.size &&
+            declarations.size == expected.size && declarations.toSet() == expected
     }
 
     private fun source(relativePath: String): String =
