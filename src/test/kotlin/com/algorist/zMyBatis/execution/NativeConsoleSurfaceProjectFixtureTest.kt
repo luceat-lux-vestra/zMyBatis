@@ -10,14 +10,20 @@ import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.psi.PsiManager
 import com.intellij.testFramework.LightVirtualFile
+import com.intellij.testFramework.fixtures.IdeaTestFixtureFactory
 import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
+import com.intellij.testFramework.fixtures.TempDirTestFixture
 
 class NativeConsoleSurfaceProjectFixtureTest : LightJavaCodeInsightFixtureTestCase() {
+    override fun getTempDirFixture(): TempDirTestFixture =
+        IdeaTestFixtureFactory.getFixtureFactory().createTempDirTestFixture()
+
     fun testAttachedMapperAndMismatchedConsoleDocumentAreRejectedWithoutSourceMutation() {
-        val mapper = myFixture.configureByText(
-            "CustomerMapper.xml",
+        val mapper = myFixture.addFileToProject(
+            "fixture/CustomerMapper.xml",
             """<mapper namespace="fixture.CustomerMapper"><select id="findAll">SELECT * FROM customers</select></mapper>""",
         )
+        myFixture.configureFromExistingVirtualFile(mapper.virtualFile)
         val editor = myFixture.editor
         val document = editor.document
         val offset = document.text.indexOf("SELECT")
