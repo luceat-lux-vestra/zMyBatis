@@ -233,6 +233,54 @@ internal class RestartPostgreSqlCredential private constructor(internal val pass
 }
 
 // Independent server-side observation for existing cancellation scenarios.
+/** Disposable real table for the literal, unchanged CustomerMapper SELECT.
+ * Only the selected customer claim provisions it; CREATE (without IF NOT EXISTS)
+ * refuses a pre-existing table instead of adopting or deleting somebody else's data.
+ */
+internal class CustomerJourneyData private constructor() : AutoCloseable {
+    fun rows(): List<List<String>> = connect().use { connection ->
+        connection.createStatement().use { statement ->
+            statement.executeQuery("SELECT id, name FROM public.customers ORDER BY id").use { rows ->
+                buildList {
+                    while (rows.next()) add(listOf(rows.getString(1), rows.getString(2)))
+                }
+            }
+        }
+    }
+
+    fun advanceNames() {
+        connect().use { connection ->
+            connection.createStatement().use { statement ->
+                assertEquals(2, statement.executeUpdate("UPDATE public.customers SET name = name || '_next'"))
+            }
+        }
+    }
+
+    override fun close() {
+        connect().use { connection ->
+            connection.createStatement().use { it.execute("DROP TABLE public.customers") }
+        }
+    }
+
+    companion object {
+        private fun connect(): Connection = checkNotNull(
+            PostgreSqlDriver().connect(POSTGRES_E2E_URL, Properties().apply { setProperty("user", "zmybatis") }),
+        )
+
+        fun create(): CustomerJourneyData {
+            connect().use { connection ->
+                connection.autoCommit = false
+                connection.createStatement().use { statement ->
+                    statement.execute("CREATE TABLE public.customers (id bigint PRIMARY KEY, name text NOT NULL)")
+                    statement.execute("INSERT INTO public.customers VALUES (1, 'alice'), (2, 'bob')")
+                }
+                connection.commit()
+            }
+            return CustomerJourneyData()
+        }
+    }
+}
+
 // A sequence increment survives rollback; unchanged row state alone cannot
 // distinguish cancelled approval from executed-and-rolled-back DML.
 internal class PostgreSqlExecutionProbe private constructor(

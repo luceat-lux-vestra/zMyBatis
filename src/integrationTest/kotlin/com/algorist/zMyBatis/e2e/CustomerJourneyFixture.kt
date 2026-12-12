@@ -1,0 +1,211 @@
+package com.algorist.zMyBatis.e2e
+
+import com.intellij.driver.client.Driver
+import com.intellij.driver.client.Remote
+import com.intellij.driver.model.OnDispatcher
+import com.intellij.driver.model.RemoteMouseButton
+import com.intellij.driver.sdk.Document
+import com.intellij.driver.sdk.FileEditorManager
+import com.intellij.driver.sdk.openFile
+import com.intellij.driver.sdk.singleProject
+import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
+import com.intellij.driver.sdk.ui.components.elements.button
+import com.intellij.driver.sdk.ui.components.elements.dialog
+import com.intellij.driver.sdk.ui.components.elements.isDialogOpened
+import com.intellij.driver.sdk.ui.components.elements.list
+import com.intellij.driver.sdk.ui.components.elements.popup
+import com.intellij.driver.sdk.ui.components.elements.popupMenu
+import com.intellij.driver.sdk.ui.components.elements.popups
+import com.intellij.driver.sdk.ui.components.elements.waitForNoOpenedDialogs
+import com.intellij.driver.sdk.ui.ui
+import com.intellij.driver.sdk.waitFor
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+private const val CUSTOMER_MAPPER = "CustomerMapper.xml"
+private const val CUSTOMER_SQL = "SELECT * FROM customers"
+private const val CUSTOMER_PREVIEW = "zMyBatis — SQL Preview"
+
+@Remote("com.intellij.openapi.fileEditor.FileDocumentManager")
+interface CustomerJourneyFileDocumentManager {
+    fun getInstance(): CustomerJourneyFileDocumentManager
+    fun isDocumentUnsaved(document: Document): Boolean
+}
+
+@Remote("com.intellij.openapi.editor.Document")
+interface CustomerJourneyDocumentRevision {
+    fun getModificationStamp(): Long
+}
+
+@Remote("com.intellij.openapi.editor.SelectionModel")
+interface CustomerJourneySelectionRange {
+    fun getSelectionStart(): Int
+    fun getSelectionEnd(): Int
+}
+
+/** The reported statement is deliberately unchanged, including its resultMap. */
+internal fun writeCustomerJourneyMapper(projectDir: Path) {
+    Files.writeString(projectDir.resolve(CUSTOMER_MAPPER), """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+        <mapper namespace="fixture.CustomerMapper">
+            <resultMap id="CustomerResultMap" type="fixture.Customer">
+                <id property="id" column="id"/>
+                <result property="name" column="name"/>
+            </resultMap>
+            <select id="findAll" resultMap="CustomerResultMap">
+                SELECT * FROM customers
+            </select>
+        </mapper>
+    """.trimIndent())
+    val javaPackage = Files.createDirectories(projectDir.resolve("fixture"))
+    Files.writeString(javaPackage.resolve("Customer.java"), """
+        package fixture;
+        public final class Customer {
+            private Long id;
+            private String name;
+            public Long getId() { return id; }
+            public void setId(Long id) { this.id = id; }
+            public String getName() { return name; }
+            public void setName(String name) { this.name = name; }
+        }
+    """.trimIndent())
+    Files.writeString(javaPackage.resolve("CustomerMapper.java"), """
+        package fixture;
+        import java.util.List;
+        public interface CustomerMapper {
+            List<Customer> findAll();
+        }
+    """.trimIndent())
+}
+
+private data class SavedCustomerEditorState(
+    val text: String,
+    val revision: Long,
+    val caret: Int,
+    val selectionStart: Int,
+    val selectionEnd: Int,
+    val selection: String?,
+    val unsaved: Boolean,
+    val activeFile: String,
+    val openFiles: Set<String>,
+    val diskText: String,
+)
+
+private fun Driver.savedCustomerEditorState(projectDir: Path): SavedCustomerEditorState {
+    val mapper = projectDir.resolve(CUSTOMER_MAPPER)
+    return withContext(OnDispatcher.EDT) {
+        val manager = service(FileEditorManager::class, singleProject())
+        val selected = checkNotNull(manager.getSelectedTextEditor())
+        val path = selected.getVirtualFile().getPath()
+        assertEquals(mapper.toAbsolutePath().normalize(), Path.of(path).toAbsolutePath().normalize())
+        val document = selected.getDocument()
+        val selection = selected.getSelectionModel()
+        val range = cast(selection, CustomerJourneySelectionRange::class)
+        SavedCustomerEditorState(
+            text = document.getText(),
+            revision = cast(document, CustomerJourneyDocumentRevision::class).getModificationStamp(),
+            caret = selected.getCaretModel().getOffset(),
+            selectionStart = range.getSelectionStart(),
+            selectionEnd = range.getSelectionEnd(),
+            selection = selection.getSelectedText(false),
+            unsaved = utility(CustomerJourneyFileDocumentManager::class).getInstance().isDocumentUnsaved(document),
+            activeFile = path,
+            openFiles = manager.getOpenFiles().map { it.getPath() }.toSet(),
+            diskText = Files.readString(mapper),
+        )
+    }
+}
+
+private fun customerMatrix(grid: Map<Int, Map<Int, String>>): List<List<String>> =
+    grid.toSortedMap().values.map { row -> row.toSortedMap().values.map(String::trim) }
+        .sortedBy { it.firstOrNull().orEmpty() }
+
+private fun Driver.exactCustomerGridCount(expected: List<List<String>>): Int =
+    visibleNativeResults().count { customerMatrix(it) == expected }
+
+private fun Driver.customerFailureVisible(): Boolean =
+    openZMyBatisExecutionFailureTitle() != null || ui.isDialogOpened("//div[@title='zMyBatis: Query Result']")
+
+/** Two real registered context-menu invocations; no result-tab activation by the test. */
+internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: CustomerJourneyData) {
+    openFile(CUSTOMER_MAPPER)
+    val editor = ui.codeEditorForFile(CUSTOMER_MAPPER)
+    val original = Files.readString(projectDir.resolve(CUSTOMER_MAPPER))
+
+    fun execute(expected: List<List<String>>, selectTarget: Boolean) {
+        assertTrue(expected.isNotEmpty())
+        assertEquals(0, exactCustomerGridCount(expected), "stale visible grid cannot certify a customer invocation")
+        editor.clickOn(CUSTOMER_SQL)
+        editor.clickOn(CUSTOMER_SQL, RemoteMouseButton.RIGHT)
+        val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
+        assertEquals("Execute (zMyBatis)", item.getText())
+        val before = savedCustomerEditorState(projectDir)
+        assertFalse(before.unsaved)
+        assertEquals(original, before.text)
+        assertEquals(original, before.diskText)
+        item.click()
+        waitFor("real customer mapper context menu closes", timeout = 10.seconds) {
+            ui.popups().list().none { it.hasText("Execute (zMyBatis)") }
+        }
+        if (selectTarget) {
+            waitFor("customer datasource chooser or explicit refusal", timeout = 30.seconds) {
+                customerFailureVisible() || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+            }
+            assertFalse(customerFailureVisible())
+            val list = ui.popup().list()
+            list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+            list.setFocus()
+            list.keyboard { right() }
+            waitFor("customer explicit public schema or refusal", timeout = 3.minutes) {
+                customerFailureVisible() || ui.popups().list().lastOrNull()?.hasText("public") == true
+            }
+            assertFalse(customerFailureVisible())
+            ui.popups().list().last().waitOneText("public").click()
+        }
+        waitFor("exact customer preview or explicit refusal", timeout = 30.seconds) {
+            customerFailureVisible() || ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']")
+        }
+        assertFalse(customerFailureVisible())
+        assertTrue(ui.popups().list().isEmpty(), "unexpected target or console chooser")
+        ui.dialog(title = CUSTOMER_PREVIEW) {
+            assertEquals(CUSTOMER_SQL, textArea().text.trim())
+            button("Execute").click()
+        }
+        waitFor("fresh exact visible customer result or refusal", timeout = 2.minutes) {
+            customerFailureVisible() || try {
+                exactCustomerGridCount(expected) == 1
+            } catch (_: com.intellij.driver.sdk.WaitForException) {
+                false
+            }
+        }
+        assertFalse(customerFailureVisible())
+        assertEquals(1, exactCustomerGridCount(expected))
+        ui.waitForNoOpenedDialogs()
+        assertEquals(before, savedCustomerEditorState(projectDir),
+            "saved customer execution must preserve source, revision, caret, selection, editor set and disk state")
+    }
+
+    val initial = data.rows()
+    assertEquals(listOf(listOf("1", "alice"), listOf("2", "bob")), initial)
+    execute(initial, selectTarget = true)
+    data.advanceNames()
+    val changed = data.rows()
+    assertEquals(listOf(listOf("1", "alice_next"), listOf("2", "bob_next")), changed)
+    execute(changed, selectTarget = false)
+}
+
+/** Literal history presence, not an exactly-once counter for identical statements. */
+internal fun assertCustomerJourneyNativeHistory(configDir: Path) {
+    val history = configDir.resolve("consoles/.history")
+    assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
+    val contents = Files.walk(history).use { paths ->
+        paths.filter { Files.isRegularFile(it) }.toList().map { Files.readString(it, Charsets.ISO_8859_1) }
+    }
+    assertTrue(contents.any { CUSTOMER_SQL in it }, "literal customer SQL must enter native Database Tools history")
+}
