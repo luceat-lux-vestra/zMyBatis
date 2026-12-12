@@ -332,10 +332,10 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         val build = source("build.gradle.kts")
         assertTrue(
-            "one ordinary cohort retains ten independent JUnit claims over one lifecycle",
+            "one ordinary cohort retains eleven independent JUnit claims over one lifecycle",
             shared.contains("@TestInstance(TestInstance.Lifecycle.PER_CLASS)") &&
                 shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
-                countTestAnnotations(shared) == 10 &&
+                countTestAnnotations(shared) == 11 &&
                 !shared.contains("class ZMyBatisSharedApprovalE2ETest") &&
                 shared.split("fixture.start(tempDir, largeProjectDir)").size - 1 == 1 &&
                 shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 1 &&
@@ -372,7 +372,8 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("@Order(3)\n    fun registeredRawInterpolationForcesPreviewWhenSettingDisabled()") &&
                 shared.contains("@Order(4)\n    fun registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql()") &&
                 shared.contains("@Order(9)\n    fun editorPopupMenuPreservesMapperContextForZeroAndBoundExecution()") &&
-                shared.contains("@Order(10)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
+                shared.contains("@Order(10)\n    fun savedCustomerMapperExecutesRepeatedlyWithoutChangingEditor()") &&
+                shared.contains("@Order(11)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
                 shared.contains("check(dataSourceId == null)") &&
                 shared.contains("no-datasource claim must observe the real default setting") &&
                 shared.contains("fresh project must not inherit any datasource") &&
@@ -446,8 +447,9 @@ class StarterDatabaseE2EIsolationContractTest {
             "registeredMutationDeclarationForcesPreviewWhenSettingDisabled",
             "registeredRawInterpolationForcesPreviewWhenSettingDisabled",
             "restartedIdeReusesSameStarterConfigAndExactCandidateForPersistedExecution",
+            "savedCustomerMapperExecutesRepeatedlyWithoutChangingEditor",
         )
-        assertTrue("exact maintained IDEA method inventory; no new or omitted journeys",
+        assertTrue("exact maintained IDEA method inventory; no untracked or omitted journeys",
             hasExactTestInventory(e2e, expectedMethods))
         assertFalse("a fully qualified JUnit test must not escape the inventory",
             hasExactTestInventory(e2e + "\n@org.junit.jupiter.api.Test\nfun anotherJourney() {}", expectedMethods))

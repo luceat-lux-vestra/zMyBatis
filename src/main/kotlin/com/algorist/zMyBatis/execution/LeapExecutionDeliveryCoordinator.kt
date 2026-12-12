@@ -201,6 +201,7 @@ internal class LeapExecutionDeliveryCoordinator(project: Project) {
             schema = deliveryTarget.schema,
             targetId = deliveryTarget.resolvedTarget.targetId,
             resourceKey = resourceKey,
+            protectedSourceIds = authority.sourceRevisions.keys,
             dataContext = dataContext,
             onCancelled = onCancelled,
             onConsoleReady = { console, releaseConsole ->
@@ -216,6 +217,7 @@ internal class LeapExecutionDeliveryCoordinator(project: Project) {
                 nativeBackend.execute(
                     console = console,
                     executionSql = artifact.executionSql,
+                    protectedSourceIds = authority.sourceRevisions.keys,
                     preExecutionCheck = preExecutionCheck,
                     onExecuted = onExecuted,
                     onFailure = { failure ->

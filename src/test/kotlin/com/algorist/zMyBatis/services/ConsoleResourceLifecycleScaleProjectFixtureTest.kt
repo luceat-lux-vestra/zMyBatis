@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.services
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
 import com.algorist.zMyBatis.core.execution.StableDataSourceId
+import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.execution.DatabaseToolsConsoleAcquisitionFailure
 import com.algorist.zMyBatis.execution.DatabaseToolsConsoleAdapter
 import com.algorist.zMyBatis.execution.DatabaseToolsSqlExecutionFailure
@@ -48,6 +49,7 @@ class ConsoleResourceLifecycleScaleProjectFixtureTest : BasePlatformTestCase() {
                     dataSource = dataSource,
                     schema = null,
                     resourceKey = key,
+                    protectedSourceIds = setOf(SourceFileId(key)),
                     onConsoleReady = { borrowed, release ->
                         delivered = true
                         assertSame(console, borrowed)
@@ -97,6 +99,7 @@ class ConsoleResourceLifecycleScaleProjectFixtureTest : BasePlatformTestCase() {
                     dataSource = dataSource,
                     schema = null,
                     resourceKey = key,
+                    protectedSourceIds = setOf(SourceFileId(key)),
                     onConsoleReady = { borrowed, release ->
                         assertSame(console, borrowed)
                         val exactSql = "SELECT ${iteration + 1} AS resource_probe"
@@ -108,6 +111,7 @@ class ConsoleResourceLifecycleScaleProjectFixtureTest : BasePlatformTestCase() {
                         adapter.executeSql(
                             console = borrowed,
                             sql = exactSql,
+                            protectedSourceIds = setOf(SourceFileId(key)),
                             preExecutionCheck = {
                                 if (!initialExecutionCheckPassed) {
                                     initialExecutionCheckPassed = true
@@ -172,6 +176,7 @@ class ConsoleResourceLifecycleScaleProjectFixtureTest : BasePlatformTestCase() {
                     dataSource = dataSource,
                     schema = null,
                     resourceKey = cancellationKey,
+                    protectedSourceIds = setOf(SourceFileId(cancellationKey)),
                     onConsoleReady = { _, _ -> throw ProcessCanceledException() },
                     onFailure = { fail("cancellation must not become an acquisition failure") },
                 )
@@ -194,6 +199,7 @@ class ConsoleResourceLifecycleScaleProjectFixtureTest : BasePlatformTestCase() {
                 dataSource = dataSource,
                 schema = null,
                 resourceKey = missingKey,
+                protectedSourceIds = setOf(SourceFileId(missingKey)),
                 onConsoleReady = { console, release ->
                     created = console
                     release()

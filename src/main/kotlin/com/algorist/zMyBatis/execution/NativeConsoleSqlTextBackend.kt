@@ -1,5 +1,6 @@
 package com.algorist.zMyBatis.execution
 
+import com.algorist.zMyBatis.core.source.SourceFileId
 import com.intellij.database.console.JdbcConsole
 
 internal sealed interface NativeConsoleSqlTextFailure {
@@ -13,6 +14,8 @@ internal sealed interface NativeConsoleSqlTextFailure {
  *
  * Materialization and approval happen before this boundary. This backend receives exactly one
  * immutable executable SQL string and never derives, rewrites or binds values itself.
+ * onExecuted acknowledges return from native dispatch only; it is not a query-success or
+ * visible-result notification. Database Tools owns asynchronous execution and result/error UI.
  */
 internal class NativeConsoleSqlTextBackend(
     private val consoleAdapter: DatabaseToolsConsoleAdapter,
@@ -20,6 +23,7 @@ internal class NativeConsoleSqlTextBackend(
     fun execute(
         console: JdbcConsole,
         executionSql: String,
+        protectedSourceIds: Set<SourceFileId>,
         preExecutionCheck: () -> Boolean,
         onExecuted: () -> Unit,
         onFailure: (NativeConsoleSqlTextFailure) -> Unit,
@@ -28,6 +32,7 @@ internal class NativeConsoleSqlTextBackend(
         consoleAdapter.executeSql(
             console = console,
             sql = executionSql,
+            protectedSourceIds = protectedSourceIds,
             preExecutionCheck = preExecutionCheck,
             onExecuted = onExecuted,
             onFailure = { failure ->
