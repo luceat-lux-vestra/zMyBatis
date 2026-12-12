@@ -10,11 +10,39 @@ import jdk.jfr.consumer.RecordingFile
  * Diagnostic-only JFR file-write tracing in the disposable Starter IDE process.
  * No shipping plugin hook, global autosave setting or raw recording publication.
  */
-internal class MapperSaveTrace(private val pid: String, mapper: Path) {
+internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path) {
     private data class Phase(val name: String, val begin: Instant, val end: Instant)
     private val phases = mutableListOf<Phase>()
     private val target = mapper.toAbsolutePath().normalize()
     private val runnerJcmd = Path.of(System.getProperty("java.home"), "bin", "jcmd")
+    private val config = configDir.toAbsolutePath().normalize()
+    private val wrapper = ProcessHandle.of(wrapperPid.toLong()).orElseThrow()
+    private val pid = resolveIdePid()
+
+    // Starter's process ID can identify xvfb-run rather than the IDE JVM.
+    // AppStarter logs its actual JVM PID in this fixture's isolated log.
+    // Require both unique log identity and ownership by the live Starter tree.
+    private fun resolveIdePid(): String {
+        val log = config.parent.resolve("log/idea.log")
+        val pidLine = Regex("""#c\.i\.p\.i\.b\.AppStarter - PID: ([0-9]+)\s*$""")
+        val candidates = Files.lines(log).use { lines ->
+            lines.map { pidLine.find(it)?.groupValues?.get(1) }
+                .filter { it != null }.distinct().toList()
+        }
+        val actual = checkNotNull(candidates.singleOrNull()) {
+            "expected one JVM PID in owned IDE startup log; count=${candidates.size}"
+        }
+        checkOwnedJvm(actual)
+        println("ZMYBATIS_SAVE_PROBE wrapper_pid=${wrapper.pid()} ide_pid=$actual")
+        return actual
+    }
+
+    private fun checkOwnedJvm(actual: String) {
+        val process = ProcessHandle.of(actual.toLong()).orElseThrow()
+        check(wrapper.isAlive && process.isAlive &&
+            (process == wrapper || wrapper.descendants().use { descendants -> descendants.anyMatch { it == process } })
+        ) { "logged IDE JVM is not a live member of the owned process tree" }
+    }
 
     // The Starter JVM and the IDE's bundled JBR can have different versions.
     // On the Linux runner, derive the latter from the owned process's loaded VM,
@@ -66,6 +94,16 @@ internal class MapperSaveTrace(private val pid: String, mapper: Path) {
                   </event>
                 </configuration>
             """.trimIndent())
+            checkOwnedJvm(pid)
+            // Verify the live JVM owns this exact sandbox before starting JFR.
+            // Do not print the full properties response.
+            val properties = command(jcmd, commandLog, "VM.system_properties")
+            val configuredPath = properties.lineSequence()
+                .singleOrNull { it.startsWith("idea.config.path=") }
+                ?.substringAfter('=')
+                ?.let { Path.of(it).toAbsolutePath().normalize() }
+            check(configuredPath == config) { "live IDE config identity mismatch" }
+            println("ZMYBATIS_SAVE_PROBE ide_config_identity=verified")
             val startResponse = command(jcmd, commandLog, "JFR.start", "name=zmybatis_save_probe", "settings=$settings", "maxsize=64m")
             started = startResponse.contains("Started recording")
             val status = command(jcmd, commandLog, "JFR.check", "name=zmybatis_save_probe")
@@ -118,7 +156,8 @@ internal class MapperSaveTrace(private val pid: String, mapper: Path) {
         }
         val response = Files.readString(log)
         check(process.exitValue() == 0) {
-            "jcmd diagnostic failed: ${args.first()} exit=${process.exitValue()} response=${safeResponse(response)}"
+            val detail = if (args.first() == "VM.system_properties") "<properties withheld>" else safeResponse(response)
+            "jcmd diagnostic failed: ${args.first()} exit=${process.exitValue()} response=$detail"
         }
         return response
     }

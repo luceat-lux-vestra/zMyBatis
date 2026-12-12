@@ -212,7 +212,7 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path) {
 }
 
 /** #592 diagnostic candidate only. Preserve the original strict dirty/disk contract. */
-internal fun Driver.diagnoseUnsavedCustomerSave(projectDir: Path, data: CustomerJourneyData, idePid: String) {
+internal fun Driver.diagnoseUnsavedCustomerSave(projectDir: Path, data: CustomerJourneyData, wrapperPid: String, configDir: Path) {
     val path = projectDir.resolve(CUSTOMER_MAPPER)
     val original = Files.readString(path)
     val editedSql = "$CUSTOMER_SQL WHERE id = 2"
@@ -223,7 +223,7 @@ internal fun Driver.diagnoseUnsavedCustomerSave(projectDir: Path, data: Customer
     val expected = data.rows().filter { it.first() == "2" }
     assertEquals(listOf(listOf("2", "bob_next_next")), expected)
 
-    val trace = MapperSaveTrace(idePid, path)
+    val trace = MapperSaveTrace(wrapperPid, path, configDir)
     fun assertDirty(stage: String): SavedCustomerEditorState {
         val state = savedCustomerEditorState(projectDir)
         println("ZMYBATIS_SAVE_PROBE stage=$stage dirty=${state.unsaved} original_disk=${state.diskText == original} edited_disk=${state.diskText == edited}")
