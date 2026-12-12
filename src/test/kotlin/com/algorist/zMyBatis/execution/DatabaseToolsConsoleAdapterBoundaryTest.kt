@@ -107,6 +107,24 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         assertFalse(adapter.contains("endSelection("))
     }
 
+    @Test
+    fun `source isolation governs discovery cached reuse delivery and write boundary`() {
+        val adapter = source("src/main/kotlin/com/algorist/zMyBatis/execution/DatabaseToolsConsoleAdapter.kt")
+        val delivery = source("src/main/kotlin/com/algorist/zMyBatis/execution/LeapExecutionDeliveryCoordinator.kt")
+        val backend = source("src/main/kotlin/com/algorist/zMyBatis/execution/NativeConsoleSqlTextBackend.kt")
+
+        assertTrue(delivery.contains("protectedSourceIds = authority.sourceRevisions.keys"))
+        assertTrue(backend.contains("protectedSourceIds = protectedSourceIds"))
+        assertTrue(adapter.contains(".filter { console -> isEligibleConsole(console, protectedSourceIds) }"))
+        assertTrue(adapter.contains("?.takeIf { isEligibleConsole(it, protectedSourceIds) }"))
+        val acquisition = adapter.substringAfter("fun deliver(").substringBefore("fun createAndDeliver(")
+        assertTrue(acquisition.indexOf("!isEligibleConsole(console, protectedSourceIds)") in
+            0 until acquisition.indexOf("switchSchemaOnConsole(console, schema)"))
+        val write = adapter.substringAfter("WriteCommandAction.runWriteCommandAction(project, \"zMyBatis: Inject SQL\"")
+        assertTrue(write.indexOf("if (surfaceStillIsolated())") in 0 until write.indexOf("consoleDoc.setText(sql)"))
+        assertTrue(adapter.contains("consoleEditor.document === consoleDoc"))
+    }
+
     private fun source(relativePath: String): String =
         Files.readString(repositoryRoot().resolve(relativePath))
 

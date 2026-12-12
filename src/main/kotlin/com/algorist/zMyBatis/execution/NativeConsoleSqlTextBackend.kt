@@ -1,5 +1,6 @@
 package com.algorist.zMyBatis.execution
 
+import com.algorist.zMyBatis.core.source.SourceFileId
 import com.intellij.database.console.JdbcConsole
 
 internal sealed interface NativeConsoleSqlTextFailure {
@@ -20,6 +21,7 @@ internal class NativeConsoleSqlTextBackend(
     fun execute(
         console: JdbcConsole,
         executionSql: String,
+        protectedSourceIds: Set<SourceFileId>,
         preExecutionCheck: () -> Boolean,
         onExecuted: () -> Unit,
         onFailure: (NativeConsoleSqlTextFailure) -> Unit,
@@ -28,6 +30,7 @@ internal class NativeConsoleSqlTextBackend(
         consoleAdapter.executeSql(
             console = console,
             sql = executionSql,
+            protectedSourceIds = protectedSourceIds,
             preExecutionCheck = preExecutionCheck,
             onExecuted = onExecuted,
             onFailure = { failure ->
