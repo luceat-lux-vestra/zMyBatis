@@ -14,6 +14,7 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.fileTypes.LanguageFileType
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiLanguageInjectionHost
@@ -77,50 +78,56 @@ class NativeConsoleSurfaceProjectFixtureTest : LightJavaCodeInsightFixtureTestCa
         val sqlType = FileTypeManager.getInstance().getFileTypeByExtension("sql") as LanguageFileType
         val sql = "SELECT * FROM customers"
         val injectionManager = InjectedLanguageManager.getInstance(project)
-        injectionManager.registerMultiHostInjector(object : MultiHostInjector {
-            override fun elementsToInjectIn(): List<Class<out PsiElement>> =
-                listOf(PsiLiteralExpression::class.java)
+        // The light fixture checks for registered injectors before disposing its test root.
+        val injectorLifetime = Disposer.newDisposable("zMyBatis SQL injection fixture")
+        try {
+            injectionManager.registerMultiHostInjector(object : MultiHostInjector {
+                override fun elementsToInjectIn(): List<Class<out PsiElement>> =
+                    listOf(PsiLiteralExpression::class.java)
 
-            override fun getLanguagesToInject(registrar: MultiHostRegistrar, context: PsiElement) {
-                val host = context as? PsiLanguageInjectionHost ?: return
-                if (host.text != "\"$sql\"") return
-                registrar.startInjecting(sqlType.language)
-                    .addPlace(null, null, host, TextRange(1, host.textLength - 1))
-                    .doneInjecting()
-            }
-        }, testRootDisposable)
+                override fun getLanguagesToInject(registrar: MultiHostRegistrar, context: PsiElement) {
+                    val host = context as? PsiLanguageInjectionHost ?: return
+                    if (host.text != "\"$sql\"") return
+                    registrar.startInjecting(sqlType.language)
+                        .addPlace(null, null, host, TextRange(1, host.textLength - 1))
+                        .doneInjecting()
+                }
+            }, injectorLifetime)
 
-        val mapper = myFixture.addFileToProject(
-            "fixture/InjectionMapper.java",
-            """package fixture; interface InjectionMapper { String SQL = "$sql"; }""",
-        )
-        myFixture.configureFromExistingVirtualFile(mapper.virtualFile)
-        val editor = myFixture.editor
-        val document = editor.document
-        val offset = document.text.indexOf(sql)
-        assertTrue(offset >= 0)
-        editor.caretModel.moveToOffset(offset)
-        editor.selectionModel.setSelection(offset, offset + sql.length)
-        val capture = ActiveEditorSourceSnapshotAdapter.capture(editor) as ActiveEditorSourceCaptureResult.Captured
-        val snapshot = capture.capture.snapshot
-        val selectionStart = editor.selectionModel.selectionStart
-        val selectionEnd = editor.selectionModel.selectionEnd
-        val injected = requireNotNull(injectionManager.findInjectedElementAt(mapper, offset + 1)).containingFile
-        val window = requireNotNull(injected.viewProvider.document)
-        assertTrue(injectionManager.isInjectedFragment(injected))
-        assertTrue(window is DocumentWindow)
-        assertSame(mapper, injectionManager.getTopLevelFile(injected))
-        assertEquals(sql, window.text)
+            val mapper = myFixture.addFileToProject(
+                "fixture/InjectionMapper.java",
+                """package fixture; interface InjectionMapper { String SQL = "$sql"; }""",
+            )
+            myFixture.configureFromExistingVirtualFile(mapper.virtualFile)
+            val editor = myFixture.editor
+            val document = editor.document
+            val offset = document.text.indexOf(sql)
+            assertTrue(offset >= 0)
+            editor.caretModel.moveToOffset(offset)
+            editor.selectionModel.setSelection(offset, offset + sql.length)
+            val capture = ActiveEditorSourceSnapshotAdapter.capture(editor) as ActiveEditorSourceCaptureResult.Captured
+            val snapshot = capture.capture.snapshot
+            val selectionStart = editor.selectionModel.selectionStart
+            val selectionEnd = editor.selectionModel.selectionEnd
+            val injected = requireNotNull(injectionManager.findInjectedElementAt(mapper, offset + 1)).containingFile
+            val window = requireNotNull(injected.viewProvider.document)
+            assertTrue(injectionManager.isInjectedFragment(injected))
+            assertTrue(window is DocumentWindow)
+            assertSame(mapper, injectionManager.getTopLevelFile(injected))
+            assertEquals(sql, window.text)
 
-        // Even with no protected source IDs, the actual injected PSI/document cannot be used.
-        assertFalse(isStandaloneSqlConsoleSurface(injected, window, emptySet()))
-        assertFalse(isStandaloneSqlConsoleSurface(injected, window, setOf(snapshot.fileId)))
-        assertEquals(snapshot.content, document.text)
-        assertEquals(snapshot.revision, SourceRevision("document:${document.modificationStamp}"))
-        assertEquals(capture.capture.caretOffset, editor.caretModel.offset)
-        assertEquals(selectionStart, editor.selectionModel.selectionStart)
-        assertEquals(selectionEnd, editor.selectionModel.selectionEnd)
-        assertSame(SourceGraphRevalidationResult.Current, StatementSourceGraphRevalidator.revalidateSnapshots(listOf(snapshot)))
+            // Even with no protected source IDs, the actual injected PSI/document cannot be used.
+            assertFalse(isStandaloneSqlConsoleSurface(injected, window, emptySet()))
+            assertFalse(isStandaloneSqlConsoleSurface(injected, window, setOf(snapshot.fileId)))
+            assertEquals(snapshot.content, document.text)
+            assertEquals(snapshot.revision, SourceRevision("document:${document.modificationStamp}"))
+            assertEquals(capture.capture.caretOffset, editor.caretModel.offset)
+            assertEquals(selectionStart, editor.selectionModel.selectionStart)
+            assertEquals(selectionEnd, editor.selectionModel.selectionEnd)
+            assertSame(SourceGraphRevalidationResult.Current, StatementSourceGraphRevalidator.revalidateSnapshots(listOf(snapshot)))
+        } finally {
+            Disposer.dispose(injectorLifetime)
+        }
     }
 
     fun testCreatedConsoleUsesRegisteredSqlFileTypeNotFilenameExtension() {

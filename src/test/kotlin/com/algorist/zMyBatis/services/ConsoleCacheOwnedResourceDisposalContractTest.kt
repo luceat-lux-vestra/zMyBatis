@@ -60,7 +60,10 @@ class ConsoleCacheOwnedResourceDisposalContractTest {
         val remembered = acquisition.indexOf("cache.rememberedConsole(resourceKey, it)")
         val mapperMatch = acquisition.indexOf("console.file.virtualFile?.name == mapperName")
         val chooser = acquisition.indexOf("requestConsoleChoice(")
-        val create = acquisition.indexOf("createAndDeliver(sessionDataSource, consoles)")
+        val create = acquisition.indexOf("consoles.isEmpty() -> createAndDeliver(sessionDataSource, allConsoles)")
+        val createFromChooser = acquisition.indexOf("onCreate = { createAndDeliver(sessionDataSource, allConsoles) }")
+        val fullInventory = acquisition.indexOf("val allConsoles = DatabaseSessionManager.getSessions(")
+        val eligibleInventory = acquisition.indexOf("val consoles = allConsoles.filter")
 
         assertTrue("same-source ownership must precede candidate discovery", lease >= 0)
         assertTrue("Database Tools sessions must be discovered after keyed ownership", sessions > lease)
@@ -68,6 +71,8 @@ class ConsoleCacheOwnedResourceDisposalContractTest {
         assertTrue("dynamic mapper-name matching must remain only a reuse heuristic", mapperMatch > remembered)
         assertTrue("ambiguous candidates must route to an explicit chooser", chooser > mapperMatch)
         assertTrue("no-candidate flow must create a console instead of failing", create > mapperMatch)
+        assertTrue("explicit creation must preserve the full name inventory", createFromChooser > chooser)
+        assertTrue("reuse must be restricted to the eligible subset of valid clients", fullInventory >= 0 && eligibleInventory > fullInventory)
 
         assertTrue(adapter.contains("JdbcConsole.newConsole(project)"))
         assertTrue(adapter.contains("cache.putEphemeral(ownershipKey, console, targetId)"))
