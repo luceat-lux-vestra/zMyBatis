@@ -14,6 +14,8 @@ internal sealed interface NativeConsoleSqlTextFailure {
  *
  * Materialization and approval happen before this boundary. This backend receives exactly one
  * immutable executable SQL string and never derives, rewrites or binds values itself.
+ * onExecuted acknowledges return from native dispatch only; it is not a query-success or
+ * visible-result notification. Database Tools owns asynchronous execution and result/error UI.
  */
 internal class NativeConsoleSqlTextBackend(
     private val consoleAdapter: DatabaseToolsConsoleAdapter,

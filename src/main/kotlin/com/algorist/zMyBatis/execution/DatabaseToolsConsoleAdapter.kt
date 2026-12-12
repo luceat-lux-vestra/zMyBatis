@@ -51,6 +51,7 @@ internal sealed interface DatabaseToolsSqlExecutionFailure {
     data object ConsoleUnavailable : DatabaseToolsSqlExecutionFailure
     data object ConsoleSurfaceUnsafe : DatabaseToolsSqlExecutionFailure
     data object EditorUnavailable : DatabaseToolsSqlExecutionFailure
+    data object BlankSql : DatabaseToolsSqlExecutionFailure
     data object ScriptModelUnavailable : DatabaseToolsSqlExecutionFailure
     data object ExecutionFailed : DatabaseToolsSqlExecutionFailure
 }
@@ -473,8 +474,8 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             return
         }
         if (sql.isBlank()) {
-            LOG.warn("zMyBatis: SQL is blank, skipping execution")
-            finish()
+            LOG.warn("zMyBatis: native execution refused (reason=blank-sql)")
+            fail(DatabaseToolsSqlExecutionFailure.BlankSql)
             return
         }
 
@@ -668,6 +669,8 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
 
             LOG.info("zMyBatis: executing prepared artifact on console")
             JdbcConsoleProvider.doRunQueryInConsole(console, info)
+            // This callback acknowledges native dispatch, not asynchronous DB completion
+            // or result-grid presentation. Database Tools owns those terminal outcomes.
             onExecuted()
         } catch (ex: ProcessCanceledException) {
             restoreAfterMutation()

@@ -54,6 +54,40 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
         }
     }
 
+    fun testBlankSqlRefusesWithoutConsoleMutationAndFinishesOnce() {
+        val console = newConsole()
+        val lifetime = Disposer.newCheckedDisposable(console)
+        try {
+            assertTrue(console.isValid)
+            val original = console.document.text
+            val revision = console.document.modificationStamp
+            val adapter = DatabaseToolsConsoleAdapter.getInstance(project)
+
+            for (sql in listOf("", " \t\n")) {
+                val events = mutableListOf<String>()
+                val failures = mutableListOf<DatabaseToolsSqlExecutionFailure>()
+                adapter.executeSql(
+                    console = console,
+                    sql = sql,
+                    protectedSourceIds = emptySet(),
+                    preExecutionCheck = { true },
+                    onExecuted = { events.add("dispatched") },
+                    onFailure = { failure ->
+                        failures.add(failure)
+                        events.add("failed")
+                    },
+                    onFinished = { events.add("finished") },
+                )
+                assertEquals(listOf(DatabaseToolsSqlExecutionFailure.BlankSql), failures)
+                assertEquals(listOf("failed", "finished"), events)
+                assertEquals(original, console.document.text)
+                assertEquals(revision, console.document.modificationStamp)
+            }
+        } finally {
+            if (!lifetime.isDisposed) Disposer.dispose(console)
+        }
+    }
+
     fun testInvalidConsoleStillDisposesOwnedChildrenWhenEvicted() {
         val cache = newIsolatedCache()
         val console = newConsole()

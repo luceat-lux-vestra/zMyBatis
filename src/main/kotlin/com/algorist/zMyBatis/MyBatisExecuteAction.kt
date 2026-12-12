@@ -176,6 +176,10 @@ internal fun nativeExecutionDiagnostic(failure: NativeConsoleSqlTextFailure): Na
                 "console-editor-unavailable",
                 "The Database Tools console editor is unavailable. No SQL was dispatched.",
             )
+            DatabaseToolsSqlExecutionFailure.BlankSql -> NativeExecutionDiagnostic(
+                "blank-sql",
+                "The approved SQL artifact is empty or whitespace-only. No SQL was dispatched.",
+            )
             DatabaseToolsSqlExecutionFailure.ScriptModelUnavailable -> NativeExecutionDiagnostic(
                 "script-model-unavailable",
                 "Database Tools could not prepare its native SQL script model. No SQL was dispatched.",
