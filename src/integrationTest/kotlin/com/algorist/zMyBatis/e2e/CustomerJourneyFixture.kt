@@ -6,6 +6,7 @@ import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.model.RemoteMouseButton
 import com.intellij.driver.sdk.Document
 import com.intellij.driver.sdk.FileEditorManager
+import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.openFile
 import com.intellij.driver.sdk.singleProject
 import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
@@ -208,4 +209,108 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path) {
         paths.filter { Files.isRegularFile(it) }.toList().map { Files.readString(it, Charsets.ISO_8859_1) }
     }
     assertTrue(contents.any { CUSTOMER_SQL in it }, "literal customer SQL must enter native Database Tools history")
+}
+
+/** #592 diagnostic candidate only. Preserve the original strict dirty/disk contract. */
+internal fun Driver.diagnoseUnsavedCustomerSave(projectDir: Path, data: CustomerJourneyData, idePid: String) {
+    val path = projectDir.resolve(CUSTOMER_MAPPER)
+    val original = Files.readString(path)
+    val editedSql = "$CUSTOMER_SQL WHERE id = 2"
+    val edited = original.replace(CUSTOMER_SQL, editedSql)
+    check(edited != original)
+    val editor = ui.codeEditorForFile(CUSTOMER_MAPPER)
+    data.advanceNames()
+    val expected = data.rows().filter { it.first() == "2" }
+    assertEquals(listOf(listOf("2", "bob_next_next")), expected)
+
+    val trace = MapperSaveTrace(idePid, path)
+    fun assertDirty(stage: String): SavedCustomerEditorState {
+        val state = savedCustomerEditorState(projectDir)
+        println("ZMYBATIS_SAVE_PROBE stage=$stage dirty=${state.unsaved} original_disk=${state.diskText == original} edited_disk=${state.diskText == edited}")
+        assertTrue(state.unsaved, "$stage: mapper must remain unsaved")
+        assertEquals(original, state.diskText, "$stage: no forced disk save")
+        assertEquals(edited, state.text)
+        return state
+    }
+
+    fun openEditedPreview(stage: String): SavedCustomerEditorState {
+        editor.clickOn(editedSql)
+        editor.clickOn(editedSql, RemoteMouseButton.RIGHT)
+        val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
+        assertEquals("Execute (zMyBatis)", item.getText())
+        val before = assertDirty(stage)
+        item.click()
+        waitFor("edited customer preview or explicit refusal", timeout = 30.seconds) {
+            customerFailureVisible() || ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']")
+        }
+        assertFalse(customerFailureVisible())
+        ui.dialog(title = CUSTOMER_PREVIEW) {
+            assertEquals(editedSql, textArea().text.trim())
+        }
+        assertDirty("preview_open")
+        return before
+    }
+
+    var primary: Throwable? = null
+    try {
+        trace.record {
+            trace.phase("edit") {
+                editor.text = edited
+                assertDirty("after_edit")
+            }
+            trace.phase("idle") {
+                // An intentional observation window for the idle-save control,
+                // never a delay used to infer action completion.
+                Thread.sleep(10_000)
+                assertDirty("after_idle")
+            }
+            val beforeCancel = trace.phase("cancel_prepare") {
+                assertEquals(0, exactCustomerGridCount(expected))
+                openEditedPreview("before_cancel")
+            }
+            trace.phase("cancel_preview") {
+                ui.dialog(title = CUSTOMER_PREVIEW) { button("Cancel").click() }
+                ui.waitForNoOpenedDialogs()
+                assertEquals(0, exactCustomerGridCount(expected))
+                assertEquals(beforeCancel, assertDirty("after_cancel"))
+            }
+            val beforeDispatch = trace.phase("dispatch_prepare") {
+                openEditedPreview("before_execute")
+            }
+            trace.phase("dispatch_approved") {
+                ui.dialog(title = CUSTOMER_PREVIEW) { button("Execute").click() }
+                waitFor("fresh edited customer grid or refusal", timeout = 2.minutes) {
+                    customerFailureVisible() || try {
+                        exactCustomerGridCount(expected) == 1
+                    } catch (_: com.intellij.driver.sdk.WaitForException) {
+                        false
+                    }
+                }
+                assertFalse(customerFailureVisible())
+                assertEquals(1, exactCustomerGridCount(expected))
+                ui.waitForNoOpenedDialogs()
+                assertEquals(beforeDispatch, assertDirty("after_dispatch"))
+            }
+            trace.phase("explicit_save_control") {
+                // Only after preservation has been proven, deliberately save
+                // the disposable mapper to calibrate the file-write observation.
+                invokeAction("SaveAll")
+                waitFor("explicit save control changes the disposable disk", timeout = 30.seconds) {
+                    !savedCustomerEditorState(projectDir).unsaved && Files.readString(path) == edited
+                }
+                println("ZMYBATIS_SAVE_PROBE explicit_save_control=verified")
+            }
+        }
+    } catch (failure: Throwable) {
+        primary = failure
+        throw failure
+    } finally {
+        // Collect the trace before restoring the disposable editor. Cleanup
+        // must not contaminate diagnostic windows or mask the first failure.
+        try {
+            editor.text = original
+        } catch (cleanupFailure: Throwable) {
+            if (primary != null) primary.addSuppressed(cleanupFailure) else throw cleanupFailure
+        }
+    }
 }
