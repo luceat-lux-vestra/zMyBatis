@@ -254,6 +254,47 @@ internal fun Driver.diagnoseUnsavedCustomerSave(projectDir: Path, data: Customer
     var primary: Throwable? = null
     try {
         trace.record {
+            // Native Go to Line is also a project-owned DialogWrapper(project, true)
+            // in this IDE build. Cancel it without invoking any zMyBatis action.
+            // Treat saving as an observed control outcome, not a product PASS.
+            trace.phase("native_control_edit") {
+                editor.text = edited
+                assertDirty("native_control_after_edit")
+                editor.clickOn(editedSql)
+            }
+            trace.phase("native_control_idle") {
+                Thread.sleep(10_000)
+                assertDirty("native_control_after_idle")
+            }
+            trace.phase("native_control_open") {
+                invokeAction("GotoLine", now = false)
+                waitFor("native Go to Line dialog", timeout = 30.seconds) {
+                    ui.isDialogOpened("//div[@title='Go to Line:Column']")
+                }
+                assertDirty("native_control_open")
+            }
+            trace.phase("native_control_cancel") {
+                ui.dialog(title = "Go to Line:Column") { button("Cancel").click() }
+                ui.waitForNoOpenedDialogs()
+                assertEquals(0, exactCustomerGridCount(expected))
+                val state = savedCustomerEditorState(projectDir)
+                assertEquals(edited, state.text)
+                check(state.diskText == original || state.diskText == edited) {
+                    "native control produced unexpected disk content"
+                }
+                println("ZMYBATIS_SAVE_PROBE native_control_cancel dirty=${state.unsaved} original_disk=${state.diskText == original} edited_disk=${state.diskText == edited}")
+            }
+            trace.phase("native_control_reset") {
+                // Reset only the disposable mapper to the verified original
+                // saved baseline before running the unchanged RED assertion.
+                editor.text = original
+                invokeAction("SaveAll")
+                waitFor("restore original saved mapper after native control", timeout = 30.seconds) {
+                    val state = savedCustomerEditorState(projectDir)
+                    !state.unsaved && state.text == original && state.diskText == original
+                }
+                println("ZMYBATIS_SAVE_PROBE native_control_reset=verified")
+            }
             trace.phase("edit") {
                 editor.text = edited
                 assertDirty("after_edit")

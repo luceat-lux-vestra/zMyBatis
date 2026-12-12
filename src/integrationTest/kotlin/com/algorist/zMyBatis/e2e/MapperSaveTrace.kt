@@ -99,7 +99,7 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                     <setting name="enabled">true</setting>
                     <setting name="threshold">0 ms</setting>
                     <setting name="stackTrace">true</setting>
-                    <setting name="filter">com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveAllDocuments;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveAllDocumentsLater;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocuments;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocument;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocumentAsIs;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::doSaveDocument</setting>
+                    <setting name="filter">com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveAllDocuments;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveAllDocumentsLater;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocuments;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocument;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocumentAsIs;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::doSaveDocument;com.intellij.configurationStore.SaveAndSyncHandlerImpl::saveDocumentsInBackgroundWriteAction</setting>
                   </event>
                 </configuration>
             """.trimIndent())
