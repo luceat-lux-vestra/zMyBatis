@@ -4,6 +4,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import jdk.jfr.consumer.RecordedEvent
+import jdk.jfr.consumer.RecordedMethod
 import jdk.jfr.consumer.RecordingFile
 
 /**
@@ -64,12 +66,13 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
 
     fun <T> phase(name: String, body: () -> T): T {
         val begin = Instant.now()
-        println("ZMYBATIS_SAVE_PROBE phase=$name boundary=begin")
+        println("ZMYBATIS_SAVE_PROBE phase=$name boundary=begin instant=$begin")
         try {
             return body()
         } finally {
-            phases.add(Phase(name, begin, Instant.now()))
-            println("ZMYBATIS_SAVE_PROBE phase=$name boundary=end")
+            val end = Instant.now()
+            phases.add(Phase(name, begin, end))
+            println("ZMYBATIS_SAVE_PROBE phase=$name boundary=end instant=$end")
         }
     }
 
@@ -86,11 +89,17 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         try {
             Files.writeString(settings, """
                 <?xml version="1.0" encoding="UTF-8"?>
-                <configuration version="2.0" label="Mapper write diagnostic" description="File write stacks only" provider="zMyBatis">
+                <configuration version="2.0" label="Mapper write diagnostic" description="Save request and file write stacks" provider="zMyBatis">
                   <event name="jdk.FileWrite">
                     <setting name="enabled">true</setting>
                     <setting name="threshold">0 ms</setting>
                     <setting name="stackTrace">true</setting>
+                  </event>
+                  <event name="jdk.MethodTrace">
+                    <setting name="enabled">true</setting>
+                    <setting name="threshold">0 ms</setting>
+                    <setting name="stackTrace">true</setting>
+                    <setting name="filter">com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveAllDocuments;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveAllDocumentsLater;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocuments;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocument;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocumentAsIs;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::doSaveDocument</setting>
                   </event>
                 </configuration>
             """.trimIndent())
@@ -169,28 +178,52 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
             .replace(Regex("""\s+"""), " ")
             .take(1200)
 
+    private fun phaseOf(event: RecordedEvent): String =
+        phases.firstOrNull { !event.startTime.isBefore(it.begin) && !event.startTime.isAfter(it.end) }?.name
+            ?: "between_phases"
+
+    private fun printStack(event: RecordedEvent) {
+        val stack = event.stackTrace
+        println("ZMYBATIS_SAVE_PROBE stack_present=${stack != null} truncated=${stack?.isTruncated}")
+        stack?.frames?.forEach { frame ->
+            println("ZMYBATIS_SAVE_PROBE frame=${frame.method.type.name}.${frame.method.name}:${frame.lineNumber}")
+        }
+    }
+
     private fun report(file: Path) {
-        val counts = mutableMapOf<String, Int>()
+        val writes = mutableMapOf<String, Int>()
+        val requests = mutableMapOf<String, Int>()
         RecordingFile(file).use { recording ->
+            println("ZMYBATIS_SAVE_PROBE method_trace_event_available=${recording.readEventTypes().any { it.name == "jdk.MethodTrace" }}")
             while (recording.hasMoreEvents()) {
                 val event = recording.readEvent()
-                if (event.eventType.name != "jdk.FileWrite") continue
-                val path = event.getString("path")?.let { runCatching { Path.of(it).toAbsolutePath().normalize() }.getOrNull() }
-                    ?: continue
-                // Include common safe-write temporary siblings, not arbitrary IDE writes.
-                if (path.parent != target.parent || !path.fileName.toString().startsWith(target.fileName.toString())) continue
-                val phase = phases.firstOrNull { !event.startTime.isBefore(it.begin) && !event.startTime.isAfter(it.end) }?.name
-                    ?: "between_phases"
-                counts[phase] = (counts[phase] ?: 0) + 1
-                val stack = event.stackTrace
-                println("ZMYBATIS_SAVE_PROBE file_write phase=$phase exact_path=${path == target} stack_present=${stack != null} truncated=${stack?.isTruncated}")
-                stack?.frames?.forEach { frame ->
-                    println("ZMYBATIS_SAVE_PROBE frame=${frame.method.type.name}.${frame.method.name}:${frame.lineNumber}")
+                val phase = phaseOf(event)
+                when (event.eventType.name) {
+                    "jdk.MethodTrace" -> {
+                        // MethodTrace (JDK 25) captures the save call before
+                        // asynchronous VFS writes. It does not expose arguments
+                        // or prove that a particular request saved our mapper.
+                        val method = event.getValue<RecordedMethod>("method")
+                        requests[phase] = (requests[phase] ?: 0) + 1
+                        println("ZMYBATIS_SAVE_PROBE save_method phase=$phase method=${method.type.name}.${method.name} start=${event.startTime} end=${event.endTime}")
+                        printStack(event)
+                    }
+                    "jdk.FileWrite" -> {
+                        val path = event.getString("path")?.let {
+                            runCatching { Path.of(it).toAbsolutePath().normalize() }.getOrNull()
+                        } ?: continue
+                        // Include common safe-write temporary siblings, not arbitrary IDE writes.
+                        if (path.parent != target.parent || !path.fileName.toString().startsWith(target.fileName.toString())) continue
+                        writes[phase] = (writes[phase] ?: 0) + 1
+                        println("ZMYBATIS_SAVE_PROBE file_write phase=$phase exact_path=${path == target} start=${event.startTime} end=${event.endTime}")
+                        printStack(event)
+                    }
                 }
             }
         }
-        println("ZMYBATIS_SAVE_PROBE file_write_counts=$counts")
-        // No matching event does not prove absence of saving: temp naming, native
-        // writes and async VFS boundaries may escape this observation surface.
+        println("ZMYBATIS_SAVE_PROBE save_method_counts=$requests")
+        println("ZMYBATIS_SAVE_PROBE file_write_counts=$writes")
+        // Missing events do not establish no save: method support, filter
+        // matching, temp naming, native writes and async boundaries matter.
     }
 }
