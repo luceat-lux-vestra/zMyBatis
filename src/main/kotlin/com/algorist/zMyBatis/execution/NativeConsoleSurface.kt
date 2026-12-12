@@ -29,8 +29,11 @@ internal fun isStandaloneSqlConsoleSurface(
     val provider = consoleFile.viewProvider
     val virtualFile = provider.virtualFile
     if (!virtualFile.isValid || virtualFile.isDirectory ||
-        virtualFile.fileType != FileTypeManager.getInstance().getFileTypeByExtension("sql") ||
-        SourceFileId("vfs:${virtualFile.url}") in protectedSourceIds ||
+        virtualFile.fileType != FileTypeManager.getInstance().getFileTypeByExtension("sql")
+    ) {
+        return@compute false
+    }
+    if (SourceFileId("vfs:${virtualFile.url}") in protectedSourceIds ||
         provider.document !== consoleDocument
     ) {
         return@compute false

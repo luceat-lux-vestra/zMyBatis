@@ -183,7 +183,12 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             if (remember && targetId != null) {
                 cache.rememberConsole(resourceKey, targetId, console)
             }
-            onConsoleReady(console, releaseAll)
+            try {
+                onConsoleReady(console, releaseAll)
+            } catch (failure: Throwable) {
+                releaseAll()
+                throw failure
+            }
         }
 
         fun createAndDeliver(
@@ -214,13 +219,14 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 return
             }
 
-            val consoles = DatabaseSessionManager.getSessions(project, sessionDataSource)
+            val allConsoles = DatabaseSessionManager.getSessions(project, sessionDataSource)
                 .asSequence()
                 .flatMap { session -> session.clients.asSequence() }
                 .filterIsInstance<JdbcConsole>()
-                .filter { console -> isEligibleConsole(console, protectedSourceIds) }
+                .filter { console -> console.isValid }
                 .distinct()
                 .toList()
+            val consoles = allConsoles.filter { console -> isEligibleConsole(console, protectedSourceIds) }
 
             targetId
                 ?.let { cache.rememberedConsole(resourceKey, it) }
@@ -245,7 +251,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                     deliver(consoles.single())
                     LOG.info("zMyBatis: sole Database Tools console reused")
                 }
-                consoles.isEmpty() -> createAndDeliver(sessionDataSource, consoles)
+                consoles.isEmpty() -> createAndDeliver(sessionDataSource, allConsoles)
                 else -> {
                     if (dataContext == null) {
                         fail(DatabaseToolsConsoleAcquisitionFailure.ConsoleSelectionUnavailable)
@@ -255,7 +261,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                         consoles = consoles,
                         dataContext = dataContext,
                         onSelected = { selected -> deliver(selected) },
-                        onCreate = { createAndDeliver(sessionDataSource, consoles) },
+                        onCreate = { createAndDeliver(sessionDataSource, allConsoles) },
                         onCancelled = ::cancel,
                         onFailure = {
                             fail(DatabaseToolsConsoleAcquisitionFailure.ConsoleSelectionUnavailable)

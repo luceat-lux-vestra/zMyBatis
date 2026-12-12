@@ -487,7 +487,7 @@ jobs:
 
       - name: Qodana - Code Inspection
         if: ${{ needs.qodanaScope.outputs.qodana_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-        uses: JetBrains/qodana-action@aa698739cd4b8204ad53291bea7e16cd75da3c9f # v2026.3.1
+        uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
         with:
           args: --fail-threshold 0
           # PRs may restore a trusted main cache only for an identical build-input family.
@@ -729,7 +729,7 @@ jobs:
 
       - name: Initialize PR-only CodeQL runtime
         if: ${{ steps.codeql-runtime-scope.outputs.required == 'true' }}
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: actions
           build-mode: none
@@ -737,7 +737,7 @@ jobs:
       - name: Analyze PR-only CodeQL runtime without upload
         id: codeql-runtime-analyze
         if: ${{ steps.codeql-runtime-scope.outputs.required == 'true' }}
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/language:actions"
           upload: never

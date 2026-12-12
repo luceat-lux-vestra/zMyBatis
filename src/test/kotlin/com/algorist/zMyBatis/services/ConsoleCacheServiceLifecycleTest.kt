@@ -3,9 +3,11 @@ package com.algorist.zMyBatis.services
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
 import com.algorist.zMyBatis.core.execution.StableDataSourceId
+import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.execution.DatabaseToolsConsoleAcquisitionFailure
 import com.algorist.zMyBatis.execution.DatabaseToolsConsoleAdapter
 import com.algorist.zMyBatis.execution.DatabaseToolsSqlExecutionFailure
+import com.algorist.zMyBatis.execution.isStandaloneSqlConsoleSurface
 import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.session.DatabaseSessionManager
 import com.intellij.database.dataSource.LocalDataSource
@@ -38,7 +40,12 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             var failure: DatabaseToolsSqlExecutionFailure? = null
             var executed = false
             DatabaseToolsConsoleAdapter.getInstance(project).executeSql(
-                console, "SELECT 1", { true }, { executed = true }, { failure = it },
+                console = console,
+                sql = "SELECT 1",
+                protectedSourceIds = emptySet(),
+                preExecutionCheck = { true },
+                onExecuted = { executed = true },
+                onFailure = { failure = it },
             )
             assertEquals(DatabaseToolsSqlExecutionFailure.ConsoleUnavailable, failure)
             assertFalse("a disposed console must never execute", executed)
@@ -89,6 +96,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 dataSource = dataSource,
                 schema = null,
                 resourceKey = key,
+                protectedSourceIds = setOf(SourceFileId(key)),
                 onConsoleReady = { console, release ->
                     first = console
                     firstRelease = release
@@ -97,6 +105,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             )
             assertNull(failure)
             assertSame("shipping acquisition must borrow the existing Database Tools console", existing, first)
+            assertTrue(isStandaloneSqlConsoleSurface(existing.file, existing.document, setOf(SourceFileId(key))))
             assertFalse("zMyBatis must not dispose a borrowed console", lifetime.isDisposed)
             assertNull("borrowed Database Tools consoles must not enter the zMyBatis resource cache", cache.get(key))
 
@@ -105,6 +114,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 dataSource = dataSource,
                 schema = null,
                 resourceKey = key,
+                protectedSourceIds = setOf(SourceFileId(key)),
                 onConsoleReady = { console, release ->
                     overlapping = console
                     release()
@@ -123,6 +133,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 dataSource = dataSource,
                 schema = null,
                 resourceKey = key,
+                protectedSourceIds = setOf(SourceFileId(key)),
                 onConsoleReady = { console, release ->
                     reused = console
                     release()
@@ -157,6 +168,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 dataSource = dataSource,
                 schema = null,
                 resourceKey = firstKey,
+                protectedSourceIds = setOf(SourceFileId(firstKey)),
                 onConsoleReady = { console, release ->
                     assertSame(existing, console)
                     firstRelease = release
@@ -170,6 +182,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 dataSource = dataSource,
                 schema = null,
                 resourceKey = secondKey,
+                protectedSourceIds = setOf(SourceFileId(secondKey)),
                 onConsoleReady = { _, release ->
                     secondDelivered = true
                     release()
@@ -188,6 +201,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 dataSource = dataSource,
                 schema = null,
                 resourceKey = secondKey,
+                protectedSourceIds = setOf(SourceFileId(secondKey)),
                 onConsoleReady = { console, release ->
                     assertSame(existing, console)
                     release()
@@ -217,6 +231,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             dataSource = dataSource,
             schema = null,
             resourceKey = key,
+            protectedSourceIds = setOf(SourceFileId(key)),
             onConsoleReady = { console, release ->
                 delivered = console
                 release()
@@ -229,6 +244,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             "no-candidate flow must create a usable Database Tools console"
         }
         assertTrue(createdConsole.isValid)
+        assertTrue(isStandaloneSqlConsoleSurface(createdConsole.file, createdConsole.document, setOf(SourceFileId(key))))
         assertEquals("MissingMapper.xml - zMyBatis", createdConsole.file.virtualFile?.name)
         val sessionCandidates = DatabaseSessionManager.getSessions(project, sessionDataSource)
         val attachedSessions = sessionCandidates.filter { session ->
@@ -268,6 +284,99 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
         )
     }
 
+    fun testProtectedRealConsoleIsNotMutatedOrReusedAndStillReservesItsName() {
+        val dataSource = registeredDbDataSource(
+            name = "zMyBatis protected-console fixture",
+            url = "jdbc:h2:mem:zmybatis_protected_console",
+        )
+        val key = "vfs:file:///tmp/zmybatis/ProtectedMapper.xml"
+        val baseName = "ProtectedMapper.xml - zMyBatis"
+        val existing = newConsole(dataSource, baseName)
+        val lifetime = Disposer.newCheckedDisposable(existing)
+        val sourceId = SourceFileId("vfs:" + requireNotNull(existing.file.virtualFile).url)
+        val protectedIds = setOf(SourceFileId(key), sourceId)
+        val original = existing.document.immutableCharSequence.toString()
+        val revision = existing.document.modificationStamp
+        var executed = false
+        var finished = 0
+        var executionFailure: DatabaseToolsSqlExecutionFailure? = null
+        var acquisitionFailure: DatabaseToolsConsoleAcquisitionFailure? = null
+        var created: JdbcConsole? = null
+        val adapter = DatabaseToolsConsoleAdapter.getInstance(project)
+
+        try {
+            assertTrue(isStandaloneSqlConsoleSurface(existing.file, existing.document, emptySet()))
+            adapter.executeSql(
+                console = existing,
+                sql = "SELECT 1",
+                protectedSourceIds = protectedIds,
+                preExecutionCheck = { true },
+                onExecuted = { executed = true },
+                onFailure = { executionFailure = it },
+                onFinished = { finished++ },
+            )
+            assertSame(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe, executionFailure)
+            assertFalse(executed)
+            assertEquals(1, finished)
+            assertEquals(original, existing.document.text)
+            assertEquals(revision, existing.document.modificationStamp)
+
+            adapter.acquireAndDeliverConsole(
+                dataSource = dataSource,
+                schema = null,
+                resourceKey = key,
+                protectedSourceIds = protectedIds,
+                onConsoleReady = { console, release ->
+                    created = console
+                    release()
+                },
+                onFailure = { acquisitionFailure = it },
+            )
+            assertNull(acquisitionFailure)
+            val replacement = requireNotNull(created)
+            assertNotSame(existing, replacement)
+            assertEquals("$baseName (2)", replacement.file.virtualFile?.name)
+            assertTrue(isStandaloneSqlConsoleSurface(replacement.file, replacement.document, protectedIds))
+            assertFalse(lifetime.isDisposed)
+            assertEquals(original, existing.document.text)
+            assertEquals(revision, existing.document.modificationStamp)
+        } finally {
+            created?.takeIf { it !== existing && it.isValid }?.let(Disposer::dispose)
+            if (!lifetime.isDisposed) Disposer.dispose(existing)
+        }
+    }
+
+    fun testUniqueGeneratedNameStillMatchesRegisteredSqlTypeAmongMultipleConsoles() {
+        val dataSource = registeredDbDataSource(
+            name = "zMyBatis named-console fixture",
+            url = "jdbc:h2:mem:zmybatis_named_console",
+        )
+        val key = "vfs:file:///tmp/zmybatis/NamedMapper.xml"
+        val matching = newConsole(dataSource, "NamedMapper.xml - zMyBatis")
+        val other = newConsole(dataSource, "Other.sql")
+        try {
+            var delivered: JdbcConsole? = null
+            var failure: DatabaseToolsConsoleAcquisitionFailure? = null
+            DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(
+                dataSource = dataSource,
+                schema = null,
+                resourceKey = key,
+                protectedSourceIds = setOf(SourceFileId(key)),
+                dataContext = null,
+                onConsoleReady = { console, release ->
+                    delivered = console
+                    release()
+                },
+                onFailure = { failure = it },
+            )
+            assertNull(failure)
+            assertSame(matching, delivered)
+        } finally {
+            if (matching.isValid) Disposer.dispose(matching)
+            if (other.isValid) Disposer.dispose(other)
+        }
+    }
+
     fun testAdapterRequiresChooserContextWhenMultipleExistingConsolesRemainAmbiguous() {
         val dataSource = registeredDbDataSource(
             name = "zMyBatis ambiguous-console fixture",
@@ -286,6 +395,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 dataSource = dataSource,
                 schema = null,
                 resourceKey = key,
+                protectedSourceIds = setOf(SourceFileId(key)),
                 dataContext = null,
                 onConsoleReady = { console, release ->
                     delivered = console
