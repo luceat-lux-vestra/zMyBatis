@@ -167,6 +167,11 @@ internal fun nativeExecutionDiagnostic(failure: NativeConsoleSqlTextFailure): Na
                 "console-unavailable",
                 "The selected Database Tools console is no longer available. No SQL was dispatched.",
             )
+            DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe -> NativeExecutionDiagnostic(
+                "console-surface-unsafe",
+                "The selected console is not isolated from mapper source or is no longer a valid standalone SQL editor. " +
+                    "No SQL was dispatched.",
+            )
             DatabaseToolsSqlExecutionFailure.EditorUnavailable -> NativeExecutionDiagnostic(
                 "console-editor-unavailable",
                 "The Database Tools console editor is unavailable. No SQL was dispatched.",
@@ -267,6 +272,11 @@ private object LeapActionFailurePresenter {
                             title = "zMyBatis: Database Console Unavailable",
                             message = "zMyBatis could not create a Database Tools console for the selected datasource. " +
                                 "Check the datasource/session state and run the mapper again.",
+                        )
+                    consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleSurfaceUnavailable ->
+                        FailurePresentation(
+                            title = "zMyBatis: Database Console Unavailable",
+                            message = "No eligible standalone SQL console could be acquired. No SQL was dispatched.",
                         )
                     consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleSelectionUnavailable ->
                         FailurePresentation(

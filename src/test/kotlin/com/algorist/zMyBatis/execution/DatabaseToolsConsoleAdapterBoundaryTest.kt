@@ -107,6 +107,39 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         assertFalse(adapter.contains("endSelection("))
     }
 
+    @Test
+    fun `source isolation governs discovery cached reuse delivery and write boundary`() {
+        val adapter = source("src/main/kotlin/com/algorist/zMyBatis/execution/DatabaseToolsConsoleAdapter.kt")
+        val delivery = source("src/main/kotlin/com/algorist/zMyBatis/execution/LeapExecutionDeliveryCoordinator.kt")
+        val backend = source("src/main/kotlin/com/algorist/zMyBatis/execution/NativeConsoleSqlTextBackend.kt")
+
+        val acquire = delivery.substringAfter("consoleAdapter.acquireAndDeliverConsole(")
+            .substringBefore("onConsoleReady =")
+        val dispatch = delivery.substringAfter("nativeBackend.execute(")
+            .substringBefore("onFinished =")
+        assertTrue(acquire.contains("protectedSourceIds = authority.sourceRevisions.keys"))
+        assertTrue(dispatch.contains("protectedSourceIds = authority.sourceRevisions.keys"))
+        assertTrue(backend.substringAfter("consoleAdapter.executeSql(").contains("protectedSourceIds = protectedSourceIds"))
+        assertTrue(adapter.contains(".filter { console -> isEligibleConsole(console, protectedSourceIds) }"))
+        assertTrue(adapter.contains("?.takeIf { isEligibleConsole(it, protectedSourceIds) }"))
+        val acquisition = adapter.substringAfter("fun deliver(").substringBefore("fun createAndDeliver(")
+        assertTrue(acquisition.indexOf("!isEligibleConsole(console, protectedSourceIds)") in
+            0 until acquisition.indexOf("switchSchemaOnConsole(console, schema)"))
+        val write = adapter.substringAfter("WriteCommandAction.runWriteCommandAction(project, \"zMyBatis: Inject SQL\"")
+        val guardedMutation = write.substringAfter("if (surfaceStillIsolated()) {")
+            .substringBefore("\n                }")
+        assertTrue(guardedMutation.contains("consoleDoc.setText(sql)"))
+        assertTrue(guardedMutation.contains("consoleEditor.selectionModel.setSelection(0, sql.length)"))
+        assertTrue(guardedMutation.contains("consoleEditor.caretModel.moveToOffset(0)"))
+        assertTrue(guardedMutation.contains("mutationStarted = true"))
+        assertFalse(write.replace(guardedMutation, "").contains("consoleDoc.setText(sql)"))
+        assertFalse(write.replace(guardedMutation, "").contains("consoleEditor.selectionModel.setSelection("))
+        assertFalse(write.replace(guardedMutation, "").contains("consoleEditor.caretModel.moveToOffset("))
+        assertTrue(adapter.contains("consoleEditor.document === consoleDoc"))
+        assertTrue(adapter.contains("consoles.isEmpty() -> createAndDeliver(sessionDataSource, allConsoles)"))
+        assertTrue(adapter.contains("onCreate = { createAndDeliver(sessionDataSource, allConsoles) }"))
+    }
+
     private fun source(relativePath: String): String =
         Files.readString(repositoryRoot().resolve(relativePath))
 

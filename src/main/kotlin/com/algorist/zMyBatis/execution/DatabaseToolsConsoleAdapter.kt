@@ -1,6 +1,7 @@
 package com.algorist.zMyBatis.execution
 
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
+import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.services.ConsoleCacheService
 import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.JdbcConsoleProvider
@@ -42,11 +43,13 @@ internal sealed interface DatabaseToolsConsoleAcquisitionFailure {
     data object SchemaSwitchFailed : DatabaseToolsConsoleAcquisitionFailure
     data object ConsoleCreationFailed : DatabaseToolsConsoleAcquisitionFailure
     data object ConsoleSelectionUnavailable : DatabaseToolsConsoleAcquisitionFailure
+    data object ConsoleSurfaceUnavailable : DatabaseToolsConsoleAcquisitionFailure
 }
 
 internal sealed interface DatabaseToolsSqlExecutionFailure {
     data object InvocationInvalidated : DatabaseToolsSqlExecutionFailure
     data object ConsoleUnavailable : DatabaseToolsSqlExecutionFailure
+    data object ConsoleSurfaceUnsafe : DatabaseToolsSqlExecutionFailure
     data object EditorUnavailable : DatabaseToolsSqlExecutionFailure
     data object ScriptModelUnavailable : DatabaseToolsSqlExecutionFailure
     data object ExecutionFailed : DatabaseToolsSqlExecutionFailure
@@ -74,12 +77,16 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
     private fun isProjectUnavailable(): Boolean =
         project.isDisposed || ConsoleCacheService.getInstance(project).isShuttingDown()
 
+    private fun isEligibleConsole(console: JdbcConsole, protectedSourceIds: Set<SourceFileId>): Boolean =
+        console.isValid && isStandaloneSqlConsoleSurface(console.file, console.document, protectedSourceIds)
+
     @Suppress("TooGenericExceptionCaught")
     fun acquireAndDeliverConsole(
         dataSource: DbDataSource,
         schema: DasNamespace?,
         targetId: ExecutionTargetId? = null,
         resourceKey: String,
+        protectedSourceIds: Set<SourceFileId>,
         dataContext: DataContext? = null,
         onCancelled: () -> Unit = {},
         onConsoleReady: (JdbcConsole, () -> Unit) -> Unit,
@@ -121,8 +128,17 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             remember: Boolean = true,
             createdByZMyBatis: Boolean = false,
         ) {
-            if (isProjectUnavailable() || !console.isValid) {
+            if (isProjectUnavailable()) {
                 releaseSourceLease()
+                if (createdByZMyBatis && console.isValid) Disposer.dispose(console)
+                return
+            }
+            // A Database Tools client may be attached to a mapper or an injected SQL fragment.
+            // It must never be borrowed as a writable standalone query console.
+            if (!isEligibleConsole(console, protectedSourceIds)) {
+                if (createdByZMyBatis && console.isValid) Disposer.dispose(console)
+                LOG.warn("zMyBatis: native console surface unavailable during acquisition")
+                fail(DatabaseToolsConsoleAcquisitionFailure.ConsoleSurfaceUnavailable)
                 return
             }
 
@@ -167,7 +183,12 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             if (remember && targetId != null) {
                 cache.rememberConsole(resourceKey, targetId, console)
             }
-            onConsoleReady(console, releaseAll)
+            try {
+                onConsoleReady(console, releaseAll)
+            } catch (failure: Throwable) {
+                releaseAll()
+                throw failure
+            }
         }
 
         fun createAndDeliver(
@@ -198,16 +219,18 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 return
             }
 
-            val consoles = DatabaseSessionManager.getSessions(project, sessionDataSource)
+            val allConsoles = DatabaseSessionManager.getSessions(project, sessionDataSource)
                 .asSequence()
                 .flatMap { session -> session.clients.asSequence() }
                 .filterIsInstance<JdbcConsole>()
                 .filter { console -> console.isValid }
                 .distinct()
                 .toList()
+            val consoles = allConsoles.filter { console -> isEligibleConsole(console, protectedSourceIds) }
 
             targetId
                 ?.let { cache.rememberedConsole(resourceKey, it) }
+                ?.takeIf { isEligibleConsole(it, protectedSourceIds) }
                 ?.let { remembered ->
                     deliver(remembered)
                     LOG.info("zMyBatis: remembered Database Tools console reused")
@@ -228,7 +251,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                     deliver(consoles.single())
                     LOG.info("zMyBatis: sole Database Tools console reused")
                 }
-                consoles.isEmpty() -> createAndDeliver(sessionDataSource, consoles)
+                consoles.isEmpty() -> createAndDeliver(sessionDataSource, allConsoles)
                 else -> {
                     if (dataContext == null) {
                         fail(DatabaseToolsConsoleAcquisitionFailure.ConsoleSelectionUnavailable)
@@ -238,7 +261,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                         consoles = consoles,
                         dataContext = dataContext,
                         onSelected = { selected -> deliver(selected) },
-                        onCreate = { createAndDeliver(sessionDataSource, consoles) },
+                        onCreate = { createAndDeliver(sessionDataSource, allConsoles) },
                         onCancelled = ::cancel,
                         onFailure = {
                             fail(DatabaseToolsConsoleAcquisitionFailure.ConsoleSelectionUnavailable)
@@ -415,6 +438,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
     fun executeSql(
         console: JdbcConsole,
         sql: String,
+        protectedSourceIds: Set<SourceFileId>,
         preExecutionCheck: () -> Boolean,
         onExecuted: () -> Unit,
         onFailure: (DatabaseToolsSqlExecutionFailure) -> Unit,
@@ -455,6 +479,11 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         }
 
         val consoleDoc = console.document
+        if (!isStandaloneSqlConsoleSurface(console.file, consoleDoc, protectedSourceIds)) {
+            LOG.warn("zMyBatis: unsafe native console surface before editor acquisition")
+            fail(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
+            return
+        }
         val editorFactory = EditorFactory.getInstance()
         val existingEditor = editorFactory.getEditors(consoleDoc, project)
             .firstOrNull { it is EditorEx && !it.isDisposed } as? EditorEx
@@ -464,6 +493,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 console,
                 sql,
                 existingEditor,
+                protectedSourceIds,
                 preExecutionCheck,
                 onExecuted,
                 onFailure,
@@ -493,6 +523,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 console,
                 sql,
                 transientEditor,
+                protectedSourceIds,
                 preExecutionCheck,
                 onExecuted,
                 onFailure,
@@ -508,6 +539,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         console: JdbcConsole,
         sql: String,
         consoleEditor: EditorEx,
+        protectedSourceIds: Set<SourceFileId>,
         preExecutionCheck: () -> Boolean,
         onExecuted: () -> Unit,
         onFailure: (DatabaseToolsSqlExecutionFailure) -> Unit,
@@ -547,17 +579,47 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
 
         val consoleDoc = console.document
         val consolePsiFile = console.file
+        fun surfaceStillIsolated(): Boolean =
+            console.isValid &&
+                !consoleEditor.isDisposed &&
+                console.document === consoleDoc &&
+                console.file === consolePsiFile &&
+                consoleEditor.document === consoleDoc &&
+                isStandaloneSqlConsoleSurface(consolePsiFile, consoleDoc, protectedSourceIds)
+
+        if (!surfaceStillIsolated()) {
+            LOG.warn("zMyBatis: unsafe native console surface before execution preparation")
+            try {
+                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
+            } finally {
+                onFinished()
+            }
+            return
+        }
+
         val originalText = consoleDoc.text
+        var mutationStarted = false
+        fun restoreAfterMutation() {
+            if (mutationStarted) restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
+        }
 
         try {
-            // The console editor is an internal execution surface. Do not request focus here:
-            // the mapper that initiated zMyBatis remains the user's active editing context.
+            // Prove the file, document and editor still belong to the isolated console under
+            // the write boundary. An injected editor can otherwise mutate its mapper host.
             WriteCommandAction.runWriteCommandAction(project, "zMyBatis: Inject SQL", null, {
-                consoleDoc.setText(sql)
-                consoleEditor.selectionModel.setSelection(0, sql.length)
-                consoleEditor.caretModel.moveToOffset(0)
-                PsiDocumentManager.getInstance(project).commitDocument(consoleDoc)
+                if (surfaceStillIsolated()) {
+                    mutationStarted = true
+                    consoleDoc.setText(sql)
+                    consoleEditor.selectionModel.setSelection(0, sql.length)
+                    consoleEditor.caretModel.moveToOffset(0)
+                    PsiDocumentManager.getInstance(project).commitDocument(consoleDoc)
+                }
             })
+            if (!mutationStarted) {
+                LOG.warn("zMyBatis: unsafe native console surface at write boundary")
+                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
+                return
+            }
 
             val fullRange = TextRange(0, consoleDoc.textLength)
             val info = JdbcConsoleProvider.findScriptModelNoInject(
@@ -597,21 +659,28 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 return
             }
 
+            if (!surfaceStillIsolated()) {
+                LOG.warn("zMyBatis: unsafe native console surface before native dispatch")
+                restoreAfterMutation()
+                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
+                return
+            }
+
             LOG.info("zMyBatis: executing prepared artifact on console")
             JdbcConsoleProvider.doRunQueryInConsole(console, info)
             onExecuted()
         } catch (ex: ProcessCanceledException) {
-            restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
+            restoreAfterMutation()
             throw ex
         } catch (ex: Exception) {
             LOG.warn("zMyBatis: SQL execution failed (type=${ex.javaClass.name})")
-            restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
+            restoreAfterMutation()
             if (!isProjectUnavailable()) {
                 onFailure(DatabaseToolsSqlExecutionFailure.ExecutionFailed)
             }
         } catch (fatal: Throwable) {
             LOG.error("zMyBatis: fatal SQL execution failure", fatal)
-            restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
+            restoreAfterMutation()
             throw fatal
         } finally {
             onFinished()
