@@ -100,6 +100,22 @@ After that, a normal workflow replay verifies the completed identity and signed 
 
 Marketplace withdrawal/hiding, GitHub Release reconciliation, source rollback, and a corrected publication are separate decisions. None authorizes tag rewrite or version reuse. An incorrect published artifact is corrected with a new version and a new immutable identity.
 
+## Mandatory live publication ruleset preflight
+
+Before creating a new version tag, publishing a GitHub Release, or authorizing
+a new Marketplace publication (including recovery), use the authorized GitHub
+settings UI or read-only API to compare the live `publication tags` ruleset
+and applicable main protection against
+[`liveSettingsReadback`](../.github/merge-gate-policy.yml). Confirm active
+enforcement, repository and target, inclusion of the intended tag and absence
+of exclusions, the required deletion/update protections, and explicitly
+empty bypass lists. Record the candidate SHA/tag, ruleset IDs, readback time
+and evidence for each applicable control. Missing or omitted fields (including
+bypass actors) are unverified, not empty; stop before any new tag or publication
+on missing evidence or drift. Repeat if the candidate or relevant settings
+change. This is an operator-owned readback, not a recurring audit or an
+authorization to publish.
+
 ## Prepublication CodeQL hold — R2A #105
 
 The `release: released/prereleased` GitHub Actions event runs **after** a public
