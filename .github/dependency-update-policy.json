@@ -125,14 +125,13 @@
       "source": "qodana.yml",
       "source_paths": [
         "qodana.yml",
-        ".github/workflows/build.yml",
         ".github/workflows/qodana-full.yml"
       ],
       "strategy": "UPDATE_PR",
       "authority": "https://www.jetbrains.com/help/qodana/jvm.html",
       "mechanism": "Provider stable release line by existing central audit and reviewed coordinated migration, bundled JDK by default.",
       "owner": "luceat-lux-vestra/zMyBatis#562",
-      "validation": "Full PR and trusted SARIF, zero threshold, matching cache configuration and event-source provenance.",
+      "validation": "PR configuration/contract checks; qualify scanner changes with real ARM64 trusted-main full SARIF after merge and before acceptance; release gate requires zero findings and source-bound provenance.",
       "provenance": {
         "image": "jetbrains/qodana-jvm-community:2026.3"
       }

@@ -109,7 +109,7 @@ and applicable main protection against
 [`liveSettingsReadback`](../.github/merge-gate-policy.yml). Confirm active
 enforcement, repository and target, inclusion of the intended tag and absence
 of exclusions, the required deletion/update protections, and explicitly
-empty bypass lists. Record the candidate SHA/tag, ruleset IDs, readback time
+empty bypass lists. Confirm main requires the `Merge Gate` context from `requiredStatusChecks` and the expected integration ID in `liveSettingsReadback`. Record the candidate SHA/tag, ruleset IDs, readback time
 and evidence for each applicable control. Missing or omitted fields (including
 bypass actors) are unverified, not empty; stop before any new tag or publication
 on missing evidence or drift. Repeat if the candidate or relevant settings

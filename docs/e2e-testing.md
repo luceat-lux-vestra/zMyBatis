@@ -162,7 +162,7 @@ The DataGrip job is permanently cache-read-only and never becomes a second prote
 
 On failure it archives the Gradle/JUnit result plus bounded per-test IDE diagnostics (`log/idea.log` and screenshots when present); it deliberately does not archive the entire Starter test tree. For pull requests, the canonical Build DAG feeds the applicable reusable Starter/Driver E2E result into `Merge Gate` alongside Build, Test, Plugin Verifier, workflow-policy, dependency-submission validation, and Dependency Review.
 
-Issue #130 completed the harness and its initial repeatability rollout. The ruleset still requires only the aggregate `Merge Gate` context rather than an unconditional standalone E2E status. E2E applicability is decided inside the Build DAG: ready PRs with product/build changes or E2E/JDK workflow changes require the reusable Starter/Driver job. Docs and other CI-only changes omit this extended tier. Unknown scope uses the full route. For CI changes affecting packaging or runtime, use the existing manual E2E workflow on the relevant branch when needed.
+Issue #130 completed the harness and its initial repeatability rollout. The ruleset still requires only the aggregate `Merge Gate` context rather than an unconditional standalone E2E status. E2E applicability is decided inside the Build DAG: ready PRs with product/build changes or Build/E2E/JDK workflow or EGL bootstrap changes require the reusable Starter/Driver job. Docs and other CI-only changes omit this extended tier. Unknown scope uses the full route. For CI changes affecting packaging or runtime, use the existing manual E2E workflow on the relevant branch when needed.
 
 ## E2E applicability for future work
 
