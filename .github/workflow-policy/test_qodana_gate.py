@@ -20,7 +20,8 @@ jobs:
     name: Qodana full scan
     runs-on: ubuntu-latest
     steps:
-      - uses: JetBrains/qodana-action@{PIN}
+      - name: Full scan
+        uses: JetBrains/qodana-action@{PIN}
         with:
           args: --project-dir .qodana-source --repository-root .qodana-source --fail-threshold 0
           pr-mode: false
@@ -81,8 +82,8 @@ def main() -> int:
         "rejects continue-on-error",
         run_case(
             GOOD_WORKFLOW.replace(
-                "      - uses: JetBrains/qodana-action@",
-                "      - continue-on-error: true\n        uses: JetBrains/qodana-action@",
+                "        uses: JetBrains/qodana-action@",
+                "        continue-on-error: true\n        uses: JetBrains/qodana-action@",
             ),
             GOOD_QODANA,
         ) != 0,
