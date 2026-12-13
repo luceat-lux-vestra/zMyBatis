@@ -611,6 +611,8 @@ tasks.withType<Test>().configureEach {
 
 tasks {
     test {
+        // Test-only SDK binary inventory; the Gradle JDK provides javap.
+        systemProperty("zmybatis.diagnostic.buildJavaHome", System.getProperty("java.home"))
         filter {
             excludeTestsMatching("com.algorist.zMyBatis.JavaActionContextDiskFixtureTest")
             excludeTestsMatching("com.algorist.zMyBatis.KotlinActionContextBoundaryTest")
@@ -630,7 +632,8 @@ tasks {
                 .filter {
                     it.startsWith("ZMYBATIS_XML_SCALE ") ||
                         it.startsWith("ZMYBATIS_INPUT_SCALE ") ||
-                        it.startsWith("ZMYBATIS_RESOURCE_LIFECYCLE ")
+                        it.startsWith("ZMYBATIS_RESOURCE_LIFECYCLE ") ||
+                        it.startsWith("ZMYBATIS_592_BINARY ")
                 }
                 .forEach { logger.lifecycle(it) }
         }
