@@ -217,17 +217,59 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
     execute(changed, selectTarget = false)
 }
 
-/** Literal history presence, not an exactly-once counter for identical statements. */
+/**
+ * Independent literal history evidence, not an exactly-once counter or a
+ * claim about the private on-disk record format. Capture safe shape metadata
+ * for the pinned SDK before implementing a complete-record decoder.
+ */
 internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: String) {
     val history = configDir.resolve("consoles/.history")
     assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
-    val contents = Files.walk(history).use { paths ->
-        paths.filter { Files.isRegularFile(it) }.toList().map { Files.readString(it, Charsets.ISO_8859_1) }
+    val editedSql = "$CUSTOMER_SQL WHERE id = 2"
+    val queries = mapOf("base" to CUSTOMER_SQL, "edited" to editedSql, "cancelled" to cancelledSql)
+    check(queries.values.all { sql -> sql.all { it.code <= 127 } })
+    val files = Files.walk(history).use { paths ->
+        paths.filter { Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile }
+            .toList()
     }
-    assertTrue(contents.any { CUSTOMER_SQL in it }, "literal customer SQL must enter native Database Tools history")
-    assertTrue(contents.any { "$CUSTOMER_SQL WHERE id = 2" in it },
-        "edited unsaved SQL must enter native Database Tools history")
+    val contents = files.map { Files.readString(it, Charsets.ISO_8859_1) }
+    fun boundary(value: Char?): String = when {
+        value == null -> "edge"
+        value == '\u0000' -> "nul"
+        value.isWhitespace() -> "whitespace"
+        value in "<>\"'" -> "xml_delimiter"
+        value.isISOControl() -> "control"
+        else -> "other"
+    }
+    // Report only format hints and the positions of known synthetic SQL.
+    // Never print file names, history contents or adjacent byte values.
+    println("ZMYBATIS_SAVE_PROBE history_files=${contents.size}")
+    for ((index, content) in contents.withIndex()) {
+        val format = if (content.trimStart().startsWith("<")) "xml_like" else "other"
+        for ((label, sql) in queries) {
+            var from = 0
+            while (true) {
+                val start = content.indexOf(sql, from)
+                if (start < 0) break
+                val end = start + sql.length
+                val utfLengthPrefix = start >= 2 &&
+                    (content[start - 2].code shl 8 or content[start - 1].code) == sql.length
+                println("ZMYBATIS_SAVE_PROBE history_match=$label file_index=$index format=$format " +
+                    "before=${boundary(content.getOrNull(start - 1))} after=${boundary(content.getOrNull(end))} " +
+                    "utf_length_prefix=$utfLengthPrefix")
+                from = end
+            }
+        }
+    }
+    assertTrue(contents.any { editedSql in it }, "edited unsaved SQL must enter native Database Tools history")
     assertFalse(contents.any { cancelledSql in it }, "cancelled SQL must not enter native history")
+    // Mask the longer known statements without joining adjacent bytes. An
+    // edited-only history can no longer satisfy the base statement assertion.
+    assertTrue(contents.any { content ->
+        CUSTOMER_SQL in content.replace(editedSql, "\u0000".repeat(editedSql.length))
+            .replace(cancelledSql, "\u0000".repeat(cancelledSql.length))
+    }, "independent base customer SQL bytes must enter native history")
+    println("ZMYBATIS_SAVE_PROBE history_independent_literals=verified record_format=unverified")
 }
 
 /**

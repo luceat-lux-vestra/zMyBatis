@@ -1,5 +1,6 @@
 package com.algorist.zMyBatis.e2e
 
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -208,11 +209,61 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         }
     }
 
+    // JFR v2 finalized chunk headers: OpenJDK jdk-25+36 ChunkHeader.java.
+    // A rolling maxsize recording can discard early chunks without DataLoss.
+    // Validate actual retained time coverage, not the nominal recording start.
+    private fun verifyRetainedWindow(file: Path, begin: Instant, end: Instant) {
+        RandomAccessFile(file.toFile(), "r").use { input ->
+            val headerSize = 68L
+            var offset = 0L
+            var firstStart: Instant? = null
+            var coveredUntil: Instant? = null
+            var chunks = 0
+            while (offset < input.length()) {
+                check(input.length() - offset >= headerSize) { "incomplete JFR chunk header" }
+                input.seek(offset)
+                check(input.readInt() == 0x464c5200 && input.readUnsignedShort() == 2) {
+                    "unsupported JFR chunk format"
+                }
+                input.readUnsignedShort() // minor version
+                val size = input.readLong()
+                check(size >= headerSize && size <= input.length() - offset) { "invalid JFR chunk size" }
+                input.readLong() // constant pool offset
+                input.readLong() // metadata offset
+                val start = Instant.ofEpochSecond(0, input.readLong())
+                val duration = input.readLong()
+                check(duration > 0) { "invalid JFR chunk duration" }
+                val finish = start.plusNanos(duration)
+                input.seek(offset + 64)
+                check(input.readUnsignedByte() == 0) { "JFR chunk is not finalized" }
+                val previous = coveredUntil
+                check(previous == null || !start.isAfter(previous)) { "gap in retained JFR chunks" }
+                if (firstStart == null) firstStart = start
+                coveredUntil = if (previous == null || finish.isAfter(previous)) finish else previous
+                offset += size
+                chunks++
+            }
+            val retainedStart = checkNotNull(firstStart) { "no retained JFR chunks" }
+            val retainedEnd = checkNotNull(coveredUntil)
+            check(!retainedStart.isAfter(begin) && !retainedEnd.isBefore(end)) {
+                "retained JFR chunks do not cover controlled edit through explicit save"
+            }
+            println("ZMYBATIS_SAVE_PROBE retained_window=verified chunks=$chunks start=$retainedStart end=$retainedEnd")
+        }
+    }
+
     private fun report(file: Path) {
         val writes = mutableMapOf<String, Int>()
         val requests = mutableMapOf<String, Int>()
         val globalSaveMethods = setOf("saveAllDocuments", "saveAllDocumentsLater", "saveDocumentsInBackgroundWriteAction")
+        val controlled = phases.singleOrNull { it.name == "controlled_edit" }
         val calibration = phases.singleOrNull { it.name == "explicit_save_control" }
+        // Include intervals that overlap the observation window and all gaps
+        // between controlled phases. Setup before controlled_edit is excluded.
+        fun inControlledWindow(event: RecordedEvent): Boolean =
+            controlled != null && calibration != null &&
+                !event.endTime.isBefore(controlled.begin) && event.startTime.isBefore(calibration.begin)
+        var calibrationSaveAllCount = 0
         var globalSavesBeforeCalibration = 0
         var exactWritesBeforeCalibration = 0
         var dataLossEvents = 0
@@ -231,8 +282,13 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                         // or prove that a particular request saved our mapper.
                         val method = event.getValue<RecordedMethod>("method")
                         requests[phase] = (requests[phase] ?: 0) + 1
-                        if (calibration != null && event.startTime.isBefore(calibration.begin) &&
-                            method.name in globalSaveMethods) globalSavesBeforeCalibration++
+                        if (inControlledWindow(event) && method.name in globalSaveMethods) {
+                            globalSavesBeforeCalibration++
+                        }
+                        if (phase == calibration?.name && method.name == "saveAllDocuments" &&
+                            method.type.name == "com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl") {
+                            calibrationSaveAllCount++
+                        }
                         println("ZMYBATIS_SAVE_PROBE save_method phase=$phase method=${method.type.name}.${method.name} start=${event.startTime} end=${event.endTime}")
                         printStack(event)
                     }
@@ -243,7 +299,7 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                         // Calibrate only the exact target, never arbitrary siblings.
                         if (path != target) continue
                         writes[phase] = (writes[phase] ?: 0) + 1
-                        if (calibration != null && event.startTime.isBefore(calibration.begin)) exactWritesBeforeCalibration++
+                        if (inControlledWindow(event)) exactWritesBeforeCalibration++
                         println("ZMYBATIS_SAVE_PROBE file_write phase=$phase exact_path=true start=${event.startTime} end=${event.endTime}")
                         printStack(event)
                     }
@@ -253,14 +309,20 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         println("ZMYBATIS_SAVE_PROBE save_method_counts=$requests")
         println("ZMYBATIS_SAVE_PROBE file_write_counts=$writes")
         println("ZMYBATIS_SAVE_PROBE global_saves_before_calibration=$globalSavesBeforeCalibration exact_writes_before_calibration=$exactWritesBeforeCalibration data_loss_events=$dataLossEvents")
-        check(calibration != null) { "save-trace positive control not reached" }
+        check(controlled != null && calibration != null && controlled.end.isBefore(calibration.begin)) {
+            "controlled observation or positive control not reached"
+        }
         check(methodTraceAvailable && dataLossEvents == 0) { "save-trace method support or recording integrity unverified" }
-        check((requests[calibration.name] ?: 0) > 0 && (writes[calibration.name] ?: 0) > 0) {
-            "explicit-save calibration must capture both a save method and exact mapper write"
+        verifyRetainedWindow(file, controlled.begin, calibration.end)
+        println("ZMYBATIS_SAVE_PROBE calibration_save_all_count=$calibrationSaveAllCount")
+        check(calibrationSaveAllCount > 0 && (writes[calibration.name] ?: 0) > 0) {
+            "explicit-save calibration must capture saveAllDocuments itself and exact mapper write"
         }
         check(globalSavesBeforeCalibration == 0 && exactWritesBeforeCalibration == 0) {
-            "global save or exact mapper write observed before explicit-save calibration"
+            "global save or exact mapper write observed during controlled window"
         }
-        println("ZMYBATIS_SAVE_PROBE calibrated_preservation=verified")
+        // saveAllDocuments is calibrated. Other global methods are monitored,
+        // but absence of their events is not independently calibrated.
+        println("ZMYBATIS_SAVE_PROBE calibrated_preservation=verified calibrated_method=saveAllDocuments")
     }
 }
