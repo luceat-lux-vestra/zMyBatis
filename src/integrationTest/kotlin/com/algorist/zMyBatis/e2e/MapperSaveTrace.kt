@@ -1,0 +1,229 @@
+package com.algorist.zMyBatis.e2e
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+import jdk.jfr.consumer.RecordedEvent
+import jdk.jfr.consumer.RecordedMethod
+import jdk.jfr.consumer.RecordingFile
+
+/**
+ * Diagnostic-only JFR file-write tracing in the disposable Starter IDE process.
+ * No shipping plugin hook, global autosave setting or raw recording publication.
+ */
+internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path) {
+    private data class Phase(val name: String, val begin: Instant, val end: Instant)
+    private val phases = mutableListOf<Phase>()
+    private val target = mapper.toAbsolutePath().normalize()
+    private val runnerJcmd = Path.of(System.getProperty("java.home"), "bin", "jcmd")
+    private val config = configDir.toAbsolutePath().normalize()
+    private val wrapper = ProcessHandle.of(wrapperPid.toLong()).orElseThrow()
+    private val pid = resolveIdePid()
+
+    // Starter's process ID can identify xvfb-run rather than the IDE JVM.
+    // AppStarter logs its actual JVM PID in this fixture's isolated log.
+    // Require both unique log identity and ownership by the live Starter tree.
+    private fun resolveIdePid(): String {
+        val log = config.parent.resolve("log/idea.log")
+        val pidLine = Regex("""#c\.i\.p\.i\.b\.AppStarter - PID: ([0-9]+)\s*$""")
+        val candidates = Files.lines(log).use { lines ->
+            lines.map { pidLine.find(it)?.groupValues?.get(1) }
+                .filter { it != null }.distinct().toList()
+        }
+        val actual = checkNotNull(candidates.singleOrNull()) {
+            "expected one JVM PID in owned IDE startup log; count=${candidates.size}"
+        }
+        checkOwnedJvm(actual)
+        println("ZMYBATIS_SAVE_PROBE wrapper_pid=${wrapper.pid()} ide_pid=$actual")
+        return actual
+    }
+
+    private fun checkOwnedJvm(actual: String) {
+        val process = ProcessHandle.of(actual.toLong()).orElseThrow()
+        check(wrapper.isAlive && process.isAlive &&
+            (process == wrapper || wrapper.descendants().use { descendants -> descendants.anyMatch { it == process } })
+        ) { "logged IDE JVM is not a live member of the owned process tree" }
+    }
+
+    // The Starter JVM and the IDE's bundled JBR can have different versions.
+    // On the Linux runner, derive the latter from the owned process's loaded VM,
+    // not from a guessed installation directory. Keep the runner tool as fallback.
+    private fun selectJcmd(): Path {
+        val bundled = runCatching {
+            Files.readAllLines(Path.of("/proc", pid, "maps")).asSequence()
+                .mapNotNull { line -> line.indexOf('/').takeIf { it >= 0 }?.let(line::substring) }
+                .firstOrNull { it.endsWith("/lib/server/libjvm.so") }
+                ?.let { Path.of(it).parent.parent.parent.resolve("bin/jcmd") }
+        }.getOrNull()
+        if (bundled != null && Files.isExecutable(bundled)) {
+            println("ZMYBATIS_SAVE_PROBE jcmd_source=ide_runtime")
+            return bundled
+        }
+        println("ZMYBATIS_SAVE_PROBE jcmd_source=runner_runtime")
+        return runnerJcmd
+    }
+
+    fun <T> phase(name: String, body: () -> T): T {
+        val begin = Instant.now()
+        println("ZMYBATIS_SAVE_PROBE phase=$name boundary=begin instant=$begin")
+        try {
+            return body()
+        } finally {
+            val end = Instant.now()
+            phases.add(Phase(name, begin, end))
+            println("ZMYBATIS_SAVE_PROBE phase=$name boundary=end instant=$end")
+        }
+    }
+
+    fun record(body: () -> Unit) {
+        require(pid.toLong() > 0)
+        val jcmd = selectJcmd()
+        check(Files.isExecutable(jcmd)) { "JDK jcmd unavailable for disposable IDE diagnostic" }
+        val work = Files.createTempDirectory("zmybatis-save-trace-")
+        val settings = work.resolve("write.jfc")
+        val recording = work.resolve("write.jfr")
+        val commandLog = work.resolve("jcmd.log")
+        var primary: Throwable? = null
+        var started = false
+        try {
+            Files.writeString(settings, """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <configuration version="2.0" label="Mapper write diagnostic" description="Save request and file write stacks" provider="zMyBatis">
+                  <event name="jdk.FileWrite">
+                    <setting name="enabled">true</setting>
+                    <setting name="threshold">0 ms</setting>
+                    <setting name="stackTrace">true</setting>
+                  </event>
+                  <event name="jdk.MethodTrace">
+                    <setting name="enabled">true</setting>
+                    <setting name="threshold">0 ms</setting>
+                    <setting name="stackTrace">true</setting>
+                    <setting name="filter">com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveAllDocuments;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveAllDocumentsLater;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocuments;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocument;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::saveDocumentAsIs;com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl::doSaveDocument;com.intellij.configurationStore.SaveAndSyncHandlerImpl::saveDocumentsInBackgroundWriteAction</setting>
+                  </event>
+                </configuration>
+            """.trimIndent())
+            checkOwnedJvm(pid)
+            // Verify the live JVM owns this exact sandbox before starting JFR.
+            // Do not print the full properties response.
+            val properties = command(jcmd, commandLog, "VM.system_properties")
+            val configuredPath = properties.lineSequence()
+                .singleOrNull { it.startsWith("idea.config.path=") }
+                ?.substringAfter('=')
+                ?.let { Path.of(it).toAbsolutePath().normalize() }
+            check(configuredPath == config) { "live IDE config identity mismatch" }
+            println("ZMYBATIS_SAVE_PROBE ide_config_identity=verified")
+            val startResponse = command(jcmd, commandLog, "JFR.start", "name=zmybatis_save_probe", "settings=$settings", "maxsize=64m")
+            started = startResponse.contains("Started recording")
+            val status = command(jcmd, commandLog, "JFR.check", "name=zmybatis_save_probe")
+            val running = status.lineSequence().any { line ->
+                line.contains("name=zmybatis_save_probe") && line.contains("(running)")
+            }
+            started = started || running
+            check(running) {
+                "JFR recording not confirmed: ${safeResponse(startResponse)}; check=${safeResponse(status)}"
+            }
+            println("ZMYBATIS_SAVE_PROBE recording=running")
+            body()
+        } catch (failure: Throwable) {
+            primary = failure
+            throw failure
+        } finally {
+            try {
+                if (started) {
+                    command(jcmd, commandLog, "JFR.stop", "name=zmybatis_save_probe", "filename=$recording")
+                    check(Files.isRegularFile(recording) && Files.size(recording) > 0) {
+                        "JFR.stop did not produce a recording"
+                    }
+                    report(recording)
+                }
+            } catch (diagnosticFailure: Throwable) {
+                if (primary != null) primary.addSuppressed(diagnosticFailure) else throw diagnosticFailure
+            } finally {
+                // The raw JFR and jcmd output can include local paths. Only filtered
+                // synthetic mapper write stack metadata is printed to CI.
+                for (file in listOf(recording, settings, commandLog, work)) {
+                    try {
+                        Files.deleteIfExists(file)
+                    } catch (cleanupFailure: Exception) {
+                        if (primary != null) primary.addSuppressed(cleanupFailure)
+                        else println("ZMYBATIS_SAVE_PROBE cleanup_failed type=${cleanupFailure.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun command(jcmd: Path, log: Path, vararg args: String): String {
+        val process = ProcessBuilder(listOf(jcmd.toString(), pid) + args)
+            .redirectErrorStream(true)
+            .redirectOutput(log.toFile())
+            .start()
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            error("jcmd diagnostic timed out: ${args.first()}")
+        }
+        val response = Files.readString(log)
+        check(process.exitValue() == 0) {
+            val detail = if (args.first() == "VM.system_properties") "<properties withheld>" else safeResponse(response)
+            "jcmd diagnostic failed: ${args.first()} exit=${process.exitValue()} response=$detail"
+        }
+        return response
+    }
+
+    // Keep the actual attach/command error reason for the next diagnosis but
+    // redact absolute filesystem paths and bound the output. No raw JFR/log upload.
+    private fun safeResponse(response: String): String =
+        response.replace(Regex("""/[^\s:;,]+"""), "<path>")
+            .replace(Regex("""\s+"""), " ")
+            .take(1200)
+
+    private fun phaseOf(event: RecordedEvent): String =
+        phases.firstOrNull { !event.startTime.isBefore(it.begin) && !event.startTime.isAfter(it.end) }?.name
+            ?: "between_phases"
+
+    private fun printStack(event: RecordedEvent) {
+        val stack = event.stackTrace
+        println("ZMYBATIS_SAVE_PROBE stack_present=${stack != null} truncated=${stack?.isTruncated}")
+        stack?.frames?.forEach { frame ->
+            println("ZMYBATIS_SAVE_PROBE frame=${frame.method.type.name}.${frame.method.name}:${frame.lineNumber}")
+        }
+    }
+
+    private fun report(file: Path) {
+        val writes = mutableMapOf<String, Int>()
+        val requests = mutableMapOf<String, Int>()
+        RecordingFile(file).use { recording ->
+            println("ZMYBATIS_SAVE_PROBE method_trace_event_available=${recording.readEventTypes().any { it.name == "jdk.MethodTrace" }}")
+            while (recording.hasMoreEvents()) {
+                val event = recording.readEvent()
+                val phase = phaseOf(event)
+                when (event.eventType.name) {
+                    "jdk.MethodTrace" -> {
+                        // MethodTrace (JDK 25) captures the save call before
+                        // asynchronous VFS writes. It does not expose arguments
+                        // or prove that a particular request saved our mapper.
+                        val method = event.getValue<RecordedMethod>("method")
+                        requests[phase] = (requests[phase] ?: 0) + 1
+                        println("ZMYBATIS_SAVE_PROBE save_method phase=$phase method=${method.type.name}.${method.name} start=${event.startTime} end=${event.endTime}")
+                        printStack(event)
+                    }
+                    "jdk.FileWrite" -> {
+                        val path = event.getString("path")?.let {
+                            runCatching { Path.of(it).toAbsolutePath().normalize() }.getOrNull()
+                        } ?: continue
+                        // Include common safe-write temporary siblings, not arbitrary IDE writes.
+                        if (path.parent != target.parent || !path.fileName.toString().startsWith(target.fileName.toString())) continue
+                        writes[phase] = (writes[phase] ?: 0) + 1
+                        println("ZMYBATIS_SAVE_PROBE file_write phase=$phase exact_path=${path == target} start=${event.startTime} end=${event.endTime}")
+                        printStack(event)
+                    }
+                }
+            }
+        }
+        println("ZMYBATIS_SAVE_PROBE save_method_counts=$requests")
+        println("ZMYBATIS_SAVE_PROBE file_write_counts=$writes")
+        // Missing events do not establish no save: method support, filter
+        // matching, temp naming, native writes and async boundaries matter.
+    }
+}

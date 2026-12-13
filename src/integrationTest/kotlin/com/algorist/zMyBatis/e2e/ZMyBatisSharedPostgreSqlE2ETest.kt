@@ -71,6 +71,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         private set
     private var dataSourceId: String? = null
     private lateinit var processId: String
+    val starterProcessId: String get() = processId
     private val probes = mutableListOf<PostgreSqlExecutionProbe>()
     private var customerData: CustomerJourneyData? = null
     private data class Obligation(val claim: String, val verify: (() -> Unit)?, var completed: Boolean = false)
@@ -1101,6 +1102,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         }) {
             val customers = fixture.createCustomerData()
             executeSavedCustomerJourney(fixture.projectDir, customers)
+            diagnoseUnsavedCustomerSave(fixture.projectDir, customers, fixture.starterProcessId, fixture.configDir)
         }
     }
 

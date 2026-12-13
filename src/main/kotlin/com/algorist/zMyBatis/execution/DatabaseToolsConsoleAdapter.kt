@@ -667,8 +667,33 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 return
             }
 
-            LOG.info("zMyBatis: executing prepared artifact on console")
-            JdbcConsoleProvider.doRunQueryInConsole(console, info)
+            // #592 EXPERIMENT ONLY: the exact SDK wrapper calls SaveAll before
+            // native preflight and dispatch. Characterize the already-selected
+            // full console model without that wrapper, not a production migration.
+            // Reject a different editor/model or a non-single-statement input.
+            if (info.editor !== consoleEditor || info.model.textRange != fullRange ||
+                info.model.statements().toList().size != 1 || consoleDoc.text != sql) {
+                LOG.warn("zMyBatis: #592 experimental full single-statement model rejected")
+                restoreAfterMutation()
+                onFailure(DatabaseToolsSqlExecutionFailure.ScriptModelUnavailable)
+                return
+            }
+            if (!console.beforeExecuteQueries(info.model)) {
+                LOG.warn("zMyBatis: #592 experimental native preflight rejected")
+                restoreAfterMutation()
+                onFailure(DatabaseToolsSqlExecutionFailure.ExecutionFailed)
+                return
+            }
+            if (isProjectUnavailable() || !preExecutionCheck() || !surfaceStillIsolated() ||
+                consoleDoc.text != sql) {
+                restoreAfterMutation()
+                onFailure(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
+                return
+            }
+            // Acquisition already applies the selected schema. This bounded
+            // candidate does not prove wrapper search-path/selection parity.
+            LOG.info("zMyBatis: #592 experimental direct native dispatch")
+            console.executeQueries(info.editor, info.model, info.execOption)
             // This callback acknowledges native dispatch, not asynchronous DB completion
             // or result-grid presentation. Database Tools owns those terminal outcomes.
             onExecuted()

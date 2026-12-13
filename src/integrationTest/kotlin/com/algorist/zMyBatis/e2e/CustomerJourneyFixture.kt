@@ -6,6 +6,7 @@ import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.model.RemoteMouseButton
 import com.intellij.driver.sdk.Document
 import com.intellij.driver.sdk.FileEditorManager
+import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.openFile
 import com.intellij.driver.sdk.singleProject
 import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
@@ -35,6 +36,14 @@ private const val CUSTOMER_PREVIEW = "zMyBatis — SQL Preview"
 interface CustomerJourneyFileDocumentManager {
     fun getInstance(): CustomerJourneyFileDocumentManager
     fun isDocumentUnsaved(document: Document): Boolean
+}
+
+@Remote("com.intellij.ide.GeneralSettings")
+interface CustomerJourneyGeneralSettings {
+    fun isSaveOnFrameDeactivation(): Boolean
+    fun setSaveOnFrameDeactivation(value: Boolean)
+    fun isAutoSaveIfInactive(): Boolean
+    fun setAutoSaveIfInactive(value: Boolean)
 }
 
 @Remote("com.intellij.openapi.editor.Document")
@@ -208,4 +217,159 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path) {
         paths.filter { Files.isRegularFile(it) }.toList().map { Files.readString(it, Charsets.ISO_8859_1) }
     }
     assertTrue(contents.any { CUSTOMER_SQL in it }, "literal customer SQL must enter native Database Tools history")
+    assertTrue(contents.any { "$CUSTOMER_SQL WHERE id = 2" in it },
+        "edited unsaved SQL must enter native Database Tools history")
+}
+
+/**
+ * Control only the independently owned, disposable Starter application.
+ * Never change shipping settings or suppress an explicit SaveAll call.
+ */
+private fun Driver.withControlledAutosave(body: () -> Unit) {
+    val settings = service(CustomerJourneyGeneralSettings::class)
+    val frame = settings.isSaveOnFrameDeactivation()
+    val idle = settings.isAutoSaveIfInactive()
+    println("ZMYBATIS_SAVE_PROBE autosave_original frame=$frame idle=$idle")
+    var failure: Throwable? = null
+    try {
+        withContext(OnDispatcher.EDT) {
+            settings.setSaveOnFrameDeactivation(false)
+            settings.setAutoSaveIfInactive(false)
+            check(!settings.isSaveOnFrameDeactivation() && !settings.isAutoSaveIfInactive())
+        }
+        println("ZMYBATIS_SAVE_PROBE autosave_controlled frame=false idle=false")
+        body()
+    } catch (primary: Throwable) {
+        failure = primary
+        throw primary
+    } finally {
+        try {
+            withContext(OnDispatcher.EDT) {
+                try {
+                    settings.setSaveOnFrameDeactivation(frame)
+                } finally {
+                    settings.setAutoSaveIfInactive(idle)
+                }
+                check(settings.isSaveOnFrameDeactivation() == frame && settings.isAutoSaveIfInactive() == idle)
+            }
+            println("ZMYBATIS_SAVE_PROBE autosave_restored=verified")
+        } catch (restoreFailure: Throwable) {
+            if (failure != null) failure.addSuppressed(restoreFailure) else throw restoreFailure
+        }
+    }
+}
+
+/** #592 diagnostic candidate only. Preserve the original strict dirty/disk contract. */
+internal fun Driver.diagnoseUnsavedCustomerSave(projectDir: Path, data: CustomerJourneyData, wrapperPid: String, configDir: Path) {
+    val path = projectDir.resolve(CUSTOMER_MAPPER)
+    val original = Files.readString(path)
+    val editedSql = "$CUSTOMER_SQL WHERE id = 2"
+    val edited = original.replace(CUSTOMER_SQL, editedSql)
+    check(edited != original)
+    val editor = ui.codeEditorForFile(CUSTOMER_MAPPER)
+    data.advanceNames()
+    val expected = data.rows().filter { it.first() == "2" }
+    assertEquals(listOf(listOf("2", "bob_next_next")), expected)
+
+    val trace = MapperSaveTrace(wrapperPid, path, configDir)
+    fun assertDirty(stage: String): SavedCustomerEditorState {
+        val state = savedCustomerEditorState(projectDir)
+        println("ZMYBATIS_SAVE_PROBE stage=$stage dirty=${state.unsaved} original_disk=${state.diskText == original} edited_disk=${state.diskText == edited}")
+        assertTrue(state.unsaved, "$stage: mapper must remain unsaved")
+        assertEquals(original, state.diskText, "$stage: no forced disk save")
+        assertEquals(edited, state.text)
+        return state
+    }
+
+    fun openEditedPreview(stage: String): SavedCustomerEditorState {
+        editor.clickOn(editedSql)
+        editor.clickOn(editedSql, RemoteMouseButton.RIGHT)
+        val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
+        assertEquals("Execute (zMyBatis)", item.getText())
+        val before = assertDirty(stage)
+        item.click()
+        waitFor("edited customer preview or explicit refusal", timeout = 30.seconds) {
+            customerFailureVisible() || ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']")
+        }
+        assertFalse(customerFailureVisible())
+        ui.dialog(title = CUSTOMER_PREVIEW) {
+            assertEquals(editedSql, textArea().text.trim())
+        }
+        assertDirty("preview_open")
+        return before
+    }
+
+    var primary: Throwable? = null
+    try {
+        trace.record {
+            // The original default-policy RED is preserved on #591/#601.
+            // This candidate isolates only execution-triggered saves; ordinary
+            // platform autosave is not a shipping behavior we suppress.
+            withControlledAutosave {
+                trace.phase("controlled_edit") {
+                    editor.text = edited
+                    assertDirty("controlled_after_edit")
+                }
+                trace.phase("controlled_idle") {
+                    Thread.sleep(10_000)
+                    assertDirty("controlled_after_idle")
+                }
+                val controlledBeforeCancel = trace.phase("controlled_cancel_prepare") {
+                    assertEquals(0, exactCustomerGridCount(expected))
+                    openEditedPreview("controlled_before_cancel")
+                }
+                trace.phase("controlled_cancel") {
+                    ui.dialog(title = CUSTOMER_PREVIEW) { button("Cancel").click() }
+                    ui.waitForNoOpenedDialogs()
+                    assertEquals(0, exactCustomerGridCount(expected))
+                    assertEquals(controlledBeforeCancel, assertDirty("controlled_after_cancel"))
+                }
+                val beforeDispatch = trace.phase("controlled_dispatch_prepare") {
+                    assertEquals(0, exactCustomerGridCount(expected))
+                    openEditedPreview("before_execute")
+                }
+                trace.phase("controlled_dispatch_approved") {
+                    ui.dialog(title = CUSTOMER_PREVIEW) { button("Execute").click() }
+                    waitFor("fresh edited customer grid or refusal", timeout = 2.minutes) {
+                        customerFailureVisible() || try {
+                            exactCustomerGridCount(expected) == 1
+                        } catch (_: com.intellij.driver.sdk.WaitForException) {
+                            false
+                        }
+                    }
+                    assertFalse(customerFailureVisible())
+                    assertEquals(1, exactCustomerGridCount(expected))
+                    ui.waitForNoOpenedDialogs()
+                    assertEquals(beforeDispatch, assertDirty("controlled_after_dispatch"))
+                    println("ZMYBATIS_SAVE_PROBE controlled_native_execution=verified")
+                }
+                trace.phase("explicit_save_control") {
+                    // Only after preservation has been proven, deliberately save
+                    // the disposable mapper to calibrate the file-write observation.
+                    invokeAction("SaveAll")
+                    waitFor("explicit save control changes the disposable disk", timeout = 30.seconds) {
+                        !savedCustomerEditorState(projectDir).unsaved && Files.readString(path) == edited
+                    }
+                    println("ZMYBATIS_SAVE_PROBE explicit_save_control=verified")
+                }
+            }
+
+        }
+    } catch (failure: Throwable) {
+        primary = failure
+        throw failure
+    } finally {
+        // Collect the trace before restoring the disposable editor. Cleanup
+        // must not contaminate diagnostic windows or mask the first failure.
+        try {
+            editor.text = original
+            invokeAction("SaveAll")
+            waitFor("restore original disposable mapper", timeout = 30.seconds) {
+                val state = savedCustomerEditorState(projectDir)
+                !state.unsaved && state.text == original && state.diskText == original
+            }
+        } catch (cleanupFailure: Throwable) {
+            if (primary != null) primary.addSuppressed(cleanupFailure) else throw cleanupFailure
+        }
+    }
 }
