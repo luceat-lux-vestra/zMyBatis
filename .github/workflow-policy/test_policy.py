@@ -436,24 +436,11 @@ jobs:
     idea_gradle = (REPO_ROOT / ".idea/gradle.xml").read_text(encoding="utf-8")
     expect("IDE Gradle JVM follows the environment rather than a machine-specific SDK name",
            re.findall(r'<option name="gradleJvm" value="([^"]+)"\s*/>', idea_gradle) == ["#JAVA_HOME"], failures)
-    cache_lines = [
-        [line.strip().replace("git -C .qodana-source ", "git -C . ")
-         for line in source.splitlines() if line.strip().startswith('config_hash="$(git -C ')]
-        for source in (build_source, qodana_full_source)
-    ]
-    expect("PR and protected-main Qodana cache family uses the same tracked build inputs",
-           len(cache_lines[0]) == 1 and cache_lines[0] == cache_lines[1]
-           and all(fragment in cache_lines[0][0] for fragment in (
-               "qodana.yml", ".idea", "gradle.properties", "gradle",
-               "**/*.gradle.kts", ".github/workflows/build.yml", ".github/workflows/qodana-full.yml",
-           )), failures)
-    expect("Qodana cache restores remain restricted to trusted main",
-           all("cache-default-branch-only: true" in source
-               and "additional-cache-key: " in source
-               for source in (build_source, qodana_full_source)), failures)
-    qodana_pins = re.findall(r"uses:\s*JetBrains/qodana-action@([0-9a-f]{40})", qodana_full_source)
-    expect("PR and trusted Qodana use the same immutable action",
-           len(qodana_pins) == 1 and qodana_pins == re.findall(r"uses:\s*JetBrains/qodana-action@([0-9a-f]{40})", build_source), failures)
+    expect("full Qodana retains protected-main cache and immutable scanner",
+           "cache-default-branch-only: true" in qodana_full_source
+           and "additional-cache-key: " in qodana_full_source
+           and len(re.findall(r"uses:\s*JetBrains/qodana-action@([0-9a-f]{40})", qodana_full_source)) == 1
+           and "JetBrains/qodana-action@" not in build_source, failures)
     codeql_runtime_source = (
         POLICY_DIR / "trusted_codeql_runtime_validation.py"
     ).read_text(encoding="utf-8")
@@ -507,7 +494,7 @@ jobs:
                "uses: ./.github/workflows/e2e.yml",
                "candidate_artifact_name: ${{ needs.build.outputs.candidate_artifact_name }}",
                "candidate_sha256: ${{ needs.build.outputs.candidate_sha256 }}",
-               "needs: [ prScope, build, test, qodanaScope, inspectCode, dependencySubmissionValidation, verify, lint, dependencyReview, starterDriver ]",
+               "needs: [ prScope, build, test, dependencySubmissionValidation, verify, lint, dependencyReview, starterDriver ]",
                "E2E_RESULT: ${{ needs.starterDriver.result }}",
                "E2E_REQUIRED:",
            )), failures)
@@ -546,50 +533,6 @@ jobs:
            )
            and "ZMYBATIS_E2E_PLUGIN_ARCHIVE" in datagrip_e2e_source,
            failures)
-    classifier_source = (POLICY_DIR / "classify_qodana_scope.py").read_text(encoding="utf-8")
-    expect("Qodana PR scope classifier self-test remains in lint",
-           "Verify Qodana PR scope classifier policy" in build_source
-           and "classify_qodana_scope.py --self-test" in build_source,
-           failures)
-    qodana_scope_section = build_source.split("\n  qodanaScope:", 1)[1].split("\n  inspectCode:", 1)[0]
-    inspect_section = build_source.split("\n  inspectCode:", 1)[1].split("\n  verify:", 1)[0]
-    expect("authoritative Qodana applicability uses trusted PR base policy",
-           all(fragment in qodana_scope_section for fragment in (
-               "ref: ${{ github.event.pull_request.base.sha }}",
-               "path: .trusted-qodana-scope",
-               'classifier=".trusted-qodana-scope/.github/workflow-policy/classify_qodana_scope.py"',
-               'test "$(git -C .trusted-qodana-scope rev-parse HEAD)" = "$PR_BASE_SHA"',
-               "--jq '.changed_files'",
-               "gh api --paginate --slurp",
-               'echo "qodana_required=true"',
-           ))
-           and "github.event.pull_request.head.sha" not in qodana_scope_section,
-           failures)
-    expect("Inspect code consumes the trusted scope result fail-closed",
-           all(fragment in inspect_section for fragment in (
-               "needs: [ qodanaScope, javaLts ]",
-               "Require valid Qodana scope decision",
-               "needs.qodanaScope.outputs.qodana_required == 'false'",
-               'test "$QODANA_REASON" = "all-paths-proven-non-qodana"',
-               "needs.qodanaScope.outputs.qodana_required == 'true'",
-           )), failures)
-    expect("Stage-C shadow authority is retired",
-           "qodana_scope_shadow" not in build_source
-           and "Shadow only: this decision does not yet authorize skipping Inspect code." not in build_source,
-           failures)
-    expect("Qodana classifier remains fail-closed on control files and incomplete metadata",
-           all(fragment in classifier_source for fragment in (
-               '"qodana.yml"',
-               '".github/workflows/build.yml"',
-               '".github/workflows/qodana-full.yml"',
-               '".github/workflows/release.yml"',
-               '".github/workflow-policy/classify_qodana_scope.py"',
-               '"metadata-count-mismatch"',
-               '"rename-identity-incomplete"',
-               '"status-unknown"',
-               'qodana-relevant:',
-           )), failures)
-
     policy_text = (REPO_ROOT / ".github" / "merge-gate-policy.yml").read_text(
         encoding="utf-8"
     )
@@ -753,17 +696,19 @@ jobs:
     )
 
 
-def check_actionlint(failures: list[str]) -> None:
+def check_actionlint(failures: list[str], qualify_scanners: bool) -> None:
     actionlint = resolve_actionlint()
     if not actionlint:
         expect("actionlint is available", False, failures)
         return
 
-    good_rc = run([actionlint, *[str(path) for path in GOOD_FIXTURES]])
-    expect("actionlint accepts the good fixtures", good_rc == 0, failures)
-
     real_rc = run([actionlint, *[str(path) for path in REAL_WORKFLOWS]])
     expect("actionlint accepts every real workflow", real_rc == 0, failures)
+
+    if not qualify_scanners:
+        return
+    good_rc = run([actionlint, *[str(path) for path in GOOD_FIXTURES]])
+    expect("actionlint accepts the good fixtures", good_rc == 0, failures)
 
     with tempfile.TemporaryDirectory() as tmp:
         unrelated = Path(tmp) / "unrelated-workflow-call.yml"
@@ -788,11 +733,24 @@ jobs:
         )
 
 
-def check_zizmor(failures: list[str]) -> None:
+def check_zizmor(failures: list[str], qualify_scanners: bool) -> None:
     if not shutil.which("zizmor"):
         expect("zizmor is available", False, failures)
         return
 
+    real_rc = run(
+        [
+            "zizmor",
+            "--offline",
+            "--persona",
+            "regular",
+            *[str(path) for path in REAL_WORKFLOWS],
+        ]
+    )
+    expect("zizmor accepts every real workflow", real_rc == 0, failures)
+
+    if not qualify_scanners:
+        return
     for fixture in BAD_FIXTURES:
         if fixture.name in ZIZMOR_LOCAL_ONLY_FIXTURES:
             continue
@@ -826,17 +784,6 @@ def check_zizmor(failures: list[str]) -> None:
             rc == 0,
             failures,
         )
-
-    real_rc = run(
-        [
-            "zizmor",
-            "--offline",
-            "--persona",
-            "regular",
-            *[str(path) for path in REAL_WORKFLOWS],
-        ]
-    )
-    expect("zizmor accepts every real workflow", real_rc == 0, failures)
 
 
 
@@ -1057,8 +1004,9 @@ def main() -> int:
     check_local_policy(failures)
     check_main_e2e_cache_seed(failures)
     check_dependency_submission_main_scope(failures)
-    check_actionlint(failures)
-    check_zizmor(failures)
+    qualify_scanners = "--qualify-scanners" in sys.argv[1:]
+    check_actionlint(failures, qualify_scanners)
+    check_zizmor(failures, qualify_scanners)
 
     if failures:
         print(f"\n{len(failures)} expectation(s) failed:")

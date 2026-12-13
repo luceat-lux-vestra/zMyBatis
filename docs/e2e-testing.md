@@ -160,18 +160,13 @@ The IDEA CI job invokes `postgresMaterializationRuntimeTest --rerun integrationT
 
 The DataGrip job is permanently cache-read-only and never becomes a second protected-main cache writer.
 
-On failure it archives the Gradle/JUnit result plus bounded per-test IDE diagnostics (`log/idea.log` and screenshots when present); it deliberately does not archive the entire Starter test tree. For pull requests, the canonical Build DAG feeds the applicable reusable Starter/Driver E2E result into `Merge Gate` alongside Build, Test, Qodana, Plugin Verifier, workflow-policy, dependency-submission validation, and Dependency Review.
+On failure it archives the Gradle/JUnit result plus bounded per-test IDE diagnostics (`log/idea.log` and screenshots when present); it deliberately does not archive the entire Starter test tree. For pull requests, the canonical Build DAG feeds the applicable reusable Starter/Driver E2E result into `Merge Gate` alongside Build, Test, Plugin Verifier, workflow-policy, dependency-submission validation, and Dependency Review.
 
-Issue #130 completed the harness and its initial repeatability rollout. The ruleset still requires only the aggregate `Merge Gate` context rather than an unconditional standalone E2E status. E2E applicability is decided inside the Build DAG: ready non-doc PRs require the reusable Starter/Driver job, while non-applicable scope is represented explicitly rather than inferred from a missing check.
+Issue #130 completed the harness and its initial repeatability rollout. The ruleset still requires only the aggregate `Merge Gate` context rather than an unconditional standalone E2E status. E2E applicability is decided inside the Build DAG: ready PRs with product/build changes or Build/E2E/JDK workflow or EGL bootstrap changes require the reusable Starter/Driver job. Docs and other CI-only changes omit this extended tier. Unknown scope uses the full route. For CI changes affecting packaging or runtime, use the existing manual E2E workflow on the relevant branch when needed.
 
 ## E2E applicability for future work
 
-Every feature, bug fix, refactor, dependency/platform migration, compatibility change, and production-wiring change must record one of these outcomes during review:
-
-- **Not applicable** — the changed invariant is fully owned by a lower test layer; state the layer-based reason.
-- **Existing process scenario applies** — identify and re-run the scenario on the exact final PR HEAD.
-- **New or updated process scenario required** — add process evidence because existing scenarios do not prove the changed installed-plugin/user-path invariant.
-- **Unknown / unverified** — fail closed; do not claim sufficient evidence.
+Choose relevant process-level evidence for substantive changes. Existing scenarios may be used, or updated when the changed behavior lacks coverage; lower-level-only changes need no separate applicability report. Do not claim an omitted runtime test passed.
 
 Process-level consideration is normally required for action registration/wiring, service/plugin registration, installed-IDE lifecycle or threading behavior, compatibility that can differ from fixtures, Database Tools integration, packaging/resource changes, and user-visible execution/refusal workflows.
 

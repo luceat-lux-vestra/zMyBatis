@@ -64,7 +64,7 @@ def section_entries(policy_text: str, section_name: str) -> list[dict[str, str]]
 
 
 def required_entries(policy_text: str) -> list[dict[str, str]]:
-    """Public helper retained for live-settings policy reconciliation."""
+    """Read required contexts from the checked-in policy."""
     return section_entries(policy_text, "requiredStatusChecks")
 
 
