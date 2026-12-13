@@ -3,13 +3,12 @@ package com.algorist.zMyBatis.execution
 import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.JdbcConsoleProvider
 import com.intellij.database.datagrid.DataRequest
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.util.spi.ToolProvider
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,52 +86,108 @@ class NativeConsoleRequestSurfaceProbeTest {
         val providerMethods = setOf("doRunQueryInConsole", "chooseStatements")
         val consoleMethods = setOf("beforeExecuteQueries", "executeQueries", "beforeExecuteRange")
         val providerBodies = reportCallEdges(provider, providerMethods)
-        assertTrue("provider dispatch body must be observable", "doRunQueryInConsole" in providerBodies)
+        assertTrue("provider dispatch body must be observable", providerBodies.any { it.name == "doRunQueryInConsole" })
         assertTrue("observed dispatch lambda must be inventoried",
-            providerBodies.any { it.startsWith("lambda" + '$' + "doRunQueryInConsole" + '$') })
+            providerBodies.any { it.name.startsWith("lambda" + '$' + "doRunQueryInConsole" + '$') })
         assertTrue("candidate native execution body must be observable",
-            reportCallEdges(console, consoleMethods).contains("executeQueries"))
+            reportCallEdges(console, consoleMethods).any { it.name == "executeQueries" })
         println("ZMYBATIS_592_API call_edges_only=true")
     }
 
-    private fun reportCallEdges(type: Class<*>, selected: Set<String>): Set<String> {
-        val javap = ToolProvider.findFirst("javap").orElseThrow {
-            IllegalStateException("full test JDK must provide javap")
+    private data class CallBody(val name: String, val header: String, val edges: MutableList<String>)
+
+    private fun reportCallEdges(type: Class<*>, selected: Set<String>): List<CallBody> {
+        // IDE tests may run on a stripped JBR without jdk.jdeps. Use the
+        // explicitly supplied Gradle build JDK, not arbitrary PATH tools.
+        val javaHome = Path.of(checkNotNull(System.getProperty("zmybatis.diagnostic.buildJavaHome")))
+        val executable = if (System.getProperty("os.name").startsWith("Windows")) "javap.exe" else "javap"
+        val javap = javaHome.resolve("bin").resolve(executable)
+        check(Files.isRegularFile(javap) && Files.isExecutable(javap)) {
+            "Gradle build JDK must supply executable javap"
         }
+        val work = Files.createTempDirectory("zmybatis-native-api-")
+        val file = work.resolve("sdk.class")
+        val output = work.resolve("stdout.txt")
+        val errors = work.resolve("stderr.txt")
         val resource = "/" + type.name.replace('.', '/') + ".class"
-        val file = Files.createTempFile("zmybatis-native-api-", ".class")
-        val output = StringWriter()
+        var primary: Throwable? = null
         try {
             checkNotNull(type.getResourceAsStream(resource)) { "SDK class resource missing: ${type.name}" }.use { stream ->
                 Files.copy(stream, file, StandardCopyOption.REPLACE_EXISTING)
             }
-            val result = PrintWriter(output).use { stdout ->
-                PrintWriter(StringWriter()).use { stderr ->
-                    javap.run(stdout, stderr, "-p", "-c", file.toString())
+            val process = ProcessBuilder(javap.toString(), "-p", "-c", file.toString())
+                .redirectOutput(output.toFile())
+                .redirectError(errors.toFile())
+                .start()
+            try {
+                check(process.waitFor(30, TimeUnit.SECONDS)) { "javap timed out for ${type.name}" }
+                val detail = Files.readString(errors).replace(work.toString(), "<temp>").take(1200)
+                assertEquals("javap failed for ${type.name}: $detail", 0, process.exitValue())
+            } finally {
+                if (process.isAlive) process.destroyForcibly()
+            }
+            val bodies = parseCallBodies(Files.readString(output), selected)
+            for (body in bodies) {
+                println("ZMYBATIS_592_API call_body=${type.name}.${body.header}")
+                body.edges.forEach { edge ->
+                    println("ZMYBATIS_592_API call_edge=${type.simpleName}.${body.header} $edge")
                 }
             }
-            assertEquals("javap must read exact SDK class ${type.name}", 0, result)
+            return bodies
+        } catch (failure: Throwable) {
+            primary = failure
+            throw failure
         } finally {
-            Files.deleteIfExists(file)
-        }
-
-        val observed = mutableSetOf<String>()
-        val edge = Regex("""^\s+\d+:\s+(invoke\w+|getfield|getstatic|putfield|putstatic)\b.*""")
-        var active = false
-        var name = ""
-        for (line in output.toString().lineSequence()) {
-            if (line.startsWith("  ") && !line.startsWith("   ") && line.endsWith(";") && '(' in line) {
-                name = line.substringBefore('(').substringAfterLast(' ')
-                active = name in selected || selected.any { name.startsWith("lambda" + '$' + it + '$') }
-                if (active) {
-                    observed.add(name)
-                    println("ZMYBATIS_592_API call_body=${type.name}.${line.trim()}")
+            for (entry in listOf(errors, output, file, work)) {
+                try {
+                    Files.deleteIfExists(entry)
+                } catch (cleanup: Exception) {
+                    if (primary != null) primary.addSuppressed(cleanup) else throw cleanup
                 }
-            } else if (active && edge.matches(line)) {
-                println("ZMYBATIS_592_API call_edge=${type.simpleName}.$name ${line.trim()}")
             }
         }
-        return observed
+    }
+
+    private fun parseCallBodies(output: String, selected: Set<String>): List<CallBody> {
+        val bodies = mutableListOf<CallBody>()
+        val edge = Regex("""^\s+\d+:\s+(invoke\w+|getfield|getstatic|putfield|putstatic)\b.*""")
+        var active: CallBody? = null
+        for (line in output.lineSequence()) {
+            if (line.startsWith("  ") && !line.startsWith("   ") && line.endsWith(";")) {
+                // Every member header ends the previous body, including
+                // fields and static {}; which are intentionally not selected.
+                val header = line.trim().removeSuffix(";")
+                val name = header.substringBefore('(').substringAfterLast(' ')
+                active = if ('(' in header && (name in selected ||
+                        selected.any { name.startsWith("lambda" + '$' + it + '$') })) {
+                    CallBody(name, header, mutableListOf<String>()).also { bodies.add(it) }
+                } else null
+            } else if (edge.matches(line)) {
+                // Each overload keeps its full signature.
+                active?.edges?.add(line.trim())
+            }
+        }
+        return bodies
+    }
+
+    @Test
+    fun `call edge parser distinguishes overloads and excludes initializer`() {
+        val sample = """
+            |  public void executeQueries(int);
+            |    Code:
+            |       0: invokestatic #1 // Method first:()V
+            |  public void executeQueries(java.lang.String);
+            |    Code:
+            |       0: invokestatic #2 // Method second:()V
+            |  static {};
+            |    Code:
+            |       0: invokestatic #3 // Method initializer:()V
+        """.trimMargin()
+        val bodies = parseCallBodies(sample, setOf("executeQueries"))
+        assertEquals(listOf("public void executeQueries(int)", "public void executeQueries(java.lang.String)"),
+            bodies.map { it.header })
+        assertEquals(listOf("0: invokestatic #1 // Method first:()V"), bodies[0].edges)
+        assertEquals(listOf("0: invokestatic #2 // Method second:()V"), bodies[1].edges)
     }
 
     private fun signature(method: Method): String =

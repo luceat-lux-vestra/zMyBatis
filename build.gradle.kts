@@ -611,6 +611,8 @@ tasks.withType<Test>().configureEach {
 
 tasks {
     test {
+        // Diagnostic-only: the Gradle build JDK includes javap even if the IDE test runtime does not.
+        systemProperty("zmybatis.diagnostic.buildJavaHome", System.getProperty("java.home"))
         filter {
             excludeTestsMatching("com.algorist.zMyBatis.JavaActionContextDiskFixtureTest")
             excludeTestsMatching("com.algorist.zMyBatis.KotlinActionContextBoundaryTest")
