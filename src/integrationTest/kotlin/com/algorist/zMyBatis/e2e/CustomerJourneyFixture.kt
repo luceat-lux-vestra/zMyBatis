@@ -218,127 +218,76 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
 }
 
 /**
- * Preserve only structural tokens from unknown history content. Never emit
- * arbitrary strings, identifiers, numeric values, paths or raw history.
- * Known synthetic query matches are labelled longest-first.
+ * Bounded oracle for the pinned fixture's observed UTF-8 .sql history.
+ * A complete framed body must equal one of the known single-line statements.
+ * This is not a general SQL parser or a maintained IDE storage contract.
  */
-private fun historyLineShape(line: String, queries: Map<String, String>): String {
-    val known = queries.entries.sortedByDescending { it.value.length }
-    val shape = StringBuilder()
-    var offset = 0
-    while (offset < line.length && shape.length < 160) {
-        val match = known.firstOrNull { line.startsWith(it.value, offset) }
-        if (match != null) {
-            shape.append("[SQL:").append(match.key).append(']')
-            offset += match.value.length
-            continue
-        }
-        val ch = line[offset++]
-        when {
-            ch == ' ' -> shape.append(' ')
-            ch == '\t' -> shape.append("[TAB]")
-            ch == '\r' -> shape.append("[CR]")
-            ch == '\u0000' -> shape.append("[NUL]")
-            ch in "{}[]<>=:;,\"'()-" -> shape.append(ch)
-            else -> {
-                // Collapse every unknown run to one token, including all
-                // letters/digits and non-whitelisted punctuation.
-                shape.append("[X]")
-                while (offset < line.length &&
-                    line[offset] !in " \t\r\u0000{}[]<>=:;,\"'()-" &&
-                    known.none { line.startsWith(it.value, offset) }) {
-                    offset++
-                }
-            }
-        }
+private fun framedCustomerHistoryMatches(bytes: ByteArray, expected: Set<String>): Set<String> {
+    val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    check('\u0000' !in text) { "native SQL history contains NUL" }
+    val lines = text.lines()
+    // The pinned fixture records have a ;-- metadata -- separator on its own
+    // line. Do not infer a timestamp grammar or parse arbitrary SQL here.
+    val boundaries = lines.indices.filter { i ->
+        val line = lines[i].trim()
+        line.startsWith(";-- ") && line.endsWith("--") &&
+            line.length > ";-- ".length + "--".length &&
+            line.substring(";-- ".length, line.length - "--".length).isNotBlank()
     }
-    if (offset < line.length) shape.append("[TRUNCATED]")
-    return shape.toString()
+    return boundaries.mapIndexedNotNull { index, start ->
+        val end = boundaries.getOrElse(index + 1) { lines.size }
+        val body = lines.subList(start + 1, end).joinToString("\n").trim()
+        expected.firstOrNull { body == "$it;" }
+    }.toSet()
 }
 
-private fun hasIndependentBaseHistory(contents: List<String>, base: String, edited: String): Boolean =
-    contents.any { base in it.replace(edited, "\u0000".repeat(edited.length)) }
+private fun verifyCustomerHistoryOracleControls(base: String, edited: String, cancelled: String) {
+    val expected = setOf(base, edited, cancelled)
+    val header = ";-- fixture metadata --"
+    fun matches(text: String) = framedCustomerHistoryMatches(text.toByteArray(Charsets.UTF_8), expected)
+    check(matches("$header\n$edited;") == setOf(edited))
+    check(matches("$header\n$base;\n$header\n$edited;\n$header\n$base;") == setOf(base, edited))
+    check(matches("$header\n$cancelled;") == setOf(cancelled))
+    check(matches("$base;\n$edited;").isEmpty())
+    check(matches("$header\n-- $base;\n$header\n/*\n$edited;\n*/").isEmpty())
+    check(matches("$header\n$base;\nSELECT 1;\n$header\nSELECT '$edited';").isEmpty())
+    check(matches("$header\n$base;\n$header\n$edited;\n") == setOf(base, edited))
+    check(matches("$header\r\n$base;\r\n$header\r\n$edited;") == setOf(base, edited))
+    check(runCatching { framedCustomerHistoryMatches(byteArrayOf(0xc3.toByte(), 0x28), expected) }.isFailure)
+    check(runCatching { matches("$header\n$base;\u0000") }.isFailure)
+}
 
-/**
- * This is a byte-presence oracle and a bounded format probe, not a decoder
- * for an undocumented native history schema. Normal close precedes this
- * check. The native History UI is the separate supported user-facing surface.
- */
+/** Run only after normal close of the disposable Starter application. */
 internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: String) {
     val history = configDir.resolve("consoles/.history")
     assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
     val editedSql = "$CUSTOMER_SQL WHERE id = 2"
-    val queries = mapOf("base" to CUSTOMER_SQL, "edited" to editedSql, "cancelled" to cancelledSql)
-    check(queries.values.all { sql -> sql.all { it.code <= 127 } })
+    val expected = setOf(CUSTOMER_SQL, editedSql, cancelledSql)
+    check(expected.size == 3 && expected.all { sql -> sql.all { it.code in 32..126 } })
+    verifyCustomerHistoryOracleControls(CUSTOMER_SQL, editedSql, cancelledSql)
     val files = Files.walk(history).use { paths ->
         paths.filter { Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile }
             .toList()
     }
-    val contents = files.map { Files.readString(it, Charsets.ISO_8859_1) }
-    println("ZMYBATIS_SAVE_PROBE history_files=${contents.size}")
-    for ((index, content) in contents.withIndex()) {
-        if (queries.values.none { it in content }) continue
-        val file = files[index]
-        val suffix = file.fileName.toString().substringAfterLast('.', "").lowercase()
-        val extension = if (suffix in setOf("sql", "txt", "xml", "json", "jsonl", "log", "dat", "bin")) suffix else "other"
-        val validUtf8 = try {
-            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(content.toByteArray(Charsets.ISO_8859_1)))
-            true
-        } catch (_: java.nio.charset.CharacterCodingException) {
-            false
-        }
-        val lines = content.split('\n')
-        val hits = lines.indices.filter { i -> queries.values.any { it in lines[i] } }
-        val selected = hits.flatMap { i -> (maxOf(0, i - 1)..minOf(lines.lastIndex, i + 1)).toList() }
-            .distinct().sorted()
-        println("ZMYBATIS_SAVE_PROBE history_shape file_index=$index extension=$extension " +
-            "strict_utf8=$validUtf8 bytes=${content.length} lines=${lines.size} " +
-            "nul_count=${content.count { it == '\u0000' }} hit_lines=${hits.size}")
-        // Keep the complete bounded neighbourhood of every known query.
-        // If capped, report it explicitly rather than implying full coverage.
-        for (lineIndex in selected.take(24)) {
-            val line = lines[lineIndex]
-            val exactLabels = queries.filterValues { sql -> line.trim() == sql }.keys
-            val terminatedLabels = queries.filterValues { sql -> line.trim() == "$sql;" }.keys
-            val shape = historyLineShape(line, queries)
-            println("ZMYBATIS_SAVE_PROBE history_line file_index=$index line_index=$lineIndex " +
-                "length=${line.length} exact_labels=$exactLabels semicolon_labels=$terminatedLabels shape=$shape")
-        }
-        println("ZMYBATIS_SAVE_PROBE history_shape_truncated=${selected.size > 24}")
-        // A single very long record line may hide a match beyond the
-        // line-shape limit. Capture bounded local structural context too.
-        for ((label, sql) in queries) {
-            var from = 0
-            var count = 0
-            while (count < 8) {
-                val start = content.indexOf(sql, from)
-                if (start < 0) break
-                val end = start + sql.length
-                val before = content.substring(maxOf(0, start - 48), start)
-                val after = content.substring(end, minOf(content.length, end + 48))
-                // Redact unknown content, preserve newline positions explicitly.
-                val left = before.split('\n').joinToString("[LF]") { historyLineShape(it, emptyMap()) }
-                val right = after.split('\n').joinToString("[LF]") { historyLineShape(it, emptyMap()) }
-                println("ZMYBATIS_SAVE_PROBE history_context file_index=$index label=$label " +
-                    "offset=$start before=$left after=$right")
-                from = end
-                count++
-            }
-            println("ZMYBATIS_SAVE_PROBE history_context_truncated file_index=$index label=$label " +
-                "truncated=${content.indexOf(sql, from) >= 0}")
+    val matches = mutableSetOf<String>()
+    var sqlFiles = 0
+    for (file in files) {
+        val bytes = Files.readAllBytes(file)
+        // Retain conservative cancellation evidence across all history files,
+        // even ones outside the observed text representation.
+        assertFalse(cancelledSql in bytes.toString(Charsets.ISO_8859_1),
+            "cancelled SQL must not enter native history")
+        if (file.fileName.toString().endsWith(".sql", ignoreCase = true)) {
+            sqlFiles++
+            matches.addAll(framedCustomerHistoryMatches(bytes, expected))
         }
     }
-    // Exercise the oracle against known misleading substrings independently
-    // of the actual persisted content; no fixture mutation or fake history.
-    assertFalse(hasIndependentBaseHistory(listOf(editedSql), CUSTOMER_SQL, editedSql))
-    assertTrue(hasIndependentBaseHistory(listOf(editedSql, CUSTOMER_SQL), CUSTOMER_SQL, editedSql))
-    assertEquals("[SQL:edited]", historyLineShape(editedSql, queries))
-    assertEquals("[X]:[SQL:base];", historyLineShape("unknown:$CUSTOMER_SQL;", queries))
-    assertTrue(contents.any { editedSql in it }, "edited unsaved SQL must enter native Database Tools history")
-    assertFalse(contents.any { cancelledSql in it }, "cancelled SQL must not enter native history")
-    assertTrue(hasIndependentBaseHistory(contents, CUSTOMER_SQL, editedSql),
-        "independent base customer SQL bytes must enter native history")
-    println("ZMYBATIS_SAVE_PROBE history_independent_literals=verified record_format=unverified")
+    assertTrue(sqlFiles > 0, "observed native SQL history representation must exist")
+    assertTrue(CUSTOMER_SQL in matches, "complete framed base SQL record must enter native history")
+    assertTrue(editedSql in matches, "complete framed edited SQL record must enter native history")
+    assertFalse(cancelledSql in matches, "cancelled record must not enter native history")
+    println("ZMYBATIS_SAVE_PROBE history_framed_records=verified sql_files=$sqlFiles " +
+        "base=true edited=true cancelled=false oracle_controls=verified")
 }
 
 /**
