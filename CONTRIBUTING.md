@@ -4,7 +4,7 @@ zMyBatis is a public Apache-2.0 repository. This document covers contribution me
 
 ## Before you start
 
-- Read [AGENTS.md](AGENTS.md) for the current enforced baseline, known product gaps, and exact-HEAD review rules.
+- Read [AGENTS.md](AGENTS.md) for the current enforced baseline, known product gaps, and local CI/review rules.
 - Read [SECURITY.md](SECURITY.md) for vulnerability reporting instead of opening a public PR.
 - If a change touches `.github/workflows/`, `.github/workflow-policy/`, `.github/dependabot.yml`, or `.github/merge-gate-policy.yml`, treat the checked-in trust/release policy as executable governance, not documentation-only guidance.
 - Do not fold product/Leap redesign into a repository-governance change merely because the same audit exposed both.
@@ -12,20 +12,20 @@ zMyBatis is a public Apache-2.0 repository. This document covers contribution me
 ## Branching and PRs
 
 - Branch from a freshly read `main` and record the base SHA for tracked hardening/architecture work.
-- Keep one independently reviewable purpose per PR. Follow the repository-local [EG-AI-001 execution policy](docs/engineering/agent-execution-policy.md) and [agent recovery](docs/engineering/agent-recovery.md) for authorization, checkpoints, and exact evidence.
-- `main` is squash-only. A prior PASS is invalid after any HEAD movement.
+- Keep one independently reviewable purpose per PR. Follow the repository-local [EG-AI-001 execution policy](docs/engineering/agent-execution-policy.md) and [agent recovery](docs/engineering/agent-recovery.md) for authorization, checkpoints, and safe mutation.
+- `main` is squash-only. Satisfy current native required checks and review relevant changes; do not force full revalidation solely on SHA movement.
 - Treat same-repository and fork PR source as untrusted input for workflow authority decisions.
 
 ## Required evidence before review
 
 Run the narrowest evidence capable of falsifying the changed contract and record it in the PR description.
 
-- Documentation-only changes: use the narrow syntactic scope in `AGENTS.md` and the actual `.github/workflows/build.yml`. The canonical `.github/merge-gate-policy.yml` owns the component set: nine non-E2E components must succeed (including dependency submission validation and scope checks), and Starter / Driver E2E must be skipped for this scope. Product Build/Test/Qodana/Plugin Verifier work is non-applicable; Lint workflows and Dependency Review still run. The single PR scope job uses immutable base/head and merge-parent identity, with both paths of renames represented as delete/add; unknown scope restores ordinary validation. Build, Test, Verify and E2E consume that one decision. Documentation review still must establish claim correctness.
+- Documentation-only changes skip heavy product jobs. CI-only changes run core Build/Test, lint and dependency checks. Product/build changes and E2E/JDK workflow changes additionally run Plugin Verifier and real IDEA/DataGrip E2E for ready PRs. Full Qodana runs on the existing weekly/manual and release routes. For a workflow change affecting host behavior, qualify it using the maintained manual E2E/Verifier paths when not automatically covered.
 - Product code: `./gradlew check`; `./gradlew buildPlugin`; `./gradlew verifyPlugin` when IntelliJ/Database API compatibility is plausibly affected.
 - Workflow/policy changes: `python3 .github/workflow-policy/test_policy.py` and `python3 .github/workflow-policy/test_release_provenance.py` as applicable. The internal `Lint workflows` job additionally runs immutable-pin checks, trust-boundary checks, required-context/release-provenance checks, actionlint, and zizmor.
 - Parsing/parameter/evaluation/rendering changes: add or update a falsifiable product contract test. See `docs/test-contracts.md`; the old template/debug tests were removed and must not be cited as evidence.
 - Session/Database Tools lifecycle changes: distinguish pure automated evidence from real IDE/database platform evidence instead of claiming unit tests cover both.
-- Every change: record E2E applicability under [docs/e2e-testing.md](docs/e2e-testing.md). When process-level evidence applies, run the maintained Starter/Driver scenario on the exact final PR HEAD; E2E is not an unconditional required context for lower-level-only changes.
+- For changes requiring process-level proof, use [docs/e2e-testing.md](docs/e2e-testing.md) and the relevant maintained scenario; no mandatory per-change applicability dossier.
 
 CI green is necessary, not sufficient. UNKNOWN/UNVERIFIED evidence is not a PASS.
 

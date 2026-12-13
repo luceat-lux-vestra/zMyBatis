@@ -192,11 +192,11 @@ Baseline evidence for ordinary code changes is selected by the changed contract 
 - `./gradlew buildPlugin`;
 - `./gradlew verifyPlugin` when platform/API compatibility is plausibly affected;
 - required CI/static-analysis gates;
-- an explicit E2E applicability assessment under [docs/e2e-testing.md](docs/e2e-testing.md); when process-level evidence applies, the maintained Starter/Driver scenario must run on the exact final PR HEAD.
+- an explicit E2E applicability assessment under [docs/e2e-testing.md](docs/e2e-testing.md); when process-level evidence applies, run the relevant maintained Starter/Driver scenario for the change.
 
 Leap evidence must be indexed by the maintained contract/domain boundary rather than by removed legacy class names. Historical legacy evidence may explain past decisions, but current product proof comes from maintained contract tests and packaged/runtime evidence.
 
-Documentation-only CI uses a deliberately narrow syntactic fast path when **every** changed file is one of `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, or a Markdown file under `docs/**`. This is not a semantic classifier or product proof. Build, Test, Inspect code and Verify plugin retain successful non-applicable evidence slots without product/runtime work; PR scope, Qodana scope, Lint workflows, Dependency submission PR validation and Dependency Review retain their applicable checks. Merge Gate requires all nine non-E2E components to succeed and Starter / Driver E2E to be skipped for this scope. CodeQL is not scheduled for documentation-only changes. Unknown changed-file scope restores ordinary validation. Review documentation claims against actual source.
+PR validation uses a small local policy: docs-only changes skip product work; ordinary CI-only changes run Build/Test, workflow and dependency checks; product/build changes and E2E/JDK workflow changes also require Plugin Verifier and IDEA/DataGrip E2E when ready. Unknown scope uses extended validation. Full Qodana runs in the existing weekly/manual workflow and release preflight, not every PR. For CI changes affecting actual host behavior or compatibility, run the existing manual qualification if the ordinary route does not cover it. Review substantive changes and unresolved defects; no separate exact-HEAD or composition certificate, historical replay, or blanket full-review rerun. Optimize PR feedback and aggregate runner work with native cache/concurrency and real bottleneck reduction.
 
 Do not delete, ignore, soften, or bypass assertions/checks to obtain green CI. UNKNOWN/UNVERIFIED evidence is not a PASS.
 
@@ -215,8 +215,7 @@ green run. A deterministic failure should be fixed rather than hidden by
 reruns; a suspected transient/environment failure may be rerun only when the
 available evidence makes that hypothesis credible.
 
-If remediation changes a premise of exact-HEAD proof, invalidate the affected
-evidence and re-run the relevant validation on the new exact final PR HEAD.
+Revalidate materially affected behavior and satisfy current native required checks; do not repeat unrelated validation or full reviews solely because the SHA changes.
 
 ## 8. CI / GitHub Actions — hardened baseline
 
@@ -226,7 +225,7 @@ The live ruleset has exactly one required context:
 
 - `Merge Gate`
 
-`Merge Gate` is the fail-closed aggregate in `.github/workflows/build.yml`. The checked-in `.github/merge-gate-policy.yml` defines its nine non-E2E components (PR scope, Build, Test, Qodana scope, Inspect code, Dependency submission PR validation, Verify plugin, Lint workflows and Dependency Review) plus conditional Starter / Driver E2E. All nine must succeed; E2E must succeed when required and be skipped when non-applicable. The live `main protection` ruleset requires the aggregate with squash-only linear history, review-thread resolution and no bypass actors; `requireBranchUpToDate: false` means base advancement alone does not impose native strict freshness. This does not waive exact-composition or semantic-interaction proof under agent recovery. Inspect relevant live settings directly on settings changes and merge/release preflight; follow the [mandatory publication ruleset preflight](docs/release-recovery.md#mandatory-live-publication-ruleset-preflight) before tag creation or publication. The recurring audit is retired. Privileged evidence remains unverified until read back (#577).
+The native required `Merge Gate` aggregates the applicable jobs in [`.github/merge-gate-policy.yml`](.github/merge-gate-policy.yml). Loose checks do not force branch updates on base advancement. Respect actual merge conflicts, live rules and material interactions. Inspect relevant live settings on changes and follow the [mandatory publication ruleset preflight](docs/release-recovery.md#mandatory-live-publication-ruleset-preflight) before tag creation or publication. Recurring settings audit is retired.
 
 Workflow trust-boundary rules:
 
@@ -236,12 +235,12 @@ Workflow trust-boundary rules:
 - read-only checkout jobs use `persist-credentials: false`;
 - trusted dependency-submission changes are pre-merge validated through a read-only PR adapter that runs the same pinned Gradle action in `generate-and-upload` mode; PR graphs remain `refs/pull/...` evidence and can never replace the protected-main `generate-and-submit` publisher;
 - CodeQL `init` / `analyze` pin changes are pre-merge exercised only in the read-only `Lint workflows` lane using the representative Actions language, `build-mode: none`, local SARIF, and `upload: never`; PR runtime output cannot satisfy protected-main CodeQL or release evidence authority, and routine full PR CodeQL remains disabled;
-- `Inspect code` is the authoritative Qodana gate;
+- `qodana-full.yml` owns full Qodana scans; release preflight retains the actual source/SARIF requirement;
 - the internal `Lint workflows` job in `build.yml` runs repository pin/trust/required-context/release-provenance checks plus actionlint and zizmor;
 - the checked-in negative controls must continue to fail for deliberately bad fixtures;
 - `release.yml` is included in pinning, permission, actionlint, zizmor, and release-provenance review. It is **not** pending or exempt from hardening.
 
-`E2E / Starter / Driver E2E` is maintained process-level evidence from completed issue #130. It remains separately visible rather than an unconditional ruleset context; applicability is decided per change under `docs/e2e-testing.md`, and an applicable scenario must pass on the exact final HEAD. Do not substitute template IDE startup or robot-server smoke for falsifiable production-path evidence.
+`E2E / Starter / Driver E2E` is maintained process-level evidence from completed issue #130. The extended PR route and manual qualification are described in `docs/e2e-testing.md`; retain real applicable host proof. Do not substitute template IDE startup or robot-server smoke for falsifiable production-path evidence.
 
 Dependency update ownership and toolchain lifecycle: [dependency-lifecycle.md](docs/engineering/dependency-lifecycle.md) and `.github/dependency-update-policy.json`. Native Dependabot first; coordinated provider-gap changes use ordinary reviewed PRs.
 
@@ -285,7 +284,7 @@ The completed #67 readiness baseline remains a maintenance contract for:
 - independent IDEA Ultimate and DataGrip host evidence;
 - responsiveness, cancellation and retained-resource safety;
 - source/target/lifecycle correctness;
-- exact-head validation discipline.
+- relevant product validation and native merge checks.
 
 It does **not** freeze superseded dynamic-admission or PostgreSQL BIGINT materializer restrictions as
 the 1.0 product contract.
@@ -303,7 +302,7 @@ routing. Any temporary bridge requires an explicit owner and deletion point.
 
 ## 11. Review discipline
 
-Review the exact final PR HEAD for:
+Review substantive changes and unresolved defects for:
 
 - functional correctness and regressions;
 - mapper/dynamic-SQL/parameter fidelity;
@@ -318,7 +317,7 @@ Review the exact final PR HEAD for:
 
 For Leap architecture work, additionally review dependency direction, whether a legacy component is being preserved by inertia, whether a bridge has a deletion point, and whether an adapter is leaking platform objects into core models.
 
-A PASS applies only to the reviewed HEAD SHA. Any HEAD movement invalidates it. Merge by squash only after fresh HEAD/main readback and exact-head approval. Post-merge workflows are reserved for checks or actions that require merged/default-branch state; ordinary product validation is not repeated merely because main advanced.
+Use incremental or targeted follow-up review for small changes. Merge by squash when native checks, applicable review and local product gates are satisfied; guard the merge against concurrent branch changes. Post-merge workflows are reserved for checks or actions that require merged/default-branch state; ordinary product validation is not repeated merely because main advanced.
 
 ## 12. Native Database Tools UX parity
 

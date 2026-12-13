@@ -45,7 +45,7 @@
       "authority": "https://api.adoptium.net/v3/info/available_releases",
       "mechanism": "Official fail-closed Adoptium LTS resolver once per run; Build and trusted main/manual callers forward the same required output to reusable E2E. setup-java refreshes the current patch. Gradle and Maven compile using the selected JVM; both E2E paths reject a candidate Java major mismatch. Local macOS fixture resolves the same official LTS major and checksums the latest GA JDK archive, verifies runtime version, and scopes JAVA_HOME to Maven.",
       "owner": "luceat-lux-vestra/zMyBatis#562",
-      "validation": "Exact-head full Merge Gate, both current-stable IDE hosts, graph, Qodana, release provenance and actual runtime compatibility.",
+      "validation": "Applicable Merge Gate, both current-stable IDE hosts for platform changes, graph, full Qodana and release provenance as required.",
       "provenance": {
         "resolver": "adoptium-lts/v1",
         "resolver_path": ".github/workflows/java-lts.yml"
