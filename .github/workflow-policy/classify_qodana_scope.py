@@ -137,7 +137,7 @@ def self_test() -> None:
         [{"filename": ".github/workflows/codeql.yml", "status": "modified"}], 1
     ).required
     assert not decide(
-        [{"filename": ".github/workflow-policy/check_live_settings.py", "status": "modified"}], 1
+        [{"filename": ".github/workflow-policy/check_pins.py", "status": "modified"}], 1
     ).required
     assert not decide(
         [{

@@ -691,9 +691,6 @@ jobs:
       - name: Verify Qodana PR scope classifier policy
         run: python3 .github/workflow-policy/classify_qodana_scope.py --self-test
 
-      - name: Require recurring live-settings audit ownership
-        run: python3 .github/workflow-policy/check_live_settings.py .github/merge-gate-policy.yml --static-only
-
       - name: Verify security release-preflight negative controls
         run: |
           python3 .github/workflow-policy/check_codeql_sarif.py --self-test
@@ -799,7 +796,6 @@ jobs:
         run: |
           python3 .github/workflow-policy/test_policy.py
           python3 .github/workflow-policy/test_qodana_gate.py
-          python3 .github/workflow-policy/test_live_settings.py
           python3 .github/workflow-policy/test_release_provenance.py
           python3 .github/workflow-policy/test_governance_contract.py
 

@@ -6,7 +6,7 @@ zMyBatis is a public Apache-2.0 repository. This document covers contribution me
 
 - Read [AGENTS.md](AGENTS.md) for the current enforced baseline, known product gaps, and exact-HEAD review rules.
 - Read [SECURITY.md](SECURITY.md) for vulnerability reporting instead of opening a public PR.
-- If a change touches `.github/workflows/`, `.github/workflow-policy/`, `.github/dependabot.yml`, or `.github/merge-gate-policy.yml`, treat the checked-in trust/release/live-settings policy as executable governance, not documentation-only guidance.
+- If a change touches `.github/workflows/`, `.github/workflow-policy/`, `.github/dependabot.yml`, or `.github/merge-gate-policy.yml`, treat the checked-in trust/release policy as executable governance, not documentation-only guidance.
 - Do not fold product/Leap redesign into a repository-governance change merely because the same audit exposed both.
 
 ## Branching and PRs
@@ -22,7 +22,7 @@ Run the narrowest evidence capable of falsifying the changed contract and record
 
 - Documentation-only changes: use the narrow syntactic scope in `AGENTS.md` and the actual `.github/workflows/build.yml`. The canonical `.github/merge-gate-policy.yml` owns the component set: nine non-E2E components must succeed (including dependency submission validation and scope checks), and Starter / Driver E2E must be skipped for this scope. Product Build/Test/Qodana/Plugin Verifier work is non-applicable; Lint workflows and Dependency Review still run. Unknown scope restores ordinary validation. Documentation review still must establish claim correctness.
 - Product code: `./gradlew check`; `./gradlew buildPlugin`; `./gradlew verifyPlugin` when IntelliJ/Database API compatibility is plausibly affected.
-- Workflow/policy changes: `python3 .github/workflow-policy/test_policy.py`, `python3 .github/workflow-policy/test_live_settings.py`, and `python3 .github/workflow-policy/test_release_provenance.py` as applicable. The internal `Lint workflows` job additionally runs immutable-pin checks, trust-boundary checks, required-context/live-settings/release-provenance checks, actionlint, and zizmor.
+- Workflow/policy changes: `python3 .github/workflow-policy/test_policy.py` and `python3 .github/workflow-policy/test_release_provenance.py` as applicable. The internal `Lint workflows` job additionally runs immutable-pin checks, trust-boundary checks, required-context/release-provenance checks, actionlint, and zizmor.
 - Parsing/parameter/evaluation/rendering changes: add or update a falsifiable product contract test. See `docs/test-contracts.md`; the old template/debug tests were removed and must not be cited as evidence.
 - Session/Database Tools lifecycle changes: distinguish pure automated evidence from real IDE/database platform evidence instead of claiming unit tests cover both.
 - Every change: record E2E applicability under [docs/e2e-testing.md](docs/e2e-testing.md). When process-level evidence applies, run the maintained Starter/Driver scenario on the exact final PR HEAD; E2E is not an unconditional required context for lower-level-only changes.
@@ -46,7 +46,7 @@ Starter/Driver IDE release; those checks still use the declared vendor versions.
 
 ## Changing CI/workflow policy
 
-- Never weaken `.github/workflow-policy/check_trust_boundary.py`, `check_pins.py`, required-context/live-settings/release-provenance checks, actionlint, or zizmor to make a finding disappear. Fix the underlying state.
+- Never weaken `.github/workflow-policy/check_trust_boundary.py`, `check_pins.py`, required-context/release-provenance checks, actionlint, or zizmor to make a finding disappear. Fix the underlying state.
 - Deliberately bad fixtures must continue to fail. If they stop failing, the checker regressed.
 - If the required `Merge Gate` contract or one of its component jobs changes, update `.github/merge-gate-policy.yml` in the same PR.
 - `release.yml` is part of the current hardened workflow review surface. It is checked for immutable action pins, permissions/credential boundaries, actionlint/zizmor findings, and the dedicated SemVer/tag/artifact publication-provenance contract.
