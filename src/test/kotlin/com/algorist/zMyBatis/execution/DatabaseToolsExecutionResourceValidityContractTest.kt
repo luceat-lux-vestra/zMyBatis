@@ -65,7 +65,8 @@ class DatabaseToolsExecutionResourceValidityContractTest {
         val firstDisposedCheck = perform.indexOf("!console.isValid")
         val documentAccess = perform.indexOf("val consoleDoc = console.document")
         val firstEditorCheck = perform.indexOf("consoleEditor.isDisposed")
-        val nativeQuery = perform.indexOf("JdbcConsoleProvider.doRunQueryInConsole")
+        val nativePreflight = perform.indexOf("console.beforeExecuteQueries(approvedModel)")
+        val nativeQuery = perform.indexOf("console.executeQueries(consoleEditor, approvedModel, info.execOption)")
         val lastProjectCheck = perform.lastIndexOf("if (isProjectUnavailable())")
         val lastDisposedCheck = perform.lastIndexOf("!console.isValid")
         val lastEditorCheck = perform.lastIndexOf("consoleEditor.isDisposed")
@@ -75,16 +76,22 @@ class DatabaseToolsExecutionResourceValidityContractTest {
         assertTrue("performExecution must check editor before document access", firstEditorCheck >= 0)
         assertTrue(documentAccess > firstEditorCheck)
 
-        assertTrue("native query invocation must exist", nativeQuery >= 0)
+        assertTrue("native preflight must precede direct dispatch", nativePreflight >= 0 && nativeQuery > nativePreflight)
+        assertTrue("project lifecycle must be revalidated after native preflight", lastProjectCheck > nativePreflight)
+        val afterPreflight = perform.substring(nativePreflight, nativeQuery)
+        assertTrue(afterPreflight.contains("!preExecutionCheck()"))
+        assertTrue(afterPreflight.contains("!surfaceStillIsolated()"))
+        assertTrue(afterPreflight.contains("consoleDoc.modificationStamp != approvedRevision"))
+        assertTrue(afterPreflight.contains("restoreAfterMutation()"))
         assertTrue("project lifecycle must be rechecked after console document mutation", lastProjectCheck >= 0)
         val finalProjectBranch = perform.substring(lastProjectCheck, lastDisposedCheck)
         assertTrue(
             "lifecycle closure after document mutation must restore the original console text",
             finalProjectBranch.contains("restoreConsoleDocumentAfterFailure(consoleDoc, originalText)"),
         )
-        assertTrue("console must be rechecked immediately before native execution path", lastDisposedCheck >= 0)
+        assertTrue("console must be rechecked after native preflight", lastDisposedCheck > nativePreflight)
         assertTrue(nativeQuery > lastDisposedCheck)
-        assertTrue("editor must be rechecked before native execution path", lastEditorCheck >= 0)
+        assertTrue("editor must be rechecked after native preflight", lastEditorCheck > nativePreflight)
         assertTrue(nativeQuery > lastEditorCheck)
     }
 

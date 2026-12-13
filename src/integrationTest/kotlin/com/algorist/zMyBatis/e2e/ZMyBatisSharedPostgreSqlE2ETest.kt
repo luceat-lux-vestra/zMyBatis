@@ -1097,12 +1097,19 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     @Test
     @Order(10)
     fun savedCustomerMapperExecutesRepeatedlyWithoutChangingEditor() {
-        fixture.claim("saved_customer_mapper", preview = true, afterClose = {
-            assertCustomerJourneyNativeHistory(fixture.configDir)
+        val cancelProbe = fixture.probe()
+        val cancelledSql = "SELECT * FROM customers WHERE id = 1 AND ${cancelProbe.firstExecutionPredicate()}"
+        fixture.claim("saved_customer_mapper", preview = true, requiredProbes = listOf(cancelProbe), afterClose = {
+            // A sequence is non-transactional: even a late or rolled-back
+            // cancelled invocation cannot hide behind unchanged table rows.
+            cancelProbe.assertNotExecuted()
+            assertCustomerJourneyNativeHistory(fixture.configDir, cancelledSql)
+            cancelProbe.proveJdbcPositiveControl(cancelledSql, 1L)
         }) {
             val customers = fixture.createCustomerData()
             executeSavedCustomerJourney(fixture.projectDir, customers)
-            diagnoseUnsavedCustomerSave(fixture.projectDir, customers, fixture.starterProcessId, fixture.configDir)
+            diagnoseUnsavedCustomerSave(fixture.projectDir, customers, fixture.starterProcessId, fixture.configDir,
+                cancelProbe, cancelledSql)
         }
     }
 

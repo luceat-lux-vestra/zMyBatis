@@ -16,15 +16,15 @@ mergeStrategy:
   requireBranchUpToDate: false
   requireLinearHistory: true
 
-# The live ruleset requires one stable aggregate context. PR scope, Build/Test/Qodana/
-# Plugin Verifier/workflow-policy/dependency evidence and conditional Starter/Driver
+# The live ruleset requires one stable aggregate context. PR scope, Build/Test/Plugin Verifier/workflow-policy/
+# dependency evidence and conditional Starter/Driver
 # E2E remain separate jobs inside build.yml; Merge Gate runs with always() and fails
 # unless every policy-declared component has the required result.
 requiredStatusChecks:
   - context: Merge Gate
     producedBy: .github/workflows/build.yml
     job: mergeGate
-    components: [ prScope, build, test, qodanaScope, inspectCode, dependencySubmissionValidation, verify, lint, dependencyReview, starterDriver ]
+    components: [ prScope, build, test, dependencySubmissionValidation, verify, lint, dependencyReview, starterDriver ]
 
 excludedFromRequiredChecks:
   - workflow: release.yml
@@ -44,7 +44,7 @@ advisoryChecks:
     disposition: advisory
     reason: >-
       Stable CodeQL Actions and Java/Kotlin analysis complement but do not
-      replace the required Qodana Inspect code authority. Stable CodeQL bundle
+      replace the scheduled/manual/release full Qodana authority. Stable CodeQL bundle
       2.27.1 accepts Kotlin 2.4.20, so #181 restores the Java/Kotlin leg without
       a nightly scanner or product Kotlin downgrade.
 
@@ -118,10 +118,9 @@ labels:
     repository-owned title prefixes only; arbitrary issue body/text is never
     classified heuristically.
 
-liveSettingsAudit:
-  workflow: .github/workflows/repository-settings-drift.yml
-  scheduleCron: "23 2 * * *"
-  pushPaths: [ ".github/merge-gate-policy.yml", ".github/workflow-policy/**", ".github/workflows/repository-settings-drift.yml" ]
+liveSettingsReadback:
+  # Inspect relevant live settings on change and merge/release preflight.
+  # No recurring audit or dedicated audit credential. Missing fields remain unverified.
   # PR #236 retired the legacy failure-triage pull_request_target workflow.
   # Repository Actions policy 5153 was created solely for that removed path and
   # must not remain as an independent live exception.

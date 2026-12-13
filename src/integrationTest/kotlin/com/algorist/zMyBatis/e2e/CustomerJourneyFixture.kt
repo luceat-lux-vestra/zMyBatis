@@ -2,6 +2,7 @@ package com.algorist.zMyBatis.e2e
 
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
+import com.intellij.driver.client.impl.RefWrapper
 import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.model.RemoteMouseButton
 import com.intellij.driver.sdk.Document
@@ -94,6 +95,8 @@ internal fun writeCustomerJourneyMapper(projectDir: Path) {
 }
 
 private data class SavedCustomerEditorState(
+    val editorIdentity: Int,
+    val editorClass: String,
     val text: String,
     val revision: Long,
     val caret: Int,
@@ -116,7 +119,12 @@ private fun Driver.savedCustomerEditorState(projectDir: Path): SavedCustomerEdit
         val document = selected.getDocument()
         val selection = selected.getSelectionModel()
         val range = cast(selection, CustomerJourneySelectionRange::class)
+        // Driver transport provides IDE-side identity, not the local proxy's.
+        // An identity hash is corroborating evidence, not collision-free proof.
+        val ref = (selected as RefWrapper).getRef()
         SavedCustomerEditorState(
+            editorIdentity = ref.identityHashCode(),
+            editorClass = ref.className(),
             text = document.getText(),
             revision = cast(document, CustomerJourneyDocumentRevision::class).getModificationStamp(),
             caret = selected.getCaretModel().getOffset(),
@@ -210,7 +218,7 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
 }
 
 /** Literal history presence, not an exactly-once counter for identical statements. */
-internal fun assertCustomerJourneyNativeHistory(configDir: Path) {
+internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: String) {
     val history = configDir.resolve("consoles/.history")
     assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
     val contents = Files.walk(history).use { paths ->
@@ -219,6 +227,7 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path) {
     assertTrue(contents.any { CUSTOMER_SQL in it }, "literal customer SQL must enter native Database Tools history")
     assertTrue(contents.any { "$CUSTOMER_SQL WHERE id = 2" in it },
         "edited unsaved SQL must enter native Database Tools history")
+    assertFalse(contents.any { cancelledSql in it }, "cancelled SQL must not enter native history")
 }
 
 /**
@@ -260,42 +269,50 @@ private fun Driver.withControlledAutosave(body: () -> Unit) {
 }
 
 /** #592 diagnostic candidate only. Preserve the original strict dirty/disk contract. */
-internal fun Driver.diagnoseUnsavedCustomerSave(projectDir: Path, data: CustomerJourneyData, wrapperPid: String, configDir: Path) {
+internal fun Driver.diagnoseUnsavedCustomerSave(
+    projectDir: Path,
+    data: CustomerJourneyData,
+    wrapperPid: String,
+    configDir: Path,
+    cancelProbe: PostgreSqlExecutionProbe,
+    cancelledSql: String,
+) {
     val path = projectDir.resolve(CUSTOMER_MAPPER)
     val original = Files.readString(path)
     val editedSql = "$CUSTOMER_SQL WHERE id = 2"
     val edited = original.replace(CUSTOMER_SQL, editedSql)
-    check(edited != original)
+    val cancelled = original.replace(CUSTOMER_SQL, cancelledSql)
+    check(edited != original && cancelled != original && edited != cancelled)
     val editor = ui.codeEditorForFile(CUSTOMER_MAPPER)
-    data.advanceNames()
-    val expected = data.rows().filter { it.first() == "2" }
-    assertEquals(listOf(listOf("2", "bob_next_next")), expected)
+    val cancelledRows = data.rows().filter { it.first() == "1" }
+    assertEquals(listOf(listOf("1", "alice_next")), cancelledRows)
+    cancelProbe.assertNotExecuted()
 
     val trace = MapperSaveTrace(wrapperPid, path, configDir)
-    fun assertDirty(stage: String): SavedCustomerEditorState {
+    fun assertDirty(stage: String, expectedText: String = edited): SavedCustomerEditorState {
         val state = savedCustomerEditorState(projectDir)
-        println("ZMYBATIS_SAVE_PROBE stage=$stage dirty=${state.unsaved} original_disk=${state.diskText == original} edited_disk=${state.diskText == edited}")
+        println("ZMYBATIS_SAVE_PROBE stage=$stage dirty=${state.unsaved} original_disk=${state.diskText == original} edited_disk=${state.diskText == expectedText}")
         assertTrue(state.unsaved, "$stage: mapper must remain unsaved")
         assertEquals(original, state.diskText, "$stage: no forced disk save")
-        assertEquals(edited, state.text)
+        assertEquals(expectedText, state.text)
         return state
     }
 
-    fun openEditedPreview(stage: String): SavedCustomerEditorState {
-        editor.clickOn(editedSql)
-        editor.clickOn(editedSql, RemoteMouseButton.RIGHT)
+    fun openEditedPreview(stage: String, query: String, expectedText: String): SavedCustomerEditorState {
+        editor.clickOn(query)
+        editor.clickOn(query, RemoteMouseButton.RIGHT)
         val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
         assertEquals("Execute (zMyBatis)", item.getText())
-        val before = assertDirty(stage)
+        val before = assertDirty(stage, expectedText)
         item.click()
         waitFor("edited customer preview or explicit refusal", timeout = 30.seconds) {
             customerFailureVisible() || ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']")
         }
         assertFalse(customerFailureVisible())
         ui.dialog(title = CUSTOMER_PREVIEW) {
-            assertEquals(editedSql, textArea().text.trim())
+            assertEquals(query, textArea().text.trim())
         }
-        assertDirty("preview_open")
+        assertDirty("preview_open", expectedText)
         return before
     }
 
@@ -307,26 +324,31 @@ internal fun Driver.diagnoseUnsavedCustomerSave(projectDir: Path, data: Customer
             // platform autosave is not a shipping behavior we suppress.
             withControlledAutosave {
                 trace.phase("controlled_edit") {
-                    editor.text = edited
-                    assertDirty("controlled_after_edit")
-                }
-                trace.phase("controlled_idle") {
-                    Thread.sleep(10_000)
-                    assertDirty("controlled_after_idle")
+                    editor.text = cancelled
+                    assertDirty("controlled_after_cancel_edit", cancelled)
                 }
                 val controlledBeforeCancel = trace.phase("controlled_cancel_prepare") {
-                    assertEquals(0, exactCustomerGridCount(expected))
-                    openEditedPreview("controlled_before_cancel")
+                    assertEquals(0, exactCustomerGridCount(cancelledRows))
+                    openEditedPreview("controlled_before_cancel", cancelledSql, cancelled)
                 }
                 trace.phase("controlled_cancel") {
                     ui.dialog(title = CUSTOMER_PREVIEW) { button("Cancel").click() }
                     ui.waitForNoOpenedDialogs()
-                    assertEquals(0, exactCustomerGridCount(expected))
-                    assertEquals(controlledBeforeCancel, assertDirty("controlled_after_cancel"))
+                    assertEquals(0, exactCustomerGridCount(cancelledRows))
+                    assertEquals(controlledBeforeCancel, assertDirty("controlled_after_cancel", cancelled))
+                    cancelProbe.assertNotExecuted()
+                }
+                val expected = trace.phase("controlled_approved_edit") {
+                    data.advanceNames()
+                    editor.text = edited
+                    assertDirty("controlled_after_approved_edit")
+                    data.rows().filter { it.first() == "2" }.also {
+                        assertEquals(listOf(listOf("2", "bob_next_next")), it)
+                    }
                 }
                 val beforeDispatch = trace.phase("controlled_dispatch_prepare") {
                     assertEquals(0, exactCustomerGridCount(expected))
-                    openEditedPreview("before_execute")
+                    openEditedPreview("before_execute", editedSql, edited)
                 }
                 trace.phase("controlled_dispatch_approved") {
                     ui.dialog(title = CUSTOMER_PREVIEW) { button("Execute").click() }
@@ -341,6 +363,7 @@ internal fun Driver.diagnoseUnsavedCustomerSave(projectDir: Path, data: Customer
                     assertEquals(1, exactCustomerGridCount(expected))
                     ui.waitForNoOpenedDialogs()
                     assertEquals(beforeDispatch, assertDirty("controlled_after_dispatch"))
+                    cancelProbe.assertNotExecuted()
                     println("ZMYBATIS_SAVE_PROBE controlled_native_execution=verified")
                 }
                 trace.phase("explicit_save_control") {

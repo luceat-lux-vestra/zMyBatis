@@ -1,9 +1,8 @@
 # Trusted full Qodana analysis for protected-main source identities.
 # Owner: issue #426 / R2A #104.
 #
-# This workflow is deliberately NOT a pull-request gate yet. The existing
-# Build / Inspect code job remains authoritative until release preflight,
-# recurring evidence and a fail-closed PR classifier are proven separately.
+# Full Qodana runs here on the existing weekly/manual cadence and at release
+# preflight, not on every PR. PR tests and security checks remain independent.
 # Explicit/manual candidate scans are never skipped by the schedule no-op guard.
 
 name: Qodana Full Scan

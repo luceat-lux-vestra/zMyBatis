@@ -234,7 +234,7 @@ remain necessary. A green automated gate is not a release authorization.
 
 ## Other gates
 
-`Inspect code`/Qodana and `Verify plugin` remain separate required evidence for static analysis and JetBrains compatibility. They do not substitute for the product assertions in `Test`.
+Full Qodana (weekly/manual/release) and extended `Verify plugin` remain separate evidence for static analysis and JetBrains compatibility. They do not substitute for the product assertions in `Test`.
 
 ## P2 caller-authority and dynamic-SQL parity evidence
 

@@ -95,6 +95,9 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                     <setting name="threshold">0 ms</setting>
                     <setting name="stackTrace">true</setting>
                   </event>
+                  <event name="jdk.DataLoss">
+                    <setting name="enabled">true</setting>
+                  </event>
                   <event name="jdk.MethodTrace">
                     <setting name="enabled">true</setting>
                     <setting name="threshold">0 ms</setting>
@@ -138,17 +141,28 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                     report(recording)
                 }
             } catch (diagnosticFailure: Throwable) {
-                if (primary != null) primary.addSuppressed(diagnosticFailure) else throw diagnosticFailure
+                if (primary != null) primary.addSuppressed(diagnosticFailure) else {
+                    primary = diagnosticFailure
+                    throw diagnosticFailure
+                }
             } finally {
                 // The raw JFR and jcmd output can include local paths. Only filtered
                 // synthetic mapper write stack metadata is printed to CI.
+                var cleanupError: Throwable? = null
                 for (file in listOf(recording, settings, commandLog, work)) {
                     try {
                         Files.deleteIfExists(file)
                     } catch (cleanupFailure: Exception) {
-                        if (primary != null) primary.addSuppressed(cleanupFailure)
-                        else println("ZMYBATIS_SAVE_PROBE cleanup_failed type=${cleanupFailure.javaClass.simpleName}")
+                        val sanitized = IllegalStateException(
+                            "raw diagnostic cleanup failed (type=${cleanupFailure.javaClass.simpleName})",
+                        )
+                        val prior = cleanupError
+                        if (prior == null) cleanupError = sanitized else prior.addSuppressed(sanitized)
                     }
+                }
+                cleanupError?.let { failure ->
+                    val prior = primary
+                    if (prior != null) prior.addSuppressed(failure) else throw failure
                 }
             }
         }
@@ -159,9 +173,13 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
             .redirectErrorStream(true)
             .redirectOutput(log.toFile())
             .start()
-        if (!process.waitFor(30, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            error("jcmd diagnostic timed out: ${args.first()}")
+        try {
+            check(process.waitFor(30, TimeUnit.SECONDS)) { "jcmd diagnostic timed out: ${args.first()}" }
+        } finally {
+            if (process.isAlive) {
+                process.destroyForcibly()
+                check(process.waitFor(10, TimeUnit.SECONDS)) { "jcmd did not terminate" }
+            }
         }
         val response = Files.readString(log)
         check(process.exitValue() == 0) {
@@ -193,18 +211,28 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
     private fun report(file: Path) {
         val writes = mutableMapOf<String, Int>()
         val requests = mutableMapOf<String, Int>()
+        val globalSaveMethods = setOf("saveAllDocuments", "saveAllDocumentsLater", "saveDocumentsInBackgroundWriteAction")
+        val calibration = phases.singleOrNull { it.name == "explicit_save_control" }
+        var globalSavesBeforeCalibration = 0
+        var exactWritesBeforeCalibration = 0
+        var dataLossEvents = 0
+        var methodTraceAvailable = false
         RecordingFile(file).use { recording ->
-            println("ZMYBATIS_SAVE_PROBE method_trace_event_available=${recording.readEventTypes().any { it.name == "jdk.MethodTrace" }}")
+            methodTraceAvailable = recording.readEventTypes().any { it.name == "jdk.MethodTrace" }
+            println("ZMYBATIS_SAVE_PROBE method_trace_event_available=$methodTraceAvailable")
             while (recording.hasMoreEvents()) {
                 val event = recording.readEvent()
                 val phase = phaseOf(event)
                 when (event.eventType.name) {
+                    "jdk.DataLoss" -> dataLossEvents++
                     "jdk.MethodTrace" -> {
                         // MethodTrace (JDK 25) captures the save call before
                         // asynchronous VFS writes. It does not expose arguments
                         // or prove that a particular request saved our mapper.
                         val method = event.getValue<RecordedMethod>("method")
                         requests[phase] = (requests[phase] ?: 0) + 1
+                        if (calibration != null && event.startTime.isBefore(calibration.begin) &&
+                            method.name in globalSaveMethods) globalSavesBeforeCalibration++
                         println("ZMYBATIS_SAVE_PROBE save_method phase=$phase method=${method.type.name}.${method.name} start=${event.startTime} end=${event.endTime}")
                         printStack(event)
                     }
@@ -212,10 +240,11 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                         val path = event.getString("path")?.let {
                             runCatching { Path.of(it).toAbsolutePath().normalize() }.getOrNull()
                         } ?: continue
-                        // Include common safe-write temporary siblings, not arbitrary IDE writes.
-                        if (path.parent != target.parent || !path.fileName.toString().startsWith(target.fileName.toString())) continue
+                        // Calibrate only the exact target, never arbitrary siblings.
+                        if (path != target) continue
                         writes[phase] = (writes[phase] ?: 0) + 1
-                        println("ZMYBATIS_SAVE_PROBE file_write phase=$phase exact_path=${path == target} start=${event.startTime} end=${event.endTime}")
+                        if (calibration != null && event.startTime.isBefore(calibration.begin)) exactWritesBeforeCalibration++
+                        println("ZMYBATIS_SAVE_PROBE file_write phase=$phase exact_path=true start=${event.startTime} end=${event.endTime}")
                         printStack(event)
                     }
                 }
@@ -223,7 +252,15 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         }
         println("ZMYBATIS_SAVE_PROBE save_method_counts=$requests")
         println("ZMYBATIS_SAVE_PROBE file_write_counts=$writes")
-        // Missing events do not establish no save: method support, filter
-        // matching, temp naming, native writes and async boundaries matter.
+        println("ZMYBATIS_SAVE_PROBE global_saves_before_calibration=$globalSavesBeforeCalibration exact_writes_before_calibration=$exactWritesBeforeCalibration data_loss_events=$dataLossEvents")
+        check(calibration != null) { "save-trace positive control not reached" }
+        check(methodTraceAvailable && dataLossEvents == 0) { "save-trace method support or recording integrity unverified" }
+        check((requests[calibration.name] ?: 0) > 0 && (writes[calibration.name] ?: 0) > 0) {
+            "explicit-save calibration must capture both a save method and exact mapper write"
+        }
+        check(globalSavesBeforeCalibration == 0 && exactWritesBeforeCalibration == 0) {
+            "global save or exact mapper write observed before explicit-save calibration"
+        }
+        println("ZMYBATIS_SAVE_PROBE calibrated_preservation=verified")
     }
 }

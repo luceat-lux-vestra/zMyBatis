@@ -678,22 +678,49 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 onFailure(DatabaseToolsSqlExecutionFailure.ScriptModelUnavailable)
                 return
             }
-            if (!console.beforeExecuteQueries(info.model)) {
+            val approvedModel = info.model
+            val approvedRevision = consoleDoc.modificationStamp
+            if (!console.beforeExecuteQueries(approvedModel)) {
                 LOG.warn("zMyBatis: #592 experimental native preflight rejected")
                 restoreAfterMutation()
                 onFailure(DatabaseToolsSqlExecutionFailure.ExecutionFailed)
                 return
             }
-            if (isProjectUnavailable() || !preExecutionCheck() || !surfaceStillIsolated() ||
-                consoleDoc.text != sql) {
+            if (isProjectUnavailable()) {
+                restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
+                return
+            }
+            if (!preExecutionCheck()) {
                 restoreAfterMutation()
                 onFailure(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
+                return
+            }
+            if (!console.isValid) {
+                restoreAfterMutation()
+                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleUnavailable)
+                return
+            }
+            if (consoleEditor.isDisposed) {
+                restoreAfterMutation()
+                onFailure(DatabaseToolsSqlExecutionFailure.EditorUnavailable)
+                return
+            }
+            if (!surfaceStillIsolated()) {
+                restoreAfterMutation()
+                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
+                return
+            }
+            if (info.editor !== consoleEditor || info.model !== approvedModel ||
+                approvedModel.textRange != fullRange || approvedModel.statements().toList().size != 1 ||
+                consoleDoc.modificationStamp != approvedRevision || consoleDoc.text != sql) {
+                restoreAfterMutation()
+                onFailure(DatabaseToolsSqlExecutionFailure.ScriptModelUnavailable)
                 return
             }
             // Acquisition already applies the selected schema. This bounded
             // candidate does not prove wrapper search-path/selection parity.
             LOG.info("zMyBatis: #592 experimental direct native dispatch")
-            console.executeQueries(info.editor, info.model, info.execOption)
+            console.executeQueries(consoleEditor, approvedModel, info.execOption)
             // This callback acknowledges native dispatch, not asynchronous DB completion
             // or result-grid presentation. Database Tools owns those terminal outcomes.
             onExecuted()

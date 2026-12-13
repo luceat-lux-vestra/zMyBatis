@@ -53,8 +53,8 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         assertTrue(adapter.contains("JdbcConsoleProvider.findScriptModelNoInject"))
         // Experimental candidate only; the unchanged main test still pins the old wrapper.
         assertFalse(adapter.contains("JdbcConsoleProvider.doRunQueryInConsole("))
-        assertTrue(adapter.contains("console.beforeExecuteQueries(info.model)"))
-        assertTrue(adapter.contains("console.executeQueries(info.editor, info.model, info.execOption)"))
+        assertTrue(adapter.contains("console.beforeExecuteQueries(approvedModel)"))
+        assertTrue(adapter.contains("console.executeQueries(consoleEditor, approvedModel, info.execOption)"))
         assertTrue(adapter.contains("editorFactory.createEditor(consoleDoc, project)"))
         assertTrue(adapter.contains("editorFactory.releaseEditor(transientEditor)"))
 
