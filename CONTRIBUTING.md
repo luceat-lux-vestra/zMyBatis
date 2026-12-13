@@ -20,7 +20,7 @@ zMyBatis is a public Apache-2.0 repository. This document covers contribution me
 
 Run the narrowest evidence capable of falsifying the changed contract and record it in the PR description.
 
-- Documentation-only changes: use the narrow syntactic scope in `AGENTS.md` and the actual `.github/workflows/build.yml`. The canonical `.github/merge-gate-policy.yml` owns the component set: nine non-E2E components must succeed (including dependency submission validation and scope checks), and Starter / Driver E2E must be skipped for this scope. Product Build/Test/Qodana/Plugin Verifier work is non-applicable; Lint workflows and Dependency Review still run. Unknown scope restores ordinary validation. Documentation review still must establish claim correctness.
+- Documentation-only changes: use the narrow syntactic scope in `AGENTS.md` and the actual `.github/workflows/build.yml`. The canonical `.github/merge-gate-policy.yml` owns the component set: nine non-E2E components must succeed (including dependency submission validation and scope checks), and Starter / Driver E2E must be skipped for this scope. Product Build/Test/Qodana/Plugin Verifier work is non-applicable; Lint workflows and Dependency Review still run. The single PR scope job uses immutable base/head and merge-parent identity, with both paths of renames represented as delete/add; unknown scope restores ordinary validation. Build, Test, Verify and E2E consume that one decision. Documentation review still must establish claim correctness.
 - Product code: `./gradlew check`; `./gradlew buildPlugin`; `./gradlew verifyPlugin` when IntelliJ/Database API compatibility is plausibly affected.
 - Workflow/policy changes: `python3 .github/workflow-policy/test_policy.py` and `python3 .github/workflow-policy/test_release_provenance.py` as applicable. The internal `Lint workflows` job additionally runs immutable-pin checks, trust-boundary checks, required-context/release-provenance checks, actionlint, and zizmor.
 - Parsing/parameter/evaluation/rendering changes: add or update a falsifiable product contract test. See `docs/test-contracts.md`; the old template/debug tests were removed and must not be cited as evidence.
@@ -47,7 +47,7 @@ Starter/Driver IDE release; those checks still use the declared vendor versions.
 ## Changing CI/workflow policy
 
 - Never weaken `.github/workflow-policy/check_trust_boundary.py`, `check_pins.py`, required-context/release-provenance checks, actionlint, or zizmor to make a finding disappear. Fix the underlying state.
-- Deliberately bad fixtures must continue to fail. If they stop failing, the checker regressed.
+- Repository-owned negative fixtures remain binding. Routine CI scans actual workflows; qualify changed actionlint/zizmor versions or invocation with `python3 .github/workflow-policy/test_policy.py --qualify-scanners` and record the result in that change's review evidence. Do not repeatedly test third-party scanner fixtures on unrelated PRs.
 - If the required `Merge Gate` contract or one of its component jobs changes, update `.github/merge-gate-policy.yml` in the same PR.
 - `release.yml` is part of the current hardened workflow review surface. It is checked for immutable action pins, permissions/credential boundaries, actionlint/zizmor findings, and the dedicated SemVer/tag/artifact publication-provenance contract.
 - Do not add a manual UI-test workflow unless the repository also contains real UI tests whose result is meaningful evidence. Template IDE/robot-server startup alone is not a test contract.

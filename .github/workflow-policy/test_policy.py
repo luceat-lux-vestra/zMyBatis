@@ -753,17 +753,19 @@ jobs:
     )
 
 
-def check_actionlint(failures: list[str]) -> None:
+def check_actionlint(failures: list[str], qualify_scanners: bool) -> None:
     actionlint = resolve_actionlint()
     if not actionlint:
         expect("actionlint is available", False, failures)
         return
 
-    good_rc = run([actionlint, *[str(path) for path in GOOD_FIXTURES]])
-    expect("actionlint accepts the good fixtures", good_rc == 0, failures)
-
     real_rc = run([actionlint, *[str(path) for path in REAL_WORKFLOWS]])
     expect("actionlint accepts every real workflow", real_rc == 0, failures)
+
+    if not qualify_scanners:
+        return
+    good_rc = run([actionlint, *[str(path) for path in GOOD_FIXTURES]])
+    expect("actionlint accepts the good fixtures", good_rc == 0, failures)
 
     with tempfile.TemporaryDirectory() as tmp:
         unrelated = Path(tmp) / "unrelated-workflow-call.yml"
@@ -788,11 +790,24 @@ jobs:
         )
 
 
-def check_zizmor(failures: list[str]) -> None:
+def check_zizmor(failures: list[str], qualify_scanners: bool) -> None:
     if not shutil.which("zizmor"):
         expect("zizmor is available", False, failures)
         return
 
+    real_rc = run(
+        [
+            "zizmor",
+            "--offline",
+            "--persona",
+            "regular",
+            *[str(path) for path in REAL_WORKFLOWS],
+        ]
+    )
+    expect("zizmor accepts every real workflow", real_rc == 0, failures)
+
+    if not qualify_scanners:
+        return
     for fixture in BAD_FIXTURES:
         if fixture.name in ZIZMOR_LOCAL_ONLY_FIXTURES:
             continue
@@ -826,17 +841,6 @@ def check_zizmor(failures: list[str]) -> None:
             rc == 0,
             failures,
         )
-
-    real_rc = run(
-        [
-            "zizmor",
-            "--offline",
-            "--persona",
-            "regular",
-            *[str(path) for path in REAL_WORKFLOWS],
-        ]
-    )
-    expect("zizmor accepts every real workflow", real_rc == 0, failures)
 
 
 
@@ -1057,8 +1061,9 @@ def main() -> int:
     check_local_policy(failures)
     check_main_e2e_cache_seed(failures)
     check_dependency_submission_main_scope(failures)
-    check_actionlint(failures)
-    check_zizmor(failures)
+    qualify_scanners = "--qualify-scanners" in sys.argv[1:]
+    check_actionlint(failures, qualify_scanners)
+    check_zizmor(failures, qualify_scanners)
 
     if failures:
         print(f"\n{len(failures)} expectation(s) failed:")

@@ -45,53 +45,47 @@ jobs:
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
     steps:
+      - name: Fetch exact PR composition
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Detect documentation-only scope
         id: scope
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-
-          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            echo "docs-only=false (non-PR validation)"
-            exit 0
+          docs_only=false
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if [ "$(git rev-parse HEAD)" = "$MERGE_SHA" ] &&
+               [ "$(git show -s --format=%P HEAD)" = "$BASE_SHA $HEAD_SHA" ] &&
+               merge_base="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA")" &&
+               [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]]; then
+              changed="$RUNNER_TEMP/pr-changed-files"
+              if git diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA" > "$changed" &&
+                 [ -s "$changed" ]; then
+                docs_only=true
+                while IFS= read -r -d '' file; do
+                  case "$file" in
+                    README.md|CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
+                    *) docs_only=false; break ;;
+                  esac
+                done < "$changed"
+              fi
+            fi
           fi
-
-          changed="$RUNNER_TEMP/pr-changed-files.json"
-          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$changed"; then
-            echo "::warning::Could not establish the changed-file set; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if ! jq -e '[.[][]] | length > 0' "$changed" >/dev/null; then
-            echo "::warning::Changed-file set is empty or unreadable; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if jq -e '
-            [ .[][] | .filename ] as $files
-            | all($files[];
-                . == "README.md"
-                or . == "CONTRIBUTING.md"
-                or . == "AGENTS.md"
-                or test("^docs/.*[.]md$")
-              )
-          ' "$changed" >/dev/null; then
-            docs_only=true
-          else
-            docs_only=false
-          fi
-
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "docs-only=$docs_only"
 
   build:
-    needs: javaLts
+    needs: [ prScope, javaLts ]
     name: Build
     outputs:
       candidate_artifact_name: ${{ steps.artifact.outputs.artifact_name }}
@@ -101,52 +95,12 @@ jobs:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     steps:
-      - name: Detect documentation-only scope
-        id: scope
-        if: ${{ github.event_name == 'pull_request' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          changed="$RUNNER_TEMP/pr-changed-files.json"
-
-          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$changed"; then
-            echo "::warning::Could not establish the changed-file set; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if ! jq -e '[.[][]] | length > 0' "$changed" >/dev/null; then
-            echo "::warning::Changed-file set is empty or unreadable; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if jq -e '
-            [ .[][] | .filename ] as $files
-            | all($files[];
-                . == "README.md"
-                or . == "CONTRIBUTING.md"
-                or . == "AGENTS.md"
-                or test("^docs/.*[.]md$")
-              )
-          ' "$changed" >/dev/null; then
-            docs_only=true
-          else
-            docs_only=false
-          fi
-
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "docs-only=$docs_only"
-
       - name: Documentation-only fast path
-        if: ${{ steps.scope.outputs.docs_only == 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only == 'true' }}
         run: echo "Documentation-only change; product Build is not applicable."
 
       - name: Fetch exact candidate source
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
@@ -154,7 +108,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Java
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -162,18 +116,18 @@ jobs:
           check-latest: true
 
       - name: Setup Gradle
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           # Main manual Build also runs Qodana; Gradle cache writes belong to E2E seed.
           cache-read-only: true
 
       - name: Compile maintained Maven acceptance sample
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         run: mvn --batch-mode --no-transfer-progress -f samples/manual-release-validation/pom.xml compile
 
       - name: Build exact validation candidate
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         id: artifact
         env:
           EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
@@ -226,7 +180,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload exact validation candidate
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.artifact.outputs.artifact_name }}
@@ -237,63 +191,23 @@ jobs:
           retention-days: 90
 
   test:
-    needs: javaLts
+    needs: [ prScope, javaLts ]
     name: Test
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     steps:
-      - name: Detect documentation-only scope
-        id: scope
-        if: ${{ github.event_name == 'pull_request' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          changed="$RUNNER_TEMP/pr-changed-files.json"
-
-          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$changed"; then
-            echo "::warning::Could not establish the changed-file set; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if ! jq -e '[.[][]] | length > 0' "$changed" >/dev/null; then
-            echo "::warning::Changed-file set is empty or unreadable; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if jq -e '
-            [ .[][] | .filename ] as $files
-            | all($files[];
-                . == "README.md"
-                or . == "CONTRIBUTING.md"
-                or . == "AGENTS.md"
-                or test("^docs/.*[.]md$")
-              )
-          ' "$changed" >/dev/null; then
-            docs_only=true
-          else
-            docs_only=false
-          fi
-
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "docs-only=$docs_only"
-
       - name: Documentation-only fast path
-        if: ${{ steps.scope.outputs.docs_only == 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only == 'true' }}
         run: echo "Documentation-only change; product Test is not applicable."
 
       - name: Fetch Sources
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Setup Java
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -301,20 +215,20 @@ jobs:
           check-latest: true
 
       - name: Setup Gradle
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
 
       - name: Run Tests
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         shell: bash
         run: |
           set -o pipefail
           ./gradlew check :core:check :mybatis-engine:check 2>&1 | tee gradle-check.log
 
       - name: Reject hidden IntelliJ test-harness failures
-        if: ${{ steps.scope.outputs.docs_only != 'true' && always() }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' && always() }}
         shell: bash
         run: |
           set -euo pipefail
@@ -328,7 +242,7 @@ jobs:
           fi
 
       - name: Collect Tests Result
-        if: ${{ steps.scope.outputs.docs_only != 'true' && failure() }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' && failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: tests-result
@@ -338,7 +252,7 @@ jobs:
             ${{ github.workspace }}/mybatis-engine/build/reports/tests
 
       - name: Upload Coverage Artifact
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-report
@@ -580,63 +494,23 @@ jobs:
 
 
   verify:
-    needs: javaLts
+    needs: [ prScope, javaLts ]
     name: Verify plugin
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60
     steps:
-      - name: Detect documentation-only scope
-        id: scope
-        if: ${{ github.event_name == 'pull_request' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          changed="$RUNNER_TEMP/pr-changed-files.json"
-
-          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$changed"; then
-            echo "::warning::Could not establish the changed-file set; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if ! jq -e '[.[][]] | length > 0' "$changed" >/dev/null; then
-            echo "::warning::Changed-file set is empty or unreadable; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if jq -e '
-            [ .[][] | .filename ] as $files
-            | all($files[];
-                . == "README.md"
-                or . == "CONTRIBUTING.md"
-                or . == "AGENTS.md"
-                or test("^docs/.*[.]md$")
-              )
-          ' "$changed" >/dev/null; then
-            docs_only=true
-          else
-            docs_only=false
-          fi
-
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "docs-only=$docs_only"
-
       - name: Documentation-only fast path
-        if: ${{ steps.scope.outputs.docs_only == 'true' }}
+        if: ${{ needs.prScope.outputs.docs_only == 'true' }}
         run: echo "Documentation-only change; Plugin Verifier is not applicable."
 
       - name: Fetch Sources
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Setup Java
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -644,17 +518,17 @@ jobs:
           check-latest: true
 
       - name: Setup Gradle
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
 
       - name: Run Plugin Verification tasks
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         run: ./gradlew verifyPlugin
 
       - name: Collect Plugin Verifier Result
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && always() }}
+        if: ${{ needs.prScope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pluginVerifier-result
