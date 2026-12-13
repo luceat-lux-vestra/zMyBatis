@@ -15,7 +15,7 @@ import org.junit.Test
  */
 class NativeConsoleRequestSurfaceProbeTest {
     @Test
-    fun `inventory request creation and submission without native save-all entry point`() {
+    fun `inventory native console request surface signatures`() {
         val provider = JdbcConsoleProvider::class.java
         val console = JdbcConsole::class.java
         val busMethods = console.methods.filter { it.name == "getMessageBus" && it.parameterCount == 0 }
@@ -49,6 +49,8 @@ class NativeConsoleRequestSurfaceProbeTest {
                     println("ZMYBATIS_592_API method=${signature(method)}")
                 }
         }
+        assertTrue("message bus must be observable", busTypes.isNotEmpty())
+        assertTrue("data producer must be observable", producerMethods.isNotEmpty())
         assertTrue("current native script model factory must be observable", scriptTypes.isNotEmpty())
         assertTrue("current native execution entry point must be observable",
             provider.methods.any { it.name == "doRunQueryInConsole" })
