@@ -56,12 +56,13 @@ class DatabaseToolsDiagnosticSeverityContractTest {
         val adapter = source(
             "src/main/kotlin/com/algorist/zMyBatis/execution/DatabaseToolsConsoleAdapter.kt"
         )
-        val cleanup = adapter.substringAfter("private fun restoreConsoleDocumentAfterFailure")
+        val cleanup = adapter.substringAfter("internal fun preserveNativeRollbackFailure(")
+            .substringBefore("internal fun restoreOwnedConsoleDocument(")
 
-        assertTrue(cleanup.contains("catch (restoreEx: ProcessCanceledException)"))
-        assertTrue(cleanup.contains("throw restoreEx"))
-        assertTrue(cleanup.contains("catch (restoreEx: Exception)"))
-        assertFalse(cleanup.contains("catch (restoreEx: Throwable)"))
+        assertTrue(cleanup.contains("cleanup is ProcessCanceledException || cleanup !is Exception"))
+        assertTrue(cleanup.contains("if (exceptionalCleanup && !primaryPropagates)"))
+        assertTrue(cleanup.contains("throw cleanup"))
+        assertTrue(cleanup.contains("primary.addSuppressed(cleanup)"))
     }
 
     private fun source(relativePath: String): String =

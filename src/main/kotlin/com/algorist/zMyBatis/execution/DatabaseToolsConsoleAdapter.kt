@@ -24,8 +24,11 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
@@ -37,6 +40,7 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.testFramework.LightVirtualFile
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 internal sealed interface DatabaseToolsConsoleAcquisitionFailure {
     data object ReuseBusy : DatabaseToolsConsoleAcquisitionFailure
@@ -445,94 +449,77 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         onFailure: (DatabaseToolsSqlExecutionFailure) -> Unit,
         onFinished: () -> Unit = {},
     ) {
-        val finished = AtomicBoolean(false)
-        val finish = {
-            if (finished.compareAndSet(false, true)) {
-                onFinished()
+        // One outer owner: every early exit, cancellation and exception releases
+        // the lease only after any invocation-owned editor has been released.
+        withNativeExecutionCleanup(onFinished) {
+            fun fail(failure: DatabaseToolsSqlExecutionFailure) = onFailure(failure)
+
+            if (isProjectUnavailable()) return
+            if (!preExecutionCheck()) {
+                LOG.warn("zMyBatis: native execution refused (stage=before-console-editor)")
+                fail(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
+                return
+            }
+            if (!console.isValid) {
+                LOG.warn("zMyBatis: console unavailable before SQL execution")
+                fail(DatabaseToolsSqlExecutionFailure.ConsoleUnavailable)
+                return
+            }
+            if (sql.isBlank()) {
+                LOG.warn("zMyBatis: native execution refused (reason=blank-sql)")
+                fail(DatabaseToolsSqlExecutionFailure.BlankSql)
+                return
+            }
+
+            val consoleDoc = console.document
+            if (!isStandaloneSqlConsoleSurface(console.file, consoleDoc, protectedSourceIds)) {
+                LOG.warn("zMyBatis: unsafe native console surface before editor acquisition")
+                fail(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
+                return
+            }
+            val editorFactory = EditorFactory.getInstance()
+            val existingEditor = editorFactory.getEditors(consoleDoc, project)
+                .firstOrNull { it is EditorEx && !it.isDisposed } as? EditorEx
+
+            fun deliver(editor: EditorEx) {
+                when (val outcome = performExecution(console, sql, editor, protectedSourceIds, preExecutionCheck)) {
+                    NativeDispatchOutcome.Dispatched -> onExecuted()
+                    NativeDispatchOutcome.Abandoned -> Unit
+                    is NativeDispatchOutcome.Refused -> onFailure(outcome.failure)
+                }
+            }
+
+            if (existingEditor != null) {
+                deliver(existingEditor)
+                return
+            }
+
+            // Keep ownership of the actual Editor returned by the factory,
+            // even if the SDK returns an unsupported implementation.
+            val transientEditor = try {
+                editorFactory.createEditor(consoleDoc, project)
+            } catch (ex: ProcessCanceledException) {
+                throw ex
+            } catch (ex: Exception) {
+                LOG.warn("zMyBatis: could not create transient console editor (type=${ex.javaClass.name})")
+                fail(DatabaseToolsSqlExecutionFailure.EditorUnavailable)
+                return
+            }
+            withNativeExecutionCleanup({ editorFactory.releaseEditor(transientEditor) }) {
+                val editor = transientEditor as? EditorEx
+                if (editor == null) {
+                    fail(DatabaseToolsSqlExecutionFailure.EditorUnavailable)
+                } else {
+                    deliver(editor)
+                }
             }
         }
-        fun fail(failure: DatabaseToolsSqlExecutionFailure) {
-            try {
-                onFailure(failure)
-            } finally {
-                finish()
-            }
-        }
+    }
 
-        if (isProjectUnavailable()) {
-            finish()
-            return
-        }
-        if (!preExecutionCheck()) {
-            LOG.warn("zMyBatis: native execution refused (stage=before-console-editor)")
-            fail(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
-            return
-        }
-        if (!console.isValid) {
-            LOG.warn("zMyBatis: console unavailable before SQL execution")
-            fail(DatabaseToolsSqlExecutionFailure.ConsoleUnavailable)
-            return
-        }
-        if (sql.isBlank()) {
-            LOG.warn("zMyBatis: native execution refused (reason=blank-sql)")
-            fail(DatabaseToolsSqlExecutionFailure.BlankSql)
-            return
-        }
-
-        val consoleDoc = console.document
-        if (!isStandaloneSqlConsoleSurface(console.file, consoleDoc, protectedSourceIds)) {
-            LOG.warn("zMyBatis: unsafe native console surface before editor acquisition")
-            fail(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
-            return
-        }
-        val editorFactory = EditorFactory.getInstance()
-        val existingEditor = editorFactory.getEditors(consoleDoc, project)
-            .firstOrNull { it is EditorEx && !it.isDisposed } as? EditorEx
-
-        if (existingEditor != null) {
-            performExecution(
-                console,
-                sql,
-                existingEditor,
-                protectedSourceIds,
-                preExecutionCheck,
-                onExecuted,
-                onFailure,
-                finish,
-            )
-            return
-        }
-
-        // Native Database Tools execution needs an Editor, but it does not need an editor tab.
-        // Use a temporary off-screen editor over the existing console document and release it
-        // immediately after the native request has been dispatched. The mapper remains active.
-        val transientEditor = try {
-            editorFactory.createEditor(consoleDoc, project) as? EditorEx
-        } catch (canceled: ProcessCanceledException) {
-            finish()
-            throw canceled
-        } catch (ex: Exception) {
-            LOG.warn("zMyBatis: could not create transient console editor (type=${ex.javaClass.name})")
-            null
-        }
-        if (transientEditor == null) {
-            fail(DatabaseToolsSqlExecutionFailure.EditorUnavailable)
-            return
-        }
-        try {
-            performExecution(
-                console,
-                sql,
-                transientEditor,
-                protectedSourceIds,
-                preExecutionCheck,
-                onExecuted,
-                onFailure,
-                finish,
-            )
-        } finally {
-            editorFactory.releaseEditor(transientEditor)
-        }
+    private sealed interface NativeDispatchOutcome {
+        data object Dispatched : NativeDispatchOutcome
+        data object Abandoned : NativeDispatchOutcome
+        data class Refused(val failure: DatabaseToolsSqlExecutionFailure) : NativeDispatchOutcome
     }
 
     @Suppress("UsePropertyAccessSyntax", "TooGenericExceptionCaught", "DialogTitleCapitalization")
@@ -542,40 +529,20 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         consoleEditor: EditorEx,
         protectedSourceIds: Set<SourceFileId>,
         preExecutionCheck: () -> Boolean,
-        onExecuted: () -> Unit,
-        onFailure: (DatabaseToolsSqlExecutionFailure) -> Unit,
-        onFinished: () -> Unit,
-    ) {
-        if (isProjectUnavailable()) {
-            onFinished()
-            return
-        }
+    ): NativeDispatchOutcome {
+        fun refuse(failure: DatabaseToolsSqlExecutionFailure) = NativeDispatchOutcome.Refused(failure)
+        if (isProjectUnavailable()) return NativeDispatchOutcome.Abandoned
         if (!preExecutionCheck()) {
             LOG.warn("zMyBatis: native execution refused (stage=before-console-document-mutation)")
-            try {
-                onFailure(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
-            } finally {
-                onFinished()
-            }
-            return
+            return refuse(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
         }
         if (!console.isValid) {
             LOG.warn("zMyBatis: console unavailable before execution preparation")
-            try {
-                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleUnavailable)
-            } finally {
-                onFinished()
-            }
-            return
+            return refuse(DatabaseToolsSqlExecutionFailure.ConsoleUnavailable)
         }
         if (consoleEditor.isDisposed) {
             LOG.warn("zMyBatis: console editor unavailable before execution preparation")
-            try {
-                onFailure(DatabaseToolsSqlExecutionFailure.EditorUnavailable)
-            } finally {
-                onFinished()
-            }
-            return
+            return refuse(DatabaseToolsSqlExecutionFailure.EditorUnavailable)
         }
 
         val consoleDoc = console.document
@@ -590,131 +557,216 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
 
         if (!surfaceStillIsolated()) {
             LOG.warn("zMyBatis: unsafe native console surface before execution preparation")
-            try {
-                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
-            } finally {
-                onFinished()
-            }
-            return
+            return refuse(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
         }
 
-        val originalText = consoleDoc.text
-        var mutationStarted = false
-        fun restoreAfterMutation() {
-            if (mutationStarted) restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
-        }
-
-        try {
-            // Prove the file, document and editor still belong to the isolated console under
-            // the write boundary. An injected editor can otherwise mutate its mapper host.
-            WriteCommandAction.runWriteCommandAction(project, "zMyBatis: Inject SQL", null, {
-                if (surfaceStillIsolated()) {
-                    mutationStarted = true
-                    consoleDoc.setText(sql)
-                    consoleEditor.selectionModel.setSelection(0, sql.length)
-                    consoleEditor.caretModel.moveToOffset(0)
-                    PsiDocumentManager.getInstance(project).commitDocument(consoleDoc)
+        val changeGuard = ConsoleDocumentChangeGuard(consoleDoc)
+        var originalText: String? = null
+        var ownedRevision: Long? = null
+        var ownedGeneration: Long? = null
+        var dispatchStarted = false
+        var restoreAttempted = false
+        fun restoreAfterMutation(primary: Throwable? = null) {
+            val original = originalText ?: return
+            val revision = ownedRevision ?: return
+            val generation = ownedGeneration ?: return
+            if (dispatchStarted || restoreAttempted) return
+            restoreAttempted = true
+            preserveNativeRollbackFailure(primary, { failure ->
+                LOG.warn("zMyBatis: failed to restore console document (type=${failure.javaClass.name})")
+            }) {
+                if (!restoreOwnedConsoleDocument(project, consoleDoc, original, sql, revision) {
+                    !isProjectUnavailable() && console.isValid &&
+                        console.document === consoleDoc && console.file === consolePsiFile &&
+                        isStandaloneSqlConsoleSurface(consolePsiFile, consoleDoc, protectedSourceIds) &&
+                        changeGuard.unchangedSince(generation)
+                }) {
+                    LOG.warn("zMyBatis: console document restoration skipped (ownership changed)")
                 }
-            })
-            if (!mutationStarted) {
-                LOG.warn("zMyBatis: unsafe native console surface at write boundary")
-                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
-                return
             }
+        }
 
-            val fullRange = TextRange(0, consoleDoc.textLength)
-            val info = JdbcConsoleProvider.findScriptModelNoInject(
-                project,
-                consolePsiFile,
-                consoleEditor,
-                fullRange,
-                DatabaseSettings.getDefaultExecOption(),
-            )
-            if (info == null) {
-                LOG.warn("zMyBatis: findScriptModelNoInject returned null (SQL length=${sql.length})")
-                restoreConsoleDocument(consoleDoc, originalText)
-                onFailure(DatabaseToolsSqlExecutionFailure.ScriptModelUnavailable)
-                return
-            }
+        withNativeExecutionCleanup({ changeGuard.close() }) {
+            try {
+                // Prove the file, document and editor still belong to the isolated console under
+                // the write boundary. An injected editor can otherwise mutate its mapper host.
+                WriteCommandAction.runWriteCommandAction(project, "zMyBatis: Inject SQL", null, {
+                    if (surfaceStillIsolated()) {
+                        originalText = consoleDoc.text
+                        val generationBefore = changeGuard.generation
+                        val expectedChanges = if (originalText == sql) 0L else 1L
+                        if (originalText != sql) consoleDoc.setText(sql)
+                        // Refuse nested or unexpected edits during injection itself.
+                        if (changeGuard.generation - generationBefore != expectedChanges || consoleDoc.text != sql) {
+                            return@runWriteCommandAction
+                        }
+                        ownedRevision = consoleDoc.modificationStamp
+                        ownedGeneration = changeGuard.generation
+                        consoleEditor.selectionModel.setSelection(0, sql.length)
+                        consoleEditor.caretModel.moveToOffset(0)
+                        PsiDocumentManager.getInstance(project).commitDocument(consoleDoc)
+                    }
+                })
+                val generation = ownedGeneration
+                if (ownedRevision == null || generation == null) {
+                    LOG.warn("zMyBatis: unsafe native console surface at write boundary")
+                    return refuse(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
+                }
 
-            if (isProjectUnavailable()) {
-                restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
-                return
-            }
-            if (!preExecutionCheck()) {
-                LOG.warn("zMyBatis: native execution refused (stage=after-script-model)")
-                restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
-                onFailure(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
-                return
-            }
-            if (!console.isValid) {
-                LOG.warn("zMyBatis: console unavailable before native query invocation")
-                restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
-                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleUnavailable)
-                return
-            }
-            if (consoleEditor.isDisposed) {
-                LOG.warn("zMyBatis: console editor unavailable before native query invocation")
-                restoreConsoleDocumentAfterFailure(consoleDoc, originalText)
-                onFailure(DatabaseToolsSqlExecutionFailure.EditorUnavailable)
-                return
-            }
+                val fullRange = TextRange(0, consoleDoc.textLength)
+                val info = JdbcConsoleProvider.findScriptModelNoInject(
+                    project,
+                    consolePsiFile,
+                    consoleEditor,
+                    fullRange,
+                    DatabaseSettings.getDefaultExecOption(),
+                )
+                if (info == null) {
+                    LOG.warn("zMyBatis: findScriptModelNoInject returned null (SQL length=${sql.length})")
+                    restoreAfterMutation()
+                    return refuse(DatabaseToolsSqlExecutionFailure.ScriptModelUnavailable)
+                }
 
-            if (!surfaceStillIsolated()) {
-                LOG.warn("zMyBatis: unsafe native console surface before native dispatch")
-                restoreAfterMutation()
-                onFailure(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
-                return
-            }
+                if (isProjectUnavailable()) {
+                    restoreAfterMutation()
+                    return NativeDispatchOutcome.Abandoned
+                }
+                if (!preExecutionCheck()) {
+                    LOG.warn("zMyBatis: native execution refused (stage=after-script-model)")
+                    restoreAfterMutation()
+                    return refuse(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
+                }
+                if (!console.isValid) {
+                    LOG.warn("zMyBatis: console unavailable before native query invocation")
+                    restoreAfterMutation()
+                    return refuse(DatabaseToolsSqlExecutionFailure.ConsoleUnavailable)
+                }
+                if (consoleEditor.isDisposed) {
+                    LOG.warn("zMyBatis: console editor unavailable before native query invocation")
+                    restoreAfterMutation()
+                    return refuse(DatabaseToolsSqlExecutionFailure.EditorUnavailable)
+                }
 
-            LOG.info("zMyBatis: executing prepared artifact on console")
-            JdbcConsoleProvider.doRunQueryInConsole(console, info)
-            // This callback acknowledges native dispatch, not asynchronous DB completion
-            // or result-grid presentation. Database Tools owns those terminal outcomes.
-            onExecuted()
-        } catch (ex: ProcessCanceledException) {
-            restoreAfterMutation()
-            throw ex
-        } catch (ex: Exception) {
-            LOG.warn("zMyBatis: SQL execution failed (type=${ex.javaClass.name})")
-            restoreAfterMutation()
-            if (!isProjectUnavailable()) {
-                onFailure(DatabaseToolsSqlExecutionFailure.ExecutionFailed)
+                if (!surfaceStillIsolated()) {
+                    LOG.warn("zMyBatis: unsafe native console surface before native dispatch")
+                    restoreAfterMutation()
+                    return refuse(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
+                }
+
+                // Ensure uninterrupted ownership of the prepared console input.
+                // Statement selection, preflight, search-path handling and native
+                // request submission remain owned by the existing SDK wrapper.
+                if (consoleDoc.modificationStamp != ownedRevision || consoleDoc.text != sql ||
+                    !changeGuard.unchangedSince(generation)) {
+                    restoreAfterMutation()
+                    return refuse(DatabaseToolsSqlExecutionFailure.ScriptModelUnavailable)
+                }
+                LOG.info("zMyBatis: executing prepared artifact on console")
+                // After entering the wrapper a native request may already exist
+                // even if it throws. Never rewrite its possibly handed-off input.
+                dispatchStarted = true
+                JdbcConsoleProvider.doRunQueryInConsole(console, info)
+                return NativeDispatchOutcome.Dispatched
+            } catch (ex: ProcessCanceledException) {
+                restoreAfterMutation(ex)
+                throw ex
+            } catch (ex: Exception) {
+                restoreAfterMutation(ex)
+                LOG.warn("zMyBatis: SQL execution failed (type=${ex.javaClass.name}, " +
+                    "suppressed_types=${ex.suppressed.map { it.javaClass.name }})")
+                return if (isProjectUnavailable()) NativeDispatchOutcome.Abandoned
+                else refuse(DatabaseToolsSqlExecutionFailure.ExecutionFailed)
+            } catch (fatal: Throwable) {
+                restoreAfterMutation(fatal)
+                LOG.error("zMyBatis: fatal SQL execution failure", fatal)
+                throw fatal
             }
-        } catch (fatal: Throwable) {
-            LOG.error("zMyBatis: fatal SQL execution failure", fatal)
-            restoreAfterMutation()
-            throw fatal
-        } finally {
-            onFinished()
+        }
+    }
+}
+
+/** A modification stamp can be restored by undo; event generation never rewinds. */
+internal class ConsoleDocumentChangeGuard(private val document: Document) : AutoCloseable {
+    private val changes = AtomicLong()
+    private val listener = object : DocumentListener {
+        override fun beforeDocumentChange(event: DocumentEvent) {
+            changes.incrementAndGet()
         }
     }
 
-    @Suppress("UsePropertyAccessSyntax")
-    private fun restoreConsoleDocument(
-        consoleDoc: com.intellij.openapi.editor.Document,
-        originalText: String,
-    ) {
-        WriteCommandAction.runWriteCommandAction(project) {
-            consoleDoc.setText(originalText)
-            PsiDocumentManager.getInstance(project).commitDocument(consoleDoc)
-        }
+    init {
+        document.addDocumentListener(listener)
     }
 
-    @Suppress("TooGenericExceptionCaught")
-    private fun restoreConsoleDocumentAfterFailure(
-        consoleDoc: com.intellij.openapi.editor.Document,
-        originalText: String,
-    ) {
+    val generation: Long get() = changes.get()
+
+    fun unchangedSince(generation: Long): Boolean = this.generation == generation
+
+    override fun close() {
+        document.removeDocumentListener(listener)
+    }
+}
+
+/** Refusal paths retain their typed outcome; propagating errors retain their context. */
+internal fun preserveNativeRollbackFailure(
+    primary: Throwable?,
+    reportOrdinary: (Exception) -> Unit,
+    rollback: () -> Unit,
+) {
+    try {
+        rollback()
+    } catch (cleanup: Throwable) {
+        val exceptionalCleanup = cleanup is ProcessCanceledException || cleanup !is Exception
+        val primaryPropagates = primary is ProcessCanceledException || (primary != null && primary !is Exception)
+        if (exceptionalCleanup && !primaryPropagates) {
+            if (primary != null && primary !== cleanup) cleanup.addSuppressed(primary)
+            throw cleanup
+        }
+        if (primary != null) {
+            if (primary !== cleanup) primary.addSuppressed(cleanup)
+        } else {
+            reportOrdinary(cleanup as Exception)
+        }
+    }
+}
+
+/** Shared by actual dispatch and the light IDE fixture; compare under the write lock. */
+internal fun restoreOwnedConsoleDocument(
+    project: Project,
+    document: Document,
+    originalText: String,
+    ownedText: String,
+    ownedRevision: Long,
+    surfaceStillOwned: () -> Boolean,
+): Boolean {
+    if (project.isDisposed) return false
+    var restored = false
+    WriteCommandAction.runWriteCommandAction(project) {
+        if (!project.isDisposed && surfaceStillOwned() &&
+            document.modificationStamp == ownedRevision && document.text == ownedText) {
+            document.setText(originalText)
+            PsiDocumentManager.getInstance(project).commitDocument(document)
+            restored = true
+        }
+    }
+    return restored
+}
+
+/** The nested editor owner is disposed before the outer lease owner, on every exit. */
+internal inline fun <T> withNativeExecutionCleanup(cleanup: () -> Unit, body: () -> T): T {
+    var primary: Throwable? = null
+    try {
+        return body()
+    } catch (failure: Throwable) {
+        primary = failure
+        throw failure
+    } finally {
         try {
-            restoreConsoleDocument(consoleDoc, originalText)
-        } catch (restoreEx: ProcessCanceledException) {
-            throw restoreEx
-        } catch (restoreEx: Exception) {
-            LOG.warn(
-                "zMyBatis: failed to restore console document " +
-                    "(type=${restoreEx.javaClass.name})"
-            )
+            cleanup()
+        } catch (cleanupFailure: Throwable) {
+            val first = primary
+            if (first == null) throw cleanupFailure
+            if (first !== cleanupFailure) first.addSuppressed(cleanupFailure)
         }
     }
 }
