@@ -61,10 +61,10 @@ jobs:
           set -euo pipefail
           cleanup() { docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          for mode in single; do
+          for mode in single baseline; do
             cleanup
-            # Diagnostic follow-up: only single mode; not a paired performance sample.
-            # Fresh installer, config, system and database state are still required.
+            # Reverse-order paired feasibility run; one exact artifact and runner.
+            # Fresh installer, config, system and database state in both arms.
             rm -rf out/ide-tests build/test-results/integrationTest
             docker run --detach --rm --name zmybatis-postgres-e2e \
               -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
