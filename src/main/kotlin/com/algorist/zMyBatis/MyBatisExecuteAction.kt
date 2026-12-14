@@ -192,6 +192,10 @@ internal fun nativeExecutionDiagnostic(failure: NativeConsoleSqlTextFailure): Na
                 "native-preflight-refused",
                 "Database Tools declined native query preparation. No SQL was dispatched.",
             )
+            DatabaseToolsSqlExecutionFailure.PreparationFailed -> NativeExecutionDiagnostic(
+                "native-preparation-error",
+                "Database Tools could not prepare the approved SQL. No SQL was dispatched.",
+            )
             DatabaseToolsSqlExecutionFailure.ExecutionFailed -> NativeExecutionDiagnostic(
                 "native-execution-error",
                 "Database Tools raised an exception during native execution. Check the IDE log and query history before retrying.",

@@ -19,6 +19,7 @@ class NativeExecutionDiagnosticTest {
             DatabaseToolsSqlExecutionFailure.ScriptModelUnavailable to "script-model-unavailable",
             DatabaseToolsSqlExecutionFailure.NativeScriptUnsupported to "native-script-unsupported",
             DatabaseToolsSqlExecutionFailure.PreflightRefused to "native-preflight-refused",
+            DatabaseToolsSqlExecutionFailure.PreparationFailed to "native-preparation-error",
             DatabaseToolsSqlExecutionFailure.ExecutionFailed to "native-execution-error",
         )
 

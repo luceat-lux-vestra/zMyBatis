@@ -309,16 +309,31 @@ internal class SchemaJourneyData private constructor(val schemaA: String, val sc
             // Use alphanumeric fixture identifiers so display and server names agree.
             val stem = "zmb592" + UUID.randomUUID().toString().replace("-", "")
             val result = SchemaJourneyData(stem + "a", stem + "b")
-            connect().use { connection ->
-                connection.autoCommit = false
-                connection.createStatement().use { statement ->
-                    for ((schema, marker) in listOf(result.schemaA to "marker_a", result.schemaB to "marker_b")) {
-                        statement.execute("CREATE SCHEMA $schema")
-                        statement.execute("CREATE TABLE $schema.schema_probe (marker text NOT NULL)")
-                        statement.execute("INSERT INTO $schema.schema_probe VALUES ('$marker')")
+            var committed = false
+            try {
+                connect().use { connection ->
+                    connection.autoCommit = false
+                    connection.createStatement().use { statement ->
+                        for ((schema, marker) in listOf(result.schemaA to "marker_a", result.schemaB to "marker_b")) {
+                            statement.execute("CREATE SCHEMA $schema")
+                            statement.execute("CREATE TABLE $schema.schema_probe (marker text NOT NULL)")
+                            statement.execute("INSERT INTO $schema.schema_probe VALUES ('$marker')")
+                        }
+                    }
+                    connection.commit()
+                    committed = true
+                }
+            } catch (failure: Throwable) {
+                // A successful commit owns both schemas even if connection close
+                // fails. Never drop schemas on an unconfirmed commit/collision.
+                if (committed) {
+                    try {
+                        result.close()
+                    } catch (cleanup: Throwable) {
+                        if (cleanup !== failure) failure.addSuppressed(cleanup)
                     }
                 }
-                connection.commit()
+                throw failure
             }
             return result
         }

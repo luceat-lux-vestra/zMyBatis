@@ -249,7 +249,12 @@ class NativeConsoleBinaryAdmissionProbeTest {
 
     @Test
     fun inventoryPinnedNativeDispatchBinaryMetadata() = NativeConsoleBinaryDiagnostics.withInspector { inspector ->
+        val statementType = ScriptModel::class.java.declaredClasses.single { it.simpleName == "StatementIt" }
         val direct = listOf(
+            NativeConsoleBinaryDiagnostics.exactMethod(ScriptModel::class.java, "getTextRange"),
+            NativeConsoleBinaryDiagnostics.exactMethod(ScriptModel::class.java, "statements"),
+            NativeConsoleBinaryDiagnostics.exactMethod(statementType, "rangeOffset"),
+            NativeConsoleBinaryDiagnostics.exactMethod(statementType, "range"),
             NativeConsoleBinaryDiagnostics.exactMethod(JdbcConsole::class.java, "beforeExecuteQueries", "com.intellij.database.script.ScriptModel"),
             NativeConsoleBinaryDiagnostics.exactMethod(JdbcConsole::class.java, "executeQueries", "com.intellij.openapi.editor.Editor",
                 "com.intellij.database.script.ScriptModel", "com.intellij.database.settings.DatabaseSettings" + '$' + "ExecOption"),
@@ -264,10 +269,12 @@ class NativeConsoleBinaryAdmissionProbeTest {
             "com.intellij.openapi.project.Project", "com.intellij.psi.PsiFile", "com.intellij.openapi.editor.Editor",
             "com.intellij.openapi.util.TextRange", "com.intellij.database.settings.DatabaseSettings" + '$' + "ExecOption")
         val fields = listOf("editor", "model", "execOption").map { factory.returnType.getField(it) }
-        val methods = direct + comparison + factory
-        val primaryTypes = (listOf(JdbcConsole::class.java) + direct.flatMap {
+        val production = direct + factory
+        val methods = production + comparison
+        val primaryTypes = (listOf(JdbcConsole::class.java) + production.flatMap {
             listOf(it.declaringClass, it.returnType) + it.parameterTypes
-        }).filter { it.name.startsWith("com.intellij.") }.toSet()
+        } + fields.flatMap { listOf(it.declaringClass, it.type) })
+            .filter { it.name.startsWith("com.intellij.") }.toSet()
         val types = linkedSetOf<Class<*>>()
         fun visit(type: Class<*>) {
             if (!type.name.startsWith("com.intellij.") || !types.add(type)) return
@@ -303,7 +310,7 @@ class NativeConsoleBinaryAdmissionProbeTest {
             val descriptor = NativeConsoleBinaryDiagnostics.methodDescriptor(method)
             val view = checkNotNull(inspector.inspect(method.declaringClass, method.declaringClass.name, true))
             val annotations = view.memberAnnotations(method.name, descriptor)
-            val directSurface = method in direct
+            val directSurface = method in production
             println("ZMYBATIS_592_BINARY member=" + method.declaringClass.name + "." + method.name +
                 " descriptor=$descriptor direct_surface=$directSurface annotations=" + annotations.sorted())
             if (directSurface) restricted(annotations).forEach { restrictions.add(method.name + ":" + it) }
@@ -313,7 +320,8 @@ class NativeConsoleBinaryAdmissionProbeTest {
             val view = checkNotNull(inspector.inspect(field.declaringClass, field.declaringClass.name, true))
             val annotations = view.memberAnnotations(field.name, descriptor)
             println("ZMYBATIS_592_BINARY field=" + field.declaringClass.name + "." + field.name +
-                " descriptor=$descriptor baseline_surface=true annotations=" + annotations.sorted())
+                " descriptor=$descriptor direct_surface=true annotations=" + annotations.sorted())
+            restricted(annotations).forEach { restrictions.add(field.declaringClass.name + "." + field.name + ":" + it) }
         }
         println("ZMYBATIS_592_BINARY direct_restrictions=" + restrictions.sorted() +
             " vendor_support=unverified selection_parity=unverified search_path_parity=unverified")
@@ -470,9 +478,10 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
         val editor = myFixture.editor as EditorEx
         val document = editor.document
         val revision = document.modificationStamp
+        val approvedRange = model.textRange
         val ranges = model.statements().toList().map { it.rangeOffset() to it.range() }
         assertTrue("fixture must contain multiple native statements", ranges.size > 1)
-        assertEquals(TextRange(0, sql.length), model.textRange)
+        assertEquals(TextRange(0, sql.length), approvedRange)
         assertTrue("complete nonempty multi-statement model must be admitted",
             isApprovedNativeScript(info, editor, model, sql))
         assertFalse("admission must reject an approved-text/range mismatch",
@@ -487,7 +496,7 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
             Consumer<ScriptModel<*>> { selected.add(it) })
         val returned = selected.singleOrNull()
         val returnedRanges = returned?.statements()?.toList()?.map { it.rangeOffset() to it.range() }
-        val sameRange = returned?.textRange == model.textRange
+        val sameRange = returned?.textRange == approvedRange
         val sameStatements = returnedRanges == ranges
         val result = when {
             selected.isEmpty() -> "no_synchronous_callback"
@@ -514,7 +523,8 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
     fun testSameRangeDifferentModelIsRejected() {
         val approved = requireNotNull(modelFor("SELECT 1", "ApprovedProbe.sql"))
         val approvedModel = approved.model
-        val document = requireNotNull(approved.editor).document
+        val approvedEditor = requireNotNull(approved.editor) as EditorEx
+        val document = approvedEditor.document
         val approvedRange = approvedModel.textRange
         val approvedStatementRanges = approvedModel.statements().toList().map { it.rangeOffset() to it.range() }
         assertTrue(isApprovedModel(approvedModel, approvedModel))
@@ -527,8 +537,10 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
         assertEquals(approvedStatementRanges,
             foreign.model.statements().toList().map { it.rangeOffset() to it.range() })
         assertFalse("equal ranges must not admit a different model", isApprovedModel(approvedModel, foreign.model))
+        assertTrue("original model must remain admitted with the same editor and SQL",
+            isApprovedNativeScript(approved, approvedEditor, approvedModel, "SELECT 1"))
         assertFalse("production admission must reject foreign model with equal ranges",
-            isApprovedNativeScript(approved, myFixture.editor as EditorEx, foreign.model, "SELECT 1"))
+            isApprovedNativeScript(approved, approvedEditor, foreign.model, "SELECT 1"))
         println("ZMYBATIS_592_BINARY foreign_model_control=verified same_ranges=true different_document=true")
     }
 

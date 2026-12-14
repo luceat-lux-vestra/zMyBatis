@@ -60,6 +60,7 @@ internal sealed interface DatabaseToolsSqlExecutionFailure {
     data object ScriptModelUnavailable : DatabaseToolsSqlExecutionFailure
     data object NativeScriptUnsupported : DatabaseToolsSqlExecutionFailure
     data object PreflightRefused : DatabaseToolsSqlExecutionFailure
+    data object PreparationFailed : DatabaseToolsSqlExecutionFailure
     data object ExecutionFailed : DatabaseToolsSqlExecutionFailure
 }
 
@@ -715,7 +716,10 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 LOG.warn("zMyBatis: SQL execution failed (type=${ex.javaClass.name}, " +
                     "suppressed_types=${ex.suppressed.map { it.javaClass.name }})")
                 return if (isProjectUnavailable()) NativeDispatchOutcome.Abandoned
-                else refuse(DatabaseToolsSqlExecutionFailure.ExecutionFailed)
+                else refuse(
+                    if (dispatchStarted) DatabaseToolsSqlExecutionFailure.ExecutionFailed
+                    else DatabaseToolsSqlExecutionFailure.PreparationFailed,
+                )
             } catch (fatal: Throwable) {
                 restoreAfterMutation(fatal)
                 LOG.error("zMyBatis: fatal SQL execution failure", fatal)
