@@ -1,0 +1,103 @@
+name: Research Gradle native IDE distribution inventory
+
+on:
+  push:
+    branches: [exp/596-native-ide-distribution-inventory]
+
+permissions:
+  contents: read
+
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
+  inventory:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 25
+    steps:
+      - name: Fetch exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup current Java LTS
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Resolve actual E2E task platform paths and inspect native identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = aarch64
+          export RESEARCH_IDE_PATHS="$RUNNER_TEMP/ide-platform-paths.tsv"
+          cat > "$RUNNER_TEMP/ide-platform-inventory.init.gradle" <<'GROOVY'
+          gradle.projectsEvaluated {
+              def root = gradle.rootProject
+              root.tasks.register("researchNativeIdeDistribution") {
+                  doLast {
+                      def out = new File(System.getenv("RESEARCH_IDE_PATHS"))
+                      out.text = ""
+                      ["integrationTest", "dataGripIntegrationTest"].each { name ->
+                          def start = System.nanoTime()
+                          def task = root.tasks.named(name).get()
+                          def platform = task.platformPath.toRealPath()
+                          out.append(name + "\t" + platform.toString() + "\n")
+                          println("RESEARCH_RESOLVE task=" + name + " elapsed_ms=" + ((System.nanoTime() - start) / 1000000L))
+                      }
+                  }
+              }
+          }
+          GROOVY
+          ./gradlew --no-configuration-cache --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -I "$RUNNER_TEMP/ide-platform-inventory.init.gradle" researchNativeIdeDistribution
+          python3 - <<'PY'
+          import json, os, struct
+          from pathlib import Path
+          expected = {"integrationTest": ("IU", "263.7307.353", "idea"),
+                      "dataGripIntegrationTest": ("DB", "263.7307.336", "datagrip")}
+          seen = set()
+          def arm64_elf(path):
+              if not path.is_file() or not os.access(path, os.X_OK):
+                  return False
+              with path.open("rb") as stream:
+                  head = stream.read(20)
+              if len(head) != 20 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
+                  return False
+              return struct.unpack_from("<H", head, 18)[0] == 183
+          for line in Path(os.environ["RESEARCH_IDE_PATHS"]).read_text().splitlines():
+              name, raw = line.split("\t", 1)
+              assert name in expected and name not in seen
+              seen.add(name)
+              root = Path(raw)
+              code, build, launcher = expected[name]
+              info_path = root / "product-info.json"
+              info = json.loads(info_path.read_text()) if info_path.is_file() else {}
+              build_file = root / "build.txt"
+              build_value = build_file.read_text().strip() if build_file.is_file() else ""
+              declared_arch = any(x.get("os") == "Linux" and x.get("arch") in ("aarch64", "arm64")
+                                  for x in info.get("launch", []))
+              jbr = arm64_elf(root / "jbr/bin/java")
+              native_launcher = arm64_elf(root / "bin" / launcher)
+              shell_launcher = os.access(root / "bin" / (launcher + ".sh"), os.X_OK)
+              identity = (info.get("productCode") == code and info.get("buildNumber") == build
+                          and build_value in (build, code + "-" + build))
+              complete = all((root / x).is_dir() for x in ("lib", "plugins", "bin", "jbr"))
+              print("RESEARCH_IDE_INVENTORY " + json.dumps({
+                  "task": name, "product": info.get("productCode"), "build": info.get("buildNumber"),
+                  "version": info.get("version"), "expected_identity": identity,
+                  "declared_arm64": declared_arch, "jbr_arm64_elf": jbr,
+                  "launcher_arm64_elf": native_launcher, "shell_launcher": shell_launcher,
+                  "layout_complete": complete,
+                  "eligible_layout": identity and declared_arch and jbr and complete
+                      and (native_launcher or shell_launcher)
+              }, sort_keys=True))
+          assert seen == set(expected)
+          PY
