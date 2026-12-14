@@ -1,0 +1,77 @@
+name: Research - integration Kotlin compile cache eligibility (596)
+on:
+  push:
+    branches: ['exp/596-integration-compile-cache']
+    paths: ['.github/workflows/research-596-integration-compile-cache.yml']
+permissions:
+  contents: read
+env:
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+jobs:
+  compile:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f778f66ea16cd60b03b6694eb43e649409a30244
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: zulu
+          java-version: '25'
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          cache-read-only: true
+      - name: Reproduce existing trusted-main preparation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = f778f66ea16cd60b03b6694eb43e649409a30244
+          java -version
+          ./gradlew --version
+          begin="$(date +%s%N)"
+          ./gradlew --no-daemon -Dorg.gradle.java.installations.fromEnv=JAVA_HOME buildPlugin :mybatis-engine:compileKotlin --console=plain
+          echo "EXISTING_PRIME_MS=$((($(date +%s%N)-begin)/1000000))"
+      - name: Evaluate candidate compilation seed and clean-project cache replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/596-compile-proof"
+          mkdir "$dir"
+          classes=build/classes/kotlin/integrationTest
+          manifest() {
+            local out="$1"
+            test -d "$classes"
+            (
+              cd "$classes"
+              find . -type f -print0 | sort -z | xargs -0 -r sha256sum
+            ) > "$out"
+            test -s "$out"
+            grep -q '\.class$' "$out"
+            echo "CLASS_FILES=$(grep -c '\.class$' "$out")"
+          }
+          begin="$(date +%s%N)"
+          ./gradlew --no-daemon -Dorg.gradle.java.installations.fromEnv=JAVA_HOME compileIntegrationTestKotlin --console=plain \
+            2>&1 | tee "$dir/seed.log"
+          echo "ADDITIONAL_SEED_MS=$((($(date +%s%N)-begin)/1000000))"
+          grep -E '^> Task :compileIntegrationTestKotlin( FROM-CACHE| UP-TO-DATE)?$' "$dir/seed.log"
+          manifest "$dir/seed.sha256"
+          # Simulate a clean project on a runner with the local Gradle User Home
+          # retained. No remote cache write or research artifact promotion.
+          rm -rf build core/build mybatis-engine/build .gradle .kotlin
+          test ! -e "$classes"
+          begin="$(date +%s%N)"
+          ./gradlew --no-daemon -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -PzmybatisE2eTaskTiming=true --console=plain compileIntegrationTestKotlin \
+            2>&1 | tee "$dir/replay.log"
+          echo "CLEAN_REPLAY_MS=$((($(date +%s%N)-begin)/1000000))"
+          grep -E '^ZMYBATIS_E2E_TASK task=:compileIntegrationTestKotlin outcome=[A-Z_]+ duration_ms=[0-9]+$' "$dir/replay.log"
+          manifest "$dir/replay.sha256"
+          cmp "$dir/seed.sha256" "$dir/replay.sha256"
+          grep -Eq '^> Task :compileIntegrationTestKotlin FROM-CACHE$' "$dir/replay.log"
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:compileIntegrationTestKotlin outcome=FROM_CACHE duration_ms=[0-9]+$' "$dir/replay.log"
+          test -z "$(git status --porcelain)"
+          echo "LOCAL_COMPILE_CACHE_REPLAY_PASS"
