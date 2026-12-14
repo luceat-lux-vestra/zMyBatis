@@ -161,7 +161,7 @@ def self_test():
                 else:
                     if fault != "none":
                         raise AssertionError(f"{lane}/{fault} was accepted")
-                    if count != {"ordinary": 11, "restart": 5, "diagnostic": 5}[lane]:
+                    if count != {"ordinary": 13, "restart": 5, "diagnostic": 7}[lane]:
                         raise AssertionError("wrong positive control count")
                 controls += 1
     print(f"Runtime result verifier: {controls} controls passed")
