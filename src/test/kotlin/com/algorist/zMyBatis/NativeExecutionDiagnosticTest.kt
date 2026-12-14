@@ -17,6 +17,7 @@ class NativeExecutionDiagnosticTest {
             DatabaseToolsSqlExecutionFailure.EditorUnavailable to "console-editor-unavailable",
             DatabaseToolsSqlExecutionFailure.BlankSql to "blank-sql",
             DatabaseToolsSqlExecutionFailure.ScriptModelUnavailable to "script-model-unavailable",
+            DatabaseToolsSqlExecutionFailure.PreflightRefused to "native-preflight-refused",
             DatabaseToolsSqlExecutionFailure.ExecutionFailed to "native-execution-error",
         )
 

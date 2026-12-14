@@ -442,15 +442,23 @@ internal fun Driver.diagnoseUnsavedCustomerSave(
                 }
             }
 
-            // Exercise the stock policy after the controlled observation and
-            // explicit calibration. Saving normally is allowed; execution-origin
-            // global saves are not. Do not accept stale results or a changed editor.
+            // Establish the original disk baseline outside the observation.
+            trace.phase("default_baseline_reset") {
+                editor.text = original
+                invokeAction("SaveAll")
+                waitFor("restore original mapper baseline before default policy", timeout = 30.seconds) {
+                    val state = savedCustomerEditorState(projectDir)
+                    !state.unsaved && state.text == original && state.diskText == original
+                }
+            }
+            // Exercise stock policy. Normal saves may race with UI interaction.
+            // Never claim dirty-at-dispatch from an earlier editor snapshot.
             trace.phase("default_execution") {
                 check(autosave.isSaveOnFrameDeactivation() == originalFrame &&
                     autosave.isAutoSaveIfInactive() == originalIdle)
                 val defaultSql = "$CUSTOMER_SQL WHERE id = 1"
                 val defaultText = original.replace(CUSTOMER_SQL, defaultSql)
-                check(defaultText != edited && Files.readString(path) == edited)
+                check(defaultText != original && defaultText != edited && Files.readString(path) == original)
                 data.advanceNames()
                 val expectedDefault = data.rows().filter { it.first() == "1" }
                 assertEquals(listOf(listOf("1", "alice_next_next_next")), expectedDefault)
@@ -459,20 +467,22 @@ internal fun Driver.diagnoseUnsavedCustomerSave(
                 val justEdited = savedCustomerEditorState(projectDir)
                 assertEquals(defaultText, justEdited.text)
                 assertTrue(justEdited.unsaved, "default-policy test must begin with an unsaved edit")
-                assertEquals(edited, justEdited.diskText)
+                assertEquals(original, justEdited.diskText)
 
-                fun verifyDefaultState(state: SavedCustomerEditorState) {
-                    assertEquals(defaultText, state.text)
-                    assertEquals(if (state.unsaved) edited else defaultText, state.diskText,
-                        "only unchanged disk or normal save of current source is permitted")
-                }
+                fun coherentDefaultState(): SavedCustomerEditorState =
+                    waitFor("coherent default mapper state", timeout = 10.seconds,
+                        getter = { savedCustomerEditorState(projectDir) },
+                        checker = { state ->
+                            state.text == defaultText &&
+                                state.diskText == if (state.unsaved) original else defaultText
+                        })
+
 
                 editor.clickOn(defaultSql)
                 editor.clickOn(defaultSql, RemoteMouseButton.RIGHT)
                 val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
                 assertEquals("Execute (zMyBatis)", item.getText())
-                val before = savedCustomerEditorState(projectDir)
-                verifyDefaultState(before)
+                val before = coherentDefaultState()
                 item.click()
                 waitFor("default-policy customer preview or refusal", timeout = 30.seconds) {
                     customerFailureVisible() || ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']")
@@ -492,8 +502,7 @@ internal fun Driver.diagnoseUnsavedCustomerSave(
                 assertFalse(customerFailureVisible())
                 assertEquals(1, exactCustomerGridCount(expectedDefault))
                 ui.waitForNoOpenedDialogs()
-                val after = savedCustomerEditorState(projectDir)
-                verifyDefaultState(after)
+                val after = coherentDefaultState()
                 assertEquals(before, after.copy(unsaved = before.unsaved, diskText = before.diskText),
                     "normal autosave may change only dirty/disk state")
                 check(autosave.isSaveOnFrameDeactivation() == originalFrame &&
@@ -501,7 +510,7 @@ internal fun Driver.diagnoseUnsavedCustomerSave(
                 cancelProbe.assertNotExecuted()
                 trace.observeDefaultMapperState(saved = !after.unsaved)
                 println("ZMYBATIS_SAVE_PROBE default_native_execution=verified frame=$originalFrame idle=$originalIdle " +
-                    "dirty_before=${before.unsaved} dirty_after=${after.unsaved}")
+                    "dirty_at_action_snapshot=${before.unsaved} dirty_at_dispatch=unverified dirty_after=${after.unsaved}")
             }
         }
     } catch (failure: Throwable) {

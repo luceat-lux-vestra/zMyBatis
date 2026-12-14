@@ -134,7 +134,10 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         assertTrue(guardedMutation.contains("consoleDoc.setText(sql)"))
         assertTrue(guardedMutation.contains("consoleEditor.selectionModel.setSelection(0, sql.length)"))
         assertTrue(guardedMutation.contains("consoleEditor.caretModel.moveToOffset(0)"))
-        assertTrue(guardedMutation.contains("mutationStarted = true"))
+        assertTrue(guardedMutation.indexOf("originalText = consoleDoc.text") in
+            0 until guardedMutation.indexOf("consoleDoc.setText(sql)"))
+        assertTrue(guardedMutation.indexOf("ownedRevision = consoleDoc.modificationStamp") >
+            guardedMutation.indexOf("consoleDoc.setText(sql)"))
         assertFalse(write.replace(guardedMutation, "").contains("consoleDoc.setText(sql)"))
         assertFalse(write.replace(guardedMutation, "").contains("consoleEditor.selectionModel.setSelection("))
         assertFalse(write.replace(guardedMutation, "").contains("consoleEditor.caretModel.moveToOffset("))

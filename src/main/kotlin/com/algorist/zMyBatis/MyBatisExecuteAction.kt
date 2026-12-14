@@ -184,6 +184,10 @@ internal fun nativeExecutionDiagnostic(failure: NativeConsoleSqlTextFailure): Na
                 "script-model-unavailable",
                 "Database Tools could not prepare its native SQL script model. No SQL was dispatched.",
             )
+            DatabaseToolsSqlExecutionFailure.PreflightRefused -> NativeExecutionDiagnostic(
+                "native-preflight-refused",
+                "Database Tools declined native query preparation. No SQL was dispatched.",
+            )
             DatabaseToolsSqlExecutionFailure.ExecutionFailed -> NativeExecutionDiagnostic(
                 "native-execution-error",
                 "Database Tools raised an exception during native execution. Check the IDE log and query history before retrying.",

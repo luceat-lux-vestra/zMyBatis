@@ -136,7 +136,7 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
             }
             started = started || running
             check(running) {
-                "JFR recording not confirmed: ${safeResponse(startResponse)}; check=${safeResponse(status)}"
+                "JFR recording not confirmed: start_response_withheld=true; check_response_withheld=true"
             }
             println("ZMYBATIS_SAVE_PROBE recording=running")
             body()
@@ -233,18 +233,42 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         }
         val response = Files.readString(log)
         check(process.exitValue() == 0) {
-            val detail = if (args.first() == "VM.system_properties") "<properties withheld>" else safeResponse(response)
-            "jcmd diagnostic failed: ${args.first()} exit=${process.exitValue()} response=$detail"
+            "jcmd diagnostic failed: ${args.first()} exit=${process.exitValue()} response_withheld=true"
         }
         return response
     }
 
-    // Keep the actual attach/command error reason for the next diagnosis but
-    // redact absolute filesystem paths and bound the output. No raw JFR/log upload.
-    private fun safeResponse(response: String): String =
-        response.replace(Regex("""/[^\s:;,]+"""), "<path>")
-            .replace(Regex("""\s+"""), " ")
-            .take(1200)
+    private enum class SaveOrigin { EXECUTION, PLATFORM, UNKNOWN }
+
+    private fun saveOrigin(frames: List<Pair<String, String>>): SaveOrigin {
+        if (frames.any { (type, _) ->
+                type.startsWith("com.algorist.zMyBatis.") ||
+                    type == "com.intellij.database.console.JdbcConsoleProvider" ||
+                    type.startsWith("com.intellij.database.console.JdbcConsoleProvider$")
+            }) return SaveOrigin.EXECUTION
+        if (frames.any { (type, name) ->
+                type.startsWith("com.intellij.configurationStore.SaveAndSyncHandlerImpl") &&
+                    (name == "applicationDeactivated" ||
+                        (type.contains("saveDocumentsInBackgroundWriteAction") && name == "invokeSuspend"))
+            }) return SaveOrigin.PLATFORM
+        return SaveOrigin.UNKNOWN
+    }
+
+    private fun saveOrigin(event: RecordedEvent): SaveOrigin =
+        saveOrigin(event.stackTrace?.frames.orEmpty().map { it.method.type.name to it.method.name })
+
+    private fun verifyOriginControls() {
+        val platform = "com.intellij.configurationStore.SaveAndSyncHandlerImpl" +
+            "$" + "listenIdleAndActivate$" + "2" to "applicationDeactivated"
+        val unrelatedWrite = "com.intellij.util.io.SafeFileOutputStream" to "writeData"
+        val directSave = "com.algorist.zMyBatis.execution.DatabaseToolsConsoleAdapter" to "performExecution"
+        check(saveOrigin(listOf(platform)) == SaveOrigin.PLATFORM)
+        // An unrelated autosave must not make a separate unlinked write attributed.
+        check(saveOrigin(listOf(unrelatedWrite)) == SaveOrigin.UNKNOWN)
+        check(saveOrigin(listOf(platform, directSave)) == SaveOrigin.EXECUTION)
+        check(saveOrigin(emptyList()) == SaveOrigin.UNKNOWN)
+        println("ZMYBATIS_SAVE_PROBE origin_controls=verified unrelated_write=unattributed execution_priority=true")
+    }
 
     private fun phaseOf(event: RecordedEvent): String =
         phases.firstOrNull { !event.startTime.isBefore(it.begin) && !event.startTime.isAfter(it.end) }?.name
@@ -315,6 +339,10 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         var defaultUnclassifiedSaves = 0
         var defaultForcedSaves = 0
         var defaultExactWrites = 0
+        var defaultAttributedWrites = 0
+        var defaultUnattributedWrites = 0
+        var defaultExecutionWrites = 0
+        verifyOriginControls()
         // Include intervals that overlap the observation window and all gaps
         // between controlled phases. Setup before controlled_edit is excluded.
         fun inControlledWindow(event: RecordedEvent): Boolean =
@@ -342,28 +370,13 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                         if (inControlledWindow(event) && method.name in globalSaveMethods) {
                             globalSavesBeforeCalibration++
                         }
-                        if (inDefaultWindow(event) && method.name in globalSaveMethods) {
-                            val frames = event.stackTrace?.frames.orEmpty()
-                            val executionOrigin = frames.any { frame ->
-                                val type = frame.method.type.name
-                                type.startsWith("com.algorist.zMyBatis.") ||
-                                    type == "com.intellij.database.console.JdbcConsoleProvider" ||
-                                    type.startsWith("com.intellij.database.console.JdbcConsoleProvider$")
-                            }
-                            // The exact frame-deactivation/background-save paths
-                            // were observed in the #601 baseline. Do not count
-                            // an unknown caller as legitimate autosave.
-                            val platformOrigin = frames.any { frame ->
-                                val type = frame.method.type.name
-                                val name = frame.method.name
-                                type.startsWith("com.intellij.configurationStore.SaveAndSyncHandlerImpl") &&
-                                    (name == "applicationDeactivated" ||
-                                        (type.contains("saveDocumentsInBackgroundWriteAction") && name == "invokeSuspend"))
-                            }
-                            when {
-                                executionOrigin -> defaultForcedSaves++
-                                platformOrigin -> defaultPlatformSaves++
-                                else -> defaultUnclassifiedSaves++
+                        // Classify every traced save method, including direct
+                        // saveDocument/doSaveDocument, not just global saves.
+                        if (inDefaultWindow(event)) {
+                            when (saveOrigin(event)) {
+                                SaveOrigin.EXECUTION -> defaultForcedSaves++
+                                SaveOrigin.PLATFORM -> defaultPlatformSaves++
+                                SaveOrigin.UNKNOWN -> defaultUnclassifiedSaves++
                             }
                         }
                         if (phase == calibration?.name && method.name == "saveAllDocuments" &&
@@ -381,7 +394,16 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                         if (path != target) continue
                         writes[phase] = (writes[phase] ?: 0) + 1
                         if (inControlledWindow(event)) exactWritesBeforeCalibration++
-                        if (inDefaultWindow(event)) defaultExactWrites++
+                        if (inDefaultWindow(event)) {
+                            defaultExactWrites++
+                            // Attribute the individual write, never the phase.
+                            // Known asynchronous VFS stacks lack request origin.
+                            when (saveOrigin(event)) {
+                                SaveOrigin.EXECUTION -> defaultExecutionWrites++
+                                SaveOrigin.PLATFORM -> defaultAttributedWrites++
+                                SaveOrigin.UNKNOWN -> defaultUnattributedWrites++
+                            }
+                        }
                         println("ZMYBATIS_SAVE_PROBE file_write phase=$phase exact_path=true start=${event.startTime} end=${event.endTime}")
                         printStack(event)
                     }
@@ -411,8 +433,8 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         println("ZMYBATIS_SAVE_PROBE calibrated_preservation=verified calibrated_method=saveAllDocuments")
         println("ZMYBATIS_SAVE_PROBE default_platform_saves=$defaultPlatformSaves default_forced_saves=$defaultForcedSaves " +
             "default_unclassified_saves=$defaultUnclassifiedSaves default_exact_writes=$defaultExactWrites")
-        check(defaultForcedSaves == 0 && defaultUnclassifiedSaves == 0) {
-            "execution-origin or unclassified global save during default-policy window"
+        check(defaultForcedSaves == 0 && defaultUnclassifiedSaves == 0 && defaultExecutionWrites == 0) {
+            "execution-origin or unclassified save method, or execution-origin write, during default-policy window"
         }
         check(defaultExactWrites == 0 || defaultPlatformSaves > 0) {
             "mapper write without observed platform autosave during default-policy window"
@@ -421,8 +443,16 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         check(!defaultSaved || (defaultExactWrites > 0 && defaultPlatformSaves > 0)) {
             "saved default-policy editor requires calibrated write and platform autosave evidence"
         }
-        // Absence of platform activity does not prove positive autosave behavior.
-        println("ZMYBATIS_SAVE_PROBE default_policy=verified " +
-            "platform_autosave_observed=${defaultPlatformSaves > 0} mapper_write_observed=${defaultExactWrites > 0}")
+        // Phase-level counts establish co-occurrence only. This diagnostic may
+        // complete while the adoption gate remains explicitly INCONCLUSIVE.
+        val attribution = when {
+            defaultUnattributedWrites > 0 -> "inconclusive"
+            defaultExactWrites == 0 -> "not_exercised"
+            defaultAttributedWrites == defaultExactWrites -> "direct_stack_observed"
+            else -> error("invalid default write evidence")
+        }
+        println("ZMYBATIS_SAVE_PROBE default_policy_observation=complete write_attribution=$attribution " +
+            "platform_autosave_observed=${defaultPlatformSaves > 0} mapper_write_observed=${defaultExactWrites > 0} " +
+            "attributed_writes=$defaultAttributedWrites unattributed_writes=$defaultUnattributedWrites")
     }
 }
