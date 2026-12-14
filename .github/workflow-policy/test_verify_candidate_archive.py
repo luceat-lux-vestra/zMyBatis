@@ -2,8 +2,10 @@
 """Negative controls for candidate verifier source and artifact identity."""
 
 import hashlib
+import subprocess
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
@@ -41,6 +43,48 @@ class CandidateVerifierTest(unittest.TestCase):
             self.merge, f"{self.base} {self.sha}", "tree-b", "tree-a"
         ]):
             self.assertEqual(select_mode(self.env), "synthetic")
+
+    def test_real_shallow_merge_checkout_selects_by_tree(self):
+        for divergent in (False, True):
+            with self.subTest(divergent=divergent), tempfile.TemporaryDirectory() as tmp:
+                source = Path(tmp) / "source"
+                checkout = Path(tmp) / "checkout"
+                source.mkdir()
+
+                def git(*args):
+                    return subprocess.check_output(
+                        ["git", "-c", "user.name=Candidate Test", "-c", "user.email=test@example.invalid",
+                         "-c", "commit.gpgsign=false", *args],
+                        cwd=source, text=True, stderr=subprocess.STDOUT,
+                    ).strip()
+
+                git("init", "--initial-branch=main")
+                git("commit", "--allow-empty", "-m", "initial")
+                git("switch", "-c", "candidate")
+                (source / "candidate.txt").write_text("candidate", encoding="utf-8")
+                git("add", "candidate.txt")
+                git("commit", "-m", "candidate")
+                head = git("rev-parse", "HEAD")
+                git("switch", "main")
+                if divergent:
+                    (source / "base.txt").write_text("base", encoding="utf-8")
+                    git("add", "base.txt")
+                    git("commit", "-m", "advance base")
+                base = git("rev-parse", "HEAD")
+                git("merge", "--no-ff", "--no-edit", "candidate")
+                merge = git("rev-parse", "HEAD")
+                git("clone", "--depth", "2", "--branch", "main", source.as_uri(), str(checkout))
+                env = {
+                    **self.env,
+                    "EXPECTED_HEAD_SHA": head,
+                    "EXPECTED_BASE_SHA": base,
+                    "EXPECTED_CANDIDATE_SHA": head,
+                    "EXPECTED_CANDIDATE_VERSION": f"0.0.0-validation.sha{head[:12]}",
+                    "EXPECTED_ARTIFACT_NAME": f"zmybatis-validation-candidate-{head}",
+                    "GITHUB_SHA": merge,
+                }
+                with chdir(checkout):
+                    self.assertEqual(select_mode(env), "synthetic" if divergent else "reuse")
 
     def test_bad_checkout_or_parents_rejected(self):
         for values in ([self.sha], [self.merge, f"{self.sha} {self.base}"]):
