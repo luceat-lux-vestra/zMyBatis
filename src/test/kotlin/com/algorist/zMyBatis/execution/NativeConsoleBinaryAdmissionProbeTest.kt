@@ -464,6 +464,55 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
             "database_dialect_parity=unverified search_path_parity=unverified")
     }
 
+    /**
+     * Characterize the legacy selector with the production full-range/caret
+     * setup. A recording consumer never submits SQL. No chooser is accepted;
+     * a missing synchronous callback is inconclusive, not a parity pass.
+     * Keep the product's single-statement guard until the behavior is qualified.
+     */
+    fun testObserveLegacyExplicitMultiStatementSelection() {
+        val sql = "SELECT 1; SELECT 2"
+        val info = requireNotNull(modelFor(sql))
+        val model = info.model
+        val editor = myFixture.editor as EditorEx
+        val document = editor.document
+        val revision = document.modificationStamp
+        val ranges = model.statements().toList().map { it.rangeOffset() to it.range() }
+        assertTrue("fixture must contain multiple native statements", ranges.size > 1)
+        assertEquals(TextRange(0, sql.length), model.textRange)
+        assertFalse("current product guard must reject the multi-statement fixture",
+            isApprovedNativeScript(info, editor, model, sql))
+
+        val args = NativeConsoleBinaryDiagnostics.wrapperSelectionArguments()
+        val option = info.execOption
+        val inside = option.javaClass.getField("execInside").getInt(option)
+        val outside = option.javaClass.getField("execOutside").getInt(option)
+        val selected = mutableListOf<ScriptModel<*>>()
+        JdbcConsoleProvider.chooseStatements(info, DatabaseBundle.message(args.messageKey), args.flag,
+            Consumer<ScriptModel<*>> { selected.add(it) })
+        val returned = selected.singleOrNull()
+        val returnedRanges = returned?.statements()?.toList()?.map { it.rangeOffset() to it.range() }
+        val sameRange = returned?.textRange == model.textRange
+        val sameStatements = returnedRanges == ranges
+        val result = when {
+            selected.isEmpty() -> "no_synchronous_callback"
+            selected.size != 1 -> "multiple_callbacks"
+            returned === model && sameRange && sameStatements -> "full_exact_model"
+            sameRange && sameStatements -> "full_equal_ranges_identity_unverified"
+            else -> "different_selection"
+        }
+        println("ZMYBATIS_592_BINARY multi_statement_legacy_result=$result callbacks=" + selected.size +
+            " input_statements=" + ranges.size + " selected_statements=" + (returnedRanges?.size ?: 0) +
+            " same_model_range=$sameRange same_statement_ranges=$sameStatements " +
+            " exec_inside=$inside exec_outside=$outside product_admitted=false")
+        assertTrue("unexpected duplicate synchronous selector callbacks", selected.size <= 1)
+        assertSame(model, info.model)
+        assertSame(editor, info.editor)
+        assertSame(document, editor.document)
+        assertEquals(sql, document.text)
+        assertEquals(revision, document.modificationStamp)
+    }
+
     // Equal ranges are not sufficient for admission: use the same identity
     // predicate on an independently parsed model, without assuming a PSI
     // representation or invoking the selector for the foreign model.
