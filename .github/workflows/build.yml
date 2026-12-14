@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  actions: read # Called E2E jobs download the exact candidate produced by Build.
+  actions: read # E2E and Verifier download the exact candidate produced by Build.
   contents: read
   pull-requests: read # Read the exact PR changed-file set for the bounded docs-only fast path.
 
@@ -80,7 +80,7 @@ jobs:
                 while IFS= read -r -d '' file; do
                   case "$file" in
                     README.md|CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
-                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh)
+                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh|.github/scripts/verify-candidate-archive.init.gradle|.github/workflow-policy/verify_candidate_archive.py)
                       docs_only=false; extended_required=true ;;
                     .github/*) docs_only=false ;;
                     *) docs_only=false; extended_required=true ;;
@@ -347,7 +347,7 @@ jobs:
 
 
   verify:
-    needs: [ prScope, javaLts ]
+    needs: [ prScope, javaLts, build ]
     name: Verify plugin
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60
@@ -360,6 +360,7 @@ jobs:
         if: ${{ needs.prScope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 2 # Read both PR merge parents to compare candidate and merge trees.
           persist-credentials: false
 
       - name: Setup Java
@@ -376,9 +377,93 @@ jobs:
         with:
           cache-read-only: true
 
+      - name: Select Plugin Verifier mode
+        id: verifier-mode
+        if: ${{ needs.prScope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        env:
+          EXPECTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_CANDIDATE_SHA: ${{ needs.build.outputs.candidate_sha }}
+          EXPECTED_CANDIDATE_VERSION: ${{ needs.build.outputs.candidate_version }}
+          EXPECTED_CANDIDATE_SHA256: ${{ needs.build.outputs.candidate_sha256 }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.build.outputs.candidate_artifact_name }}
+          EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Preserve the existing synthetic-merge verifier obligation if
+          # Build's exact HEAD tree differs from the merge tree.
+          mode="$(python3 .github/workflow-policy/verify_candidate_archive.py select)"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+      - name: Download exact candidate for Plugin Verifier
+        id: verifier-download
+        if: ${{ steps.verifier-mode.outputs.mode == 'reuse' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.build.outputs.candidate_artifact_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d "$RUNNER_TEMP/zmybatis-verifier-candidate.XXXXXX")"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "$EXPECTED_ARTIFACT_NAME" --dir "$dir"
+          echo "directory=$dir" >> "$GITHUB_OUTPUT"
+
       - name: Run Plugin Verification tasks
         if: ${{ needs.prScope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-        run: ./gradlew verifyPlugin
+        env:
+          EXPECTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_CANDIDATE_SHA: ${{ needs.build.outputs.candidate_sha }}
+          EXPECTED_CANDIDATE_VERSION: ${{ needs.build.outputs.candidate_version }}
+          EXPECTED_CANDIDATE_SHA256: ${{ needs.build.outputs.candidate_sha256 }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.build.outputs.candidate_artifact_name }}
+          EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
+          VERIFIER_MODE: ${{ steps.verifier-mode.outputs.mode }}
+          VERIFIER_DIRECTORY: ${{ steps.verifier-download.outputs.directory }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode="$VERIFIER_MODE"
+          case "$mode" in
+            synthetic)
+              echo "Verifier uses original synthetic-merge build: candidate tree differs."
+              ./gradlew verifyPlugin
+              ;;
+            reuse)
+              dir="$VERIFIER_DIRECTORY"
+              test -n "$dir"
+              java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+              export ZMYBATIS_VERIFIER_ARCHIVE
+              ZMYBATIS_VERIFIER_ARCHIVE="$(python3 .github/workflow-policy/verify_candidate_archive.py archive "$dir" "$java_target")"
+              test ! -d build/distributions
+              log="$RUNNER_TEMP/zmybatis-exact-verifier.log"
+              ./gradlew --init-script .github/scripts/verify-candidate-archive.init.gradle \
+                -PpluginVersion="$EXPECTED_CANDIDATE_VERSION" verifyPlugin --console=plain --info \
+                2>&1 | tee "$log"
+              grep -Fx '> Task :verifyPlugin' "$log"
+              grep -F -- "Reading plugin to check from $ZMYBATIS_VERIFIER_ARCHIVE" "$log"
+              if grep -E '^> Task :([^ ]+:)?(buildPlugin|buildSearchableOptions|prepareSandbox|compileKotlin|instrumentCode)( |$)' "$log"; then
+                echo "::error::Exact-candidate verification unexpectedly rebuilt the plugin."
+                exit 1
+              fi
+              test ! -d build/distributions
+              test "$(python3 .github/workflow-policy/verify_candidate_archive.py archive "$dir" "$java_target")" = "$ZMYBATIS_VERIFIER_ARCHIVE"
+              ;;
+            *) echo "::error::Unknown verifier mode: $mode"; exit 1 ;;
+          esac
+          test -n "$(find build/reports/pluginVerifier -type f -print -quit)"
+          {
+            echo "mode=$mode"
+            echo "verified_source_sha=$(git rev-parse HEAD)"
+            echo "verified_source_tree=$(git rev-parse 'HEAD^{tree}')"
+            if [[ "$mode" == reuse ]]; then
+              echo "candidate_sha=$EXPECTED_CANDIDATE_SHA"
+              echo "candidate_version=$EXPECTED_CANDIDATE_VERSION"
+              echo "candidate_sha256=$EXPECTED_CANDIDATE_SHA256"
+            fi
+          } | tee build/reports/pluginVerifier/validation-identity.txt
 
       - name: Collect Plugin Verifier Result
         if: ${{ needs.prScope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && always() }}
@@ -522,6 +607,7 @@ jobs:
           python3 .github/workflow-policy/test_qodana_gate.py
           python3 .github/workflow-policy/test_release_provenance.py
           python3 .github/workflow-policy/test_governance_contract.py
+          python3 .github/workflow-policy/test_verify_candidate_archive.py
 
   dependencyReview:
     name: Dependency Review
