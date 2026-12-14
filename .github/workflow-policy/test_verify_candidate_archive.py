@@ -49,22 +49,24 @@ class CandidateVerifierTest(unittest.TestCase):
                     select_mode(self.env)
 
     def test_wrong_candidate_identity_rejected(self):
-        for key, value in (
-            ("EXPECTED_CANDIDATE_SHA", self.base),
-            ("EXPECTED_CANDIDATE_VERSION", "0.0.0-dev"),
-            ("EXPECTED_ARTIFACT_NAME", "another-artifact"),
-            ("EXPECTED_CANDIDATE_SHA256", "bad"),
+        for key, value, message in (
+            ("EXPECTED_CANDIDATE_SHA", self.base, "Build candidate is not the expected HEAD"),
+            ("EXPECTED_CANDIDATE_VERSION", "0.0.0-dev", "invalid candidate version"),
+            ("EXPECTED_ARTIFACT_NAME", "another-artifact", "invalid candidate artifact name"),
+            ("EXPECTED_CANDIDATE_SHA256", "bad", "invalid candidate digest"),
         ):
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                select_mode({**self.env, key: value})
+            with self.subTest(key=key), patch("verify_candidate_archive.git") as git:
+                with self.assertRaisesRegex(ValueError, message):
+                    select_mode({**self.env, key: value})
+                git.assert_not_called()
 
     def test_manual_requires_exact_checkout(self):
         env = {**self.env, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": self.sha}
         with patch("verify_candidate_archive.git", side_effect=[self.sha, "tree-a", "tree-a"]):
             self.assertEqual(select_mode(env), "reuse")
         with patch("verify_candidate_archive.git", return_value=self.merge):
-            with self.assertRaises(ValueError):
-                select_mode(env)
+            with self.assertRaisesRegex(ValueError, "manual verifier checkout is not the Build candidate"):
+                select_mode({**env, "GITHUB_SHA": self.merge})
 
     def create_artifact(self, root):
         archive = root / f"plugin-{self.version}.zip"

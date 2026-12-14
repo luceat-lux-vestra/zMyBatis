@@ -80,7 +80,7 @@ jobs:
                 while IFS= read -r -d '' file; do
                   case "$file" in
                     README.md|CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
-                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh)
+                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh|.github/scripts/verify-candidate-archive.init.gradle|.github/workflow-policy/verify_candidate_archive.py)
                       docs_only=false; extended_required=true ;;
                     .github/*) docs_only=false ;;
                     *) docs_only=false; extended_required=true ;;
@@ -377,10 +377,10 @@ jobs:
         with:
           cache-read-only: true
 
-      - name: Run Plugin Verification tasks
+      - name: Select Plugin Verifier mode
+        id: verifier-mode
         if: ${{ needs.prScope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         env:
-          GH_TOKEN: ${{ github.token }}
           EXPECTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           EXPECTED_CANDIDATE_SHA: ${{ needs.build.outputs.candidate_sha }}
@@ -394,17 +394,46 @@ jobs:
           # Preserve the existing synthetic-merge verifier obligation if
           # Build's exact HEAD tree differs from the merge tree.
           mode="$(python3 .github/workflow-policy/verify_candidate_archive.py select)"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+      - name: Download exact candidate for Plugin Verifier
+        id: verifier-download
+        if: ${{ steps.verifier-mode.outputs.mode == 'reuse' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.build.outputs.candidate_artifact_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d "$RUNNER_TEMP/zmybatis-verifier-candidate.XXXXXX")"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "$EXPECTED_ARTIFACT_NAME" --dir "$dir"
+          echo "directory=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Run Plugin Verification tasks
+        if: ${{ needs.prScope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        env:
+          EXPECTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_CANDIDATE_SHA: ${{ needs.build.outputs.candidate_sha }}
+          EXPECTED_CANDIDATE_VERSION: ${{ needs.build.outputs.candidate_version }}
+          EXPECTED_CANDIDATE_SHA256: ${{ needs.build.outputs.candidate_sha256 }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.build.outputs.candidate_artifact_name }}
+          EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
+          VERIFIER_MODE: ${{ steps.verifier-mode.outputs.mode }}
+          VERIFIER_DIRECTORY: ${{ steps.verifier-download.outputs.directory }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode="$VERIFIER_MODE"
           case "$mode" in
             synthetic)
-              unset GH_TOKEN
               echo "Verifier uses original synthetic-merge build: candidate tree differs."
               ./gradlew verifyPlugin
               ;;
             reuse)
-              dir="$(mktemp -d "$RUNNER_TEMP/zmybatis-verifier-candidate.XXXXXX")"
-              gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-                --name "$EXPECTED_ARTIFACT_NAME" --dir "$dir"
-              unset GH_TOKEN
+              dir="$VERIFIER_DIRECTORY"
+              test -n "$dir"
               java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
               export ZMYBATIS_VERIFIER_ARCHIVE
               ZMYBATIS_VERIFIER_ARCHIVE="$(python3 .github/workflow-policy/verify_candidate_archive.py archive "$dir" "$java_target")"
@@ -428,7 +457,7 @@ jobs:
           {
             echo "mode=$mode"
             echo "verified_source_sha=$(git rev-parse HEAD)"
-            echo "verified_source_tree=$(git rev-parse HEAD^{tree})"
+            echo "verified_source_tree=$(git rev-parse 'HEAD^{tree}')"
             if [[ "$mode" == reuse ]]; then
               echo "candidate_sha=$EXPECTED_CANDIDATE_SHA"
               echo "candidate_version=$EXPECTED_CANDIDATE_VERSION"
