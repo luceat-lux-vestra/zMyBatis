@@ -187,3 +187,37 @@ That IU proof does not automatically generalize to DataGrip. The separate DataGr
 owns packaged-plugin/service loading, typed XML refusal, and one XML materialized-native
 PostgreSQL result case. Java-source parity, broad history/lifecycle parity, every DBMS/dialect,
 and IDEA-only UX are not inferred from that host.
+
+### Native-console investigation feedback (#596)
+
+For interim #592 SDK binary/selection diagnostics, use the manual-only
+`Native console diagnostic` workflow on **main** with the full candidate
+commit SHA. Push new diagnostic commits to a separate branch without an open
+PR if avoiding the ordinary Build DAG; preserve existing frozen experiment PRs.
+The workflow checks out the requested exact commit, resolves current Java LTS,
+uses a read-only Gradle cache, runs both named headless test classes, and requires
+the five baseline cases to actually pass. It never launches Starter, publishes a
+plugin, or emits Merge Gate. It is not an alternate path to merge or release.
+
+After the workflow is adopted on main, dispatch with:
+
+```bash
+gh workflow run native-console-diagnostic.yml --ref main -f candidate_sha=<full-commit-sha>
+```
+
+The Actions run is associated with the workflow ref, not the tested commit;
+read the tested_commit in its log and the diagnostic verdict. On a warm local
+checkout of the exact candidate, the equivalent targeted command is:
+
+```bash
+./gradlew :test --rerun \\
+  --tests 'com.algorist.zMyBatis.execution.NativeConsoleBinaryAdmissionProbeTest' \\
+  --tests 'com.algorist.zMyBatis.execution.NativeConsoleSelectionDifferentialProbeTest'
+```
+
+These classes exist on the diagnostic candidate, not necessarily main. Missing,
+skipped, or failing cases are not successful feedback. Do not use this lane for
+actual Database Tools result delivery, unsaved-disk behavior, or runtime/restart
+proof. The complete ordinary PR checks and exact packaged IDEA/DataGrip evidence
+remain required for the production candidate. No license, publication token,
+write permission, or new trusted cache writer is provided to this lane.
