@@ -223,6 +223,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
             entry.getAttribute("key")
         }
         val expected = trustedProjects.map { it.toString().replace(File.separatorChar, '/') }.toSet()
+        println("ZMYBATIS_E2E_TRUST_DISK entries=${actual.size} expected=${expected.size} matched=${actual.toSet().intersect(expected).size} exact=${actual.size == expected.size && actual.toSet() == expected}")
         check(actual.size == expected.size && actual.toSet() == expected) {
             "sandbox trust must contain exactly the two generated fixture paths"
         }
@@ -316,6 +317,13 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         } catch (failure: Throwable) {
             failedClaim = claim
             println("ZMYBATIS_E2E_SHARED claim=$claim result=FAIL")
+            // Log only exception types and our own source frames, not arbitrary
+            // exception messages that might include SQL, paths or credentials.
+            generateSequence(failure) { it.cause }.take(8).forEach { cause ->
+                val frames = cause.stackTrace.filter { it.className.startsWith("com.algorist.zMyBatis.e2e.") }
+                    .take(8).joinToString(",") { "${it.methodName}:${it.lineNumber}" }
+                println("ZMYBATIS_E2E_FAILURE claim=$claim type=${cause.javaClass.name} frames=$frames")
+            }
             // Preserve the first exception and leave cleanup to the class owner.
             // Do not blindly dismiss or approve a dialog, or start a new IDE.
             throw failure
@@ -343,8 +351,16 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     private fun Driver.switchProject(destination: Path) {
         val previousId = dataSourceId
         val target = destination.toRealPath()
+        phase("project_switch_precheck")
         check(target != projectDir.toAbsolutePath().normalize() && target in trustedProjects)
+        phase("project_switch_target_checked")
+        // Observe native explicit trust and persisted trust separately. Do not repair,
+        // broaden or skip either authority while diagnosing the failed transition.
+        val explicit = service(SharedTrustedPathsRemote::class).getExplicitlyTrustedPaths()
+        val expected = trustedProjects.map { it.toString().replace(File.separatorChar, '/') }.toSet()
+        println("ZMYBATIS_E2E_TRUST_LIVE entries=${explicit.size} expected=${expected.size} matched=${explicit.toSet().intersect(expected).size}")
         assertTrustedFixturePaths()
+        phase("project_switch_trust_checked")
         val previous = singleProject()
         phase("project_switch_begin")
         // Open the other fixture in the same window through pinned Driver APIs.
@@ -454,6 +470,11 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
 private interface SharedProjectUtilRemote {
     fun isRealProject(project: Project): Boolean
     fun openOrImport(path: String, projectToClose: Project?, forceOpenInNewFrame: Boolean): Project?
+}
+
+@Remote("com.intellij.ide.impl.TrustedPaths")
+private interface SharedTrustedPathsRemote {
+    fun getExplicitlyTrustedPaths(): List<String>
 }
 
 @Remote("com.intellij.ide.GeneralSettings")
