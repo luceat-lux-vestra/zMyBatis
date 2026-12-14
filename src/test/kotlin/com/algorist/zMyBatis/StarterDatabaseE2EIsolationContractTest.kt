@@ -427,8 +427,8 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.indexOf("failedClaim?.let { previous ->") in 0 until shared.indexOf("requiredProbes.forEach { it.provision() }") &&
                 probeFixture.contains("if (!provisioned) return") &&
                 !shared.substringAfter("fun startSharedFixture(").substringBefore("@Test").contains("createSchemaData()") &&
-                shared.substringAfter("fun registeredActionSwitchesSchemasOnSameNativeSession()").substringBefore("@Test")
-                    .contains("executeSchemaJourney(fixture.createSchemaData())"),
+                schemaProvisioningIsGuarded(shared.substringAfter("fun registeredActionSwitchesSchemasOnSameNativeSession()")
+                    .substringBefore("@Test")),
         )
         assertTrue(
             "shared popup and large project require separate actual DB witnesses for both positive executions",
@@ -438,6 +438,16 @@ class StarterDatabaseE2EIsolationContractTest {
                     shared.contains("$probe.assertNotExecuted()") && shared.contains("$probe.assertExecutedOnce()")
                 },
         )
+        val schemaMethod = shared.substringAfter("fun registeredActionSwitchesSchemasOnSameNativeSession()")
+            .substringBefore("@Test")
+        assertFalse("schema provisioning before quarantine guard must not pass",
+            schemaProvisioningIsGuarded(schemaMethod.replace("fixture.claim(", "fixture.createSchemaData()\n        fixture.claim(")))
+        assertFalse("schema provisioning after guarded callback must not pass",
+            schemaProvisioningIsGuarded(schemaMethod.replace("executeSchemaJourney(fixture.createSchemaData())", "Unit")
+                .replace("\n        }\n    }", "\n        }\n        fixture.createSchemaData()\n    }")))
+        assertTrue("local-variable schema provisioning inside guarded callback is equivalent",
+            schemaProvisioningIsGuarded(schemaMethod.replace("executeSchemaJourney(fixture.createSchemaData())",
+                "val data = fixture.createSchemaData()\n            executeSchemaJourney(data)")))
         val expectedMethods = setOf(
             "editorPopupMenuPreservesMapperContextForZeroAndBoundExecution",
             "known262ThemeFailureIsStrictlyReportedOn263",
@@ -671,6 +681,19 @@ class StarterDatabaseE2EIsolationContractTest {
                 e2e.contains("positiveArtifact.executionSql") ||
                 e2e.contains("negativeArtifact.executionSql"),
         )
+    }
+
+    // Exact bounded source shape for this claim, not a general Kotlin parser.
+    // Both inline and local-variable forms are accepted within the guarded body.
+    private fun schemaProvisioningIsGuarded(method: String): Boolean {
+        val claim = method.indexOf("fixture.claim(\"schema_session_switch\",")
+        val callback = method.indexOf("}) {", claim)
+        val provision = method.indexOf("fixture.createSchemaData()")
+        val callbackEnd = method.indexOf("\n        }\n    }", callback)
+        return claim >= 0 && callback > claim && callbackEnd > callback &&
+            provision in (callback + 1) until callbackEnd &&
+            method.indexOf("fixture.createSchemaData()", provision + 1) == -1 &&
+            method.substring(0, claim).trim() == "{"
     }
 
     private fun countTestAnnotations(source: String): Int =

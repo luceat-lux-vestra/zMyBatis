@@ -262,8 +262,9 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
     val history = configDir.resolve("consoles/.history")
     assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
     val editedSql = "$CUSTOMER_SQL WHERE id = 2"
-    val expected = setOf(CUSTOMER_SQL, editedSql, cancelledSql)
-    check(expected.size == 3 && expected.all { sql -> sql.all { it.code in 32..126 } })
+    val defaultSql = "$CUSTOMER_SQL WHERE id = 1"
+    val expected = setOf(CUSTOMER_SQL, editedSql, defaultSql, cancelledSql)
+    check(expected.size == 4 && expected.all { sql -> sql.all { it.code in 32..126 } })
     verifyCustomerHistoryOracleControls(CUSTOMER_SQL, editedSql, cancelledSql)
     val files = Files.walk(history).use { paths ->
         paths.filter { Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile }
@@ -285,9 +286,10 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
     assertTrue(sqlFiles > 0, "observed native SQL history representation must exist")
     assertTrue(CUSTOMER_SQL in matches, "complete framed base SQL record must enter native history")
     assertTrue(editedSql in matches, "complete framed edited SQL record must enter native history")
+    assertTrue(defaultSql in matches, "complete framed default-policy SQL record must enter native history")
     assertFalse(cancelledSql in matches, "cancelled record must not enter native history")
     println("ZMYBATIS_SAVE_PROBE history_framed_records=verified sql_files=$sqlFiles " +
-        "base=true edited=true cancelled=false oracle_controls=verified")
+        "base=true edited=true default=true cancelled=false oracle_controls=verified")
 }
 
 /**
@@ -349,6 +351,9 @@ internal fun Driver.diagnoseUnsavedCustomerSave(
     cancelProbe.assertNotExecuted()
 
     val trace = MapperSaveTrace(wrapperPid, path, configDir)
+    val autosave = service(CustomerJourneyGeneralSettings::class)
+    val originalFrame = autosave.isSaveOnFrameDeactivation()
+    val originalIdle = autosave.isAutoSaveIfInactive()
     fun assertDirty(stage: String, expectedText: String = edited): SavedCustomerEditorState {
         val state = savedCustomerEditorState(projectDir)
         println("ZMYBATIS_SAVE_PROBE stage=$stage dirty=${state.unsaved} original_disk=${state.diskText == original} edited_disk=${state.diskText == expectedText}")
@@ -379,9 +384,9 @@ internal fun Driver.diagnoseUnsavedCustomerSave(
     var primary: Throwable? = null
     try {
         trace.record {
-            // The original default-policy RED is preserved on #591/#601.
-            // This candidate isolates only execution-triggered saves; ordinary
-            // platform autosave is not a shipping behavior we suppress.
+            // First isolate execution-triggered saves and calibrate the trace.
+            // Then restore the actual IDE policy and exercise another real invocation.
+            // The original default-policy RED remains preserved on #591/#601.
             withControlledAutosave {
                 trace.phase("controlled_edit") {
                     editor.text = cancelled
@@ -437,6 +442,67 @@ internal fun Driver.diagnoseUnsavedCustomerSave(
                 }
             }
 
+            // Exercise the stock policy after the controlled observation and
+            // explicit calibration. Saving normally is allowed; execution-origin
+            // global saves are not. Do not accept stale results or a changed editor.
+            trace.phase("default_execution") {
+                check(autosave.isSaveOnFrameDeactivation() == originalFrame &&
+                    autosave.isAutoSaveIfInactive() == originalIdle)
+                val defaultSql = "$CUSTOMER_SQL WHERE id = 1"
+                val defaultText = original.replace(CUSTOMER_SQL, defaultSql)
+                check(defaultText != edited && Files.readString(path) == edited)
+                data.advanceNames()
+                val expectedDefault = data.rows().filter { it.first() == "1" }
+                assertEquals(listOf(listOf("1", "alice_next_next_next")), expectedDefault)
+                assertEquals(0, exactCustomerGridCount(expectedDefault))
+                editor.text = defaultText
+                val justEdited = savedCustomerEditorState(projectDir)
+                assertEquals(defaultText, justEdited.text)
+                assertTrue(justEdited.unsaved, "default-policy test must begin with an unsaved edit")
+                assertEquals(edited, justEdited.diskText)
+
+                fun verifyDefaultState(state: SavedCustomerEditorState) {
+                    assertEquals(defaultText, state.text)
+                    assertEquals(if (state.unsaved) edited else defaultText, state.diskText,
+                        "only unchanged disk or normal save of current source is permitted")
+                }
+
+                editor.clickOn(defaultSql)
+                editor.clickOn(defaultSql, RemoteMouseButton.RIGHT)
+                val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
+                assertEquals("Execute (zMyBatis)", item.getText())
+                val before = savedCustomerEditorState(projectDir)
+                verifyDefaultState(before)
+                item.click()
+                waitFor("default-policy customer preview or refusal", timeout = 30.seconds) {
+                    customerFailureVisible() || ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']")
+                }
+                assertFalse(customerFailureVisible())
+                ui.dialog(title = CUSTOMER_PREVIEW) {
+                    assertEquals(defaultSql, textArea().text.trim())
+                    button("Execute").click()
+                }
+                waitFor("default-policy fresh customer grid or refusal", timeout = 2.minutes) {
+                    customerFailureVisible() || try {
+                        exactCustomerGridCount(expectedDefault) == 1
+                    } catch (_: com.intellij.driver.sdk.WaitForException) {
+                        false
+                    }
+                }
+                assertFalse(customerFailureVisible())
+                assertEquals(1, exactCustomerGridCount(expectedDefault))
+                ui.waitForNoOpenedDialogs()
+                val after = savedCustomerEditorState(projectDir)
+                verifyDefaultState(after)
+                assertEquals(before, after.copy(unsaved = before.unsaved, diskText = before.diskText),
+                    "normal autosave may change only dirty/disk state")
+                check(autosave.isSaveOnFrameDeactivation() == originalFrame &&
+                    autosave.isAutoSaveIfInactive() == originalIdle)
+                cancelProbe.assertNotExecuted()
+                trace.observeDefaultMapperState(saved = !after.unsaved)
+                println("ZMYBATIS_SAVE_PROBE default_native_execution=verified frame=$originalFrame idle=$originalIdle " +
+                    "dirty_before=${before.unsaved} dirty_after=${after.unsaved}")
+            }
         }
     } catch (failure: Throwable) {
         primary = failure

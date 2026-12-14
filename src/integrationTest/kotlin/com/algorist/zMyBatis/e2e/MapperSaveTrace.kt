@@ -4,6 +4,8 @@ import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import java.util.Properties
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import jdk.jfr.consumer.RecordedEvent
 import jdk.jfr.consumer.RecordedMethod
@@ -16,6 +18,7 @@ import jdk.jfr.consumer.RecordingFile
 internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path) {
     private data class Phase(val name: String, val begin: Instant, val end: Instant)
     private val phases = mutableListOf<Phase>()
+    private var defaultMapperSaved: Boolean? = null
     private val target = mapper.toAbsolutePath().normalize()
     private val runnerJcmd = Path.of(System.getProperty("java.home"), "bin", "jcmd")
     private val config = configDir.toAbsolutePath().normalize()
@@ -77,6 +80,11 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         }
     }
 
+    fun observeDefaultMapperState(saved: Boolean) {
+        check(defaultMapperSaved == null) { "duplicate default-policy state observation" }
+        defaultMapperSaved = saved
+    }
+
     fun record(body: () -> Unit) {
         require(pid.toLong() > 0)
         val jcmd = selectJcmd()
@@ -86,6 +94,8 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         val recording = work.resolve("write.jfr")
         val commandLog = work.resolve("jcmd.log")
         var primary: Throwable? = null
+        val recordingName = "zmybatis_save_probe_" + UUID.randomUUID().toString().replace("-", "")
+        var startAttempted = false
         var started = false
         try {
             Files.writeString(settings, """
@@ -111,17 +121,18 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
             // Verify the live JVM owns this exact sandbox before starting JFR.
             // Do not print the full properties response.
             val properties = command(jcmd, commandLog, "VM.system_properties")
-            val configuredPath = properties.lineSequence()
-                .singleOrNull { it.startsWith("idea.config.path=") }
-                ?.substringAfter('=')
+            val configuredPath = Properties().apply { load(properties.reader()) }
+                .getProperty("idea.config.path")
                 ?.let { Path.of(it).toAbsolutePath().normalize() }
             check(configuredPath == config) { "live IDE config identity mismatch" }
             println("ZMYBATIS_SAVE_PROBE ide_config_identity=verified")
-            val startResponse = command(jcmd, commandLog, "JFR.start", "name=zmybatis_save_probe", "settings=$settings", "maxsize=64m")
+            val settingsArg = diagnosticPath("settings", settings)
+            startAttempted = true
+            val startResponse = command(jcmd, commandLog, "JFR.start", "name=$recordingName", settingsArg, "maxsize=64m")
             started = startResponse.contains("Started recording")
-            val status = command(jcmd, commandLog, "JFR.check", "name=zmybatis_save_probe")
+            val status = command(jcmd, commandLog, "JFR.check", "name=$recordingName")
             val running = status.lineSequence().any { line ->
-                line.contains("name=zmybatis_save_probe") && line.contains("(running)")
+                line.contains("name=$recordingName") && line.contains("(running)")
             }
             started = started || running
             check(running) {
@@ -135,11 +146,25 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         } finally {
             try {
                 if (started) {
-                    command(jcmd, commandLog, "JFR.stop", "name=zmybatis_save_probe", "filename=$recording")
-                    check(Files.isRegularFile(recording) && Files.size(recording) > 0) {
-                        "JFR.stop did not produce a recording"
+                    try {
+                        command(jcmd, commandLog, "JFR.stop", "name=$recordingName", diagnosticPath("filename", recording))
+                        check(Files.isRegularFile(recording) && Files.size(recording) > 0) {
+                            "JFR.stop did not produce a recording"
+                        }
+                    } catch (collectionFailure: Throwable) {
+                        // A failed destination or timed-out stop may leave the recorder active.
+                        // Stop only this owned recording; keep collection failure primary.
+                        try {
+                            stopWithoutDump(jcmd, commandLog, recordingName)
+                        } catch (stopFailure: Throwable) {
+                            collectionFailure.addSuppressed(stopFailure)
+                        }
+                        throw collectionFailure
                     }
                     report(recording)
+                } else if (startAttempted) {
+                    // The attach client may time out after the VM created the recording.
+                    stopWithoutDump(jcmd, commandLog, recordingName)
                 }
             } catch (diagnosticFailure: Throwable) {
                 if (primary != null) primary.addSuppressed(diagnosticFailure) else {
@@ -169,7 +194,31 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         }
     }
 
+    // jcmd joins argv before parsing diagnostic-command options inside the VM.
+    // Quote paths with spaces; reject characters outside this bounded fixture encoding.
+    private fun diagnosticPath(key: String, path: Path): String {
+        val value = path.toAbsolutePath().normalize().toString()
+        check(value.none { it == '"' || it == '\n' || it == '\r' || it == '\\' }) {
+            "unsupported diagnostic path encoding"
+        }
+        return "$key=\"$value\""
+    }
+
+    private fun stopWithoutDump(jcmd: Path, log: Path, name: String) {
+        val response = command(jcmd, log, "JFR.stop", "name=$name")
+        // jcmd may exit zero on a diagnostic-command error. Check the exact
+        // recording again; an absent recording is also a valid cleanup outcome.
+        val status = command(jcmd, log, "JFR.check", "name=$name")
+        check(status.lineSequence().none { it.contains("name=$name") && it.contains("(running)") } &&
+            (response.contains("Stopped recording") ||
+                status.lineSequence().any { it.trim() == "Could not find $name." })) {
+            "owned recording stop not confirmed"
+        }
+        println("ZMYBATIS_SAVE_PROBE fallback_stop=verified")
+    }
+
     private fun command(jcmd: Path, log: Path, vararg args: String): String {
+        checkOwnedJvm(pid)
         val process = ProcessBuilder(listOf(jcmd.toString(), pid) + args)
             .redirectErrorStream(true)
             .redirectOutput(log.toFile())
@@ -258,6 +307,14 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         val globalSaveMethods = setOf("saveAllDocuments", "saveAllDocumentsLater", "saveDocumentsInBackgroundWriteAction")
         val controlled = phases.singleOrNull { it.name == "controlled_edit" }
         val calibration = phases.singleOrNull { it.name == "explicit_save_control" }
+        val defaultExecution = phases.singleOrNull { it.name == "default_execution" }
+        fun inDefaultWindow(event: RecordedEvent): Boolean =
+            defaultExecution != null && !event.endTime.isBefore(defaultExecution.begin) &&
+                !event.startTime.isAfter(defaultExecution.end)
+        var defaultPlatformSaves = 0
+        var defaultUnclassifiedSaves = 0
+        var defaultForcedSaves = 0
+        var defaultExactWrites = 0
         // Include intervals that overlap the observation window and all gaps
         // between controlled phases. Setup before controlled_edit is excluded.
         fun inControlledWindow(event: RecordedEvent): Boolean =
@@ -285,6 +342,30 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                         if (inControlledWindow(event) && method.name in globalSaveMethods) {
                             globalSavesBeforeCalibration++
                         }
+                        if (inDefaultWindow(event) && method.name in globalSaveMethods) {
+                            val frames = event.stackTrace?.frames.orEmpty()
+                            val executionOrigin = frames.any { frame ->
+                                val type = frame.method.type.name
+                                type.startsWith("com.algorist.zMyBatis.") ||
+                                    type == "com.intellij.database.console.JdbcConsoleProvider" ||
+                                    type.startsWith("com.intellij.database.console.JdbcConsoleProvider$")
+                            }
+                            // The exact frame-deactivation/background-save paths
+                            // were observed in the #601 baseline. Do not count
+                            // an unknown caller as legitimate autosave.
+                            val platformOrigin = frames.any { frame ->
+                                val type = frame.method.type.name
+                                val name = frame.method.name
+                                type.startsWith("com.intellij.configurationStore.SaveAndSyncHandlerImpl") &&
+                                    (name == "applicationDeactivated" ||
+                                        (type.contains("saveDocumentsInBackgroundWriteAction") && name == "invokeSuspend"))
+                            }
+                            when {
+                                executionOrigin -> defaultForcedSaves++
+                                platformOrigin -> defaultPlatformSaves++
+                                else -> defaultUnclassifiedSaves++
+                            }
+                        }
                         if (phase == calibration?.name && method.name == "saveAllDocuments" &&
                             method.type.name == "com.intellij.openapi.fileEditor.impl.FileDocumentManagerImpl") {
                             calibrationSaveAllCount++
@@ -300,6 +381,7 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                         if (path != target) continue
                         writes[phase] = (writes[phase] ?: 0) + 1
                         if (inControlledWindow(event)) exactWritesBeforeCalibration++
+                        if (inDefaultWindow(event)) defaultExactWrites++
                         println("ZMYBATIS_SAVE_PROBE file_write phase=$phase exact_path=true start=${event.startTime} end=${event.endTime}")
                         printStack(event)
                     }
@@ -313,7 +395,10 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
             "controlled observation or positive control not reached"
         }
         check(methodTraceAvailable && dataLossEvents == 0) { "save-trace method support or recording integrity unverified" }
-        verifyRetainedWindow(file, controlled.begin, calibration.end)
+        check(defaultExecution != null && calibration.end.isBefore(defaultExecution.begin)) {
+            "default-policy observation not reached after controlled calibration"
+        }
+        verifyRetainedWindow(file, controlled.begin, defaultExecution.end)
         println("ZMYBATIS_SAVE_PROBE calibration_save_all_count=$calibrationSaveAllCount")
         check(calibrationSaveAllCount > 0 && (writes[calibration.name] ?: 0) > 0) {
             "explicit-save calibration must capture saveAllDocuments itself and exact mapper write"
@@ -324,5 +409,20 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         // saveAllDocuments is calibrated. Other global methods are monitored,
         // but absence of their events is not independently calibrated.
         println("ZMYBATIS_SAVE_PROBE calibrated_preservation=verified calibrated_method=saveAllDocuments")
+        println("ZMYBATIS_SAVE_PROBE default_platform_saves=$defaultPlatformSaves default_forced_saves=$defaultForcedSaves " +
+            "default_unclassified_saves=$defaultUnclassifiedSaves default_exact_writes=$defaultExactWrites")
+        check(defaultForcedSaves == 0 && defaultUnclassifiedSaves == 0) {
+            "execution-origin or unclassified global save during default-policy window"
+        }
+        check(defaultExactWrites == 0 || defaultPlatformSaves > 0) {
+            "mapper write without observed platform autosave during default-policy window"
+        }
+        val defaultSaved = checkNotNull(defaultMapperSaved) { "default-policy editor state not observed" }
+        check(!defaultSaved || (defaultExactWrites > 0 && defaultPlatformSaves > 0)) {
+            "saved default-policy editor requires calibrated write and platform autosave evidence"
+        }
+        // Absence of platform activity does not prove positive autosave behavior.
+        println("ZMYBATIS_SAVE_PROBE default_policy=verified " +
+            "platform_autosave_observed=${defaultPlatformSaves > 0} mapper_write_observed=${defaultExactWrites > 0}")
     }
 }
