@@ -1,0 +1,149 @@
+name: Research - exact candidate archive verifier reuse (596)
+on:
+  push:
+    branches: ['exp/596-verifier-exact-archive']
+    paths: ['.github/workflows/research-596-verifier-exact-archive.yml']
+permissions:
+  actions: read
+  contents: read
+env:
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+  SOURCE_SHA: f778f66ea16cd60b03b6694eb43e649409a30244
+jobs:
+  candidate:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: zulu
+          java-version: '25'
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          cache-read-only: true
+      - name: Build exact research candidate
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(uname -m)" = aarch64
+          version="0.0.0-validation.sha$(git rev-parse --short=12 HEAD)"
+          begin="$(date +%s%N)"
+          ./gradlew buildPlugin -PpluginVersion="$version" --console=plain
+          echo "BUILD_MS=$((($(date +%s%N)-begin)/1000000))"
+          mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip')
+          test "${#archives[@]}" = 1
+          dir="$RUNNER_TEMP/exact-candidate"
+          mkdir "$dir"
+          cp "${archives[0]}" "$dir/candidate.zip"
+          digest="$(sha256sum "$dir/candidate.zip" | awk '{print $1}')"
+          printf '%s\n' "$SOURCE_SHA" "$version" "$digest" > "$dir/manifest.txt"
+          printf 'sha256=%s\nversion=%s\n' "$digest" "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exact-verifier-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/exact-candidate
+          if-no-files-found: error
+          retention-days: 7
+  verify:
+    needs: candidate
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: zulu
+          java-version: '25'
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          cache-read-only: true
+      - name: Retrieve immutable same-run research artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA256: ${{ needs.candidate.outputs.sha256 }}
+          EXPECTED_VERSION: ${{ needs.candidate.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(uname -m)" = aarch64
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          test "$EXPECTED_VERSION" = "0.0.0-validation.sha$(git rev-parse --short=12 HEAD)"
+          dir="$RUNNER_TEMP/exact-candidate"
+          mkdir "$dir"
+          begin="$(date +%s%N)"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "exact-verifier-candidate-$GITHUB_RUN_ATTEMPT" --dir "$dir"
+          echo "TRANSFER_MS=$((($(date +%s%N)-begin)/1000000))"
+          test "$(find "$dir" -type f | wc -l)" = 2
+          printf '%s\n' "$SOURCE_SHA" "$EXPECTED_VERSION" "$EXPECTED_SHA256" | cmp - "$dir/manifest.txt"
+          echo "$EXPECTED_SHA256  $dir/candidate.zip" | sha256sum --check --strict
+          echo "RESEARCH_VERIFIER_ARCHIVE=$dir/candidate.zip" >> "$GITHUB_ENV"
+      - name: Verify exact archive with original Gradle task configuration
+        env:
+          EXPECTED_SHA256: ${{ needs.candidate.outputs.sha256 }}
+          EXPECTED_VERSION: ${{ needs.candidate.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/exact-verifier-proof"
+          mkdir "$dir"
+          test ! -d build/distributions
+          # Research-only override of the public RegularFileProperty.
+          # Retain all original verifier options, target IDEs and failure levels.
+          cat > "$dir/external-archive.init.gradle" <<'GRADLE'
+          gradle.beforeProject { p ->
+              p.pluginManager.withPlugin('org.jetbrains.intellij.platform') {
+                  if (p.path == ':') {
+                      def file = new File(System.getenv('RESEARCH_VERIFIER_ARCHIVE'))
+                      assert file.isFile()
+                      p.tasks.named('verifyPlugin').configure { t ->
+                          t.archiveFile.set(file)
+                          t.archiveFile.disallowChanges()
+                      }
+                  }
+              }
+          }
+          GRADLE
+          begin="$(date +%s%N)"
+          ./gradlew --init-script "$dir/external-archive.init.gradle" \
+            -PpluginVersion="$EXPECTED_VERSION" verifyPlugin --console=plain --info \
+            2>&1 | tee "$dir/verifier.log"
+          echo "VERIFIER_MS=$((($(date +%s%N)-begin)/1000000))"
+          # Fail closed if setting archiveFile did not remove the packaging graph.
+          if grep -E '^> Task :(buildPlugin|buildSearchableOptions|prepareSandbox|compileKotlin|instrumentCode)( |$)' "$dir/verifier.log"; then
+            echo "::error::Archive reuse still executes a packaging task"
+            exit 1
+          fi
+          test ! -d build/distributions
+          grep -F "$RESEARCH_VERIFIER_ARCHIVE" "$dir/verifier.log"
+          grep -F "Plugin com.algorist.zMyBatis:$EXPECTED_VERSION against IU-263.7307.353: Compatible." "$dir/verifier.log"
+          grep -F "Plugin com.algorist.zMyBatis:$EXPECTED_VERSION against DB-263.7307.336: Compatible." "$dir/verifier.log"
+          test -d build/reports/pluginVerifier
+          test -n "$(find build/reports/pluginVerifier -type f -print -quit)"
+          echo "$EXPECTED_SHA256  $RESEARCH_VERIFIER_ARCHIVE" | sha256sum --check --strict
+          test -z "$(git status --porcelain)"
+          echo "EXACT_ARCHIVE_VERIFIER_REUSE_PASS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: exact-verifier-research-proof-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/exact-verifier-proof
+            build/reports/pluginVerifier
+          if-no-files-found: warn
+          retention-days: 7
