@@ -154,11 +154,29 @@ Each host manifest records:
 - the workflow SHA supplied by GitHub;
 - the exact plugin distribution path;
 - the SHA-256 digest of that plugin ZIP;
-- the exact IDE release; the DataGrip manifest additionally records `host=DATAGRIP`.
+- the exact IDE release and host; the IDEA manifests additionally record `idea_lane`.
 
-The IDEA CI job invokes `postgresMaterializationRuntimeTest --rerun integrationTest --rerun` in one Gradle invocation with the explicit PostgreSQL service marker and task timing enabled. The tasks retain separate test JVMs and JUnit result/report directories; `mustRunAfter` preserves the native proof before Starter without making local Starter-only execution depend on the database fixture. The normal Gradle failure stops subsequent execution, and the CI step requires actual `SUCCESS` task outcomes for both (not `SKIPPED`, `UP_TO_DATE`, or `FROM_CACHE`). The combined redacted `e2e.log` contains both task outputs; bounded diagnostics retain both tasks' separate reports. This changes invocation cost, not test obligations or exact candidate identity. Default and pull-request DataGrip behavior remains unchanged; manual dispatch with `idea_only=true` skips DataGrip and does not produce DataGrip evidence.
+IDEA runs two independent required class-level lanes concurrently on isolated
+runners. The ordinary lane selects all of `ZMyBatisSharedPostgreSqlE2ETest`;
+the restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
+all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
+class retains both deliberate launches and the strict theme reporter. Never
+split the ordered ordinary methods across processes. Both lanes use task-local
+`--rerun`, require actual successful task timing and a nonempty passing JUnit
+report for the selected complete class. Each PR lane downloads the same exact
+Build ZIP and validates its manifest and hash; both lanes and DataGrip must
+succeed for the reusable workflow to succeed. The restart lane uses its own
+disposable PostgreSQL service, config and activation seed; no state is shared
+with the ordinary lane. Independent artifacts identify the IDEA lane
+(`e2e-artifact-identity-ordinary` / `e2e-artifact-identity-restart`); failure
+diagnostics also have distinct lane names. Manual `idea_only=true` still runs
+both IDEA lanes but omits DataGrip, so it is not full PR evidence.
 
-The DataGrip job is permanently cache-read-only and never becomes a second protected-main cache writer.
+The main push seed starts only the ordinary lane and no runtime tests. Only
+ordinary trusted-main push/manual execution may write the Gradle cache; restart,
+DataGrip and all PR lanes are read-only. The extra runtime runner trades
+duplicated preparation/activation for reduced critical-path time. Adopt only
+after measuring actual full-gate latency, proof completeness and aggregate cost.
 
 On failure it archives the Gradle/JUnit result plus bounded per-test IDE diagnostics (`log/idea.log` and screenshots when present); it deliberately does not archive the entire Starter test tree. For pull requests, the canonical Build DAG feeds the applicable reusable Starter/Driver E2E result into `Merge Gate` alongside Build, Test, Plugin Verifier, workflow-policy, dependency-submission validation, and Dependency Review.
 
@@ -191,10 +209,11 @@ and IDEA-only UX are not inferred from that host.
 ### Native-console investigation feedback (#596)
 
 For interim #592 SDK binary/selection diagnostics, use the manual-only
-`Native console diagnostic` workflow on **main** with the full candidate
-commit SHA. Push new diagnostic commits to a separate branch without an open
-PR if avoiding the ordinary Build DAG; preserve existing frozen experiment PRs.
-The workflow checks out the requested exact commit, resolves current Java LTS,
+`Native console diagnostic` workflow on a `diagnostic/*` branch containing the
+workflow and tests, with the full branch-head SHA. Keep this branch without an
+open PR for intermediate runs; preserve existing frozen experiment PRs.
+The workflow requires the dispatched branch SHA to equal the requested SHA,
+checks out that exact commit, resolves current Java LTS,
 uses a read-only Gradle cache, runs both named headless test classes, and requires
 the five baseline cases to actually pass. It never launches Starter, publishes a
 plugin, or emits Merge Gate. It is not an alternate path to merge or release.
@@ -202,16 +221,17 @@ plugin, or emits Merge Gate. It is not an alternate path to merge or release.
 After the workflow is adopted on main, dispatch with:
 
 ```bash
-gh workflow run native-console-diagnostic.yml --ref main -f candidate_sha=<full-commit-sha>
+gh workflow run native-console-diagnostic.yml --ref diagnostic/native-console -f candidate_sha=<full-commit-sha>
 ```
 
-The Actions run is associated with the workflow ref, not the tested commit;
-read the tested_commit in its log and the diagnostic verdict. On a warm local
+The workflow runs in the diagnostic branch cache scope, never with arbitrary
+candidate code checked out under the protected-main ref. Verify the tested_commit
+in its log and the diagnostic verdict. On a warm local
 checkout of the exact candidate, the equivalent targeted command is:
 
 ```bash
-./gradlew :test --rerun \\
-  --tests 'com.algorist.zMyBatis.execution.NativeConsoleBinaryAdmissionProbeTest' \\
+./gradlew :test --rerun \
+  --tests 'com.algorist.zMyBatis.execution.NativeConsoleBinaryAdmissionProbeTest' \
   --tests 'com.algorist.zMyBatis.execution.NativeConsoleSelectionDifferentialProbeTest'
 ```
 

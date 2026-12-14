@@ -37,7 +37,12 @@ permissions:
 jobs:
   starterDriver:
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
-    name: Starter / Driver E2E
+    name: Starter / Driver E2E (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Only the ordinary lane owns the protected-main cache prime.
+        lane: ${{ fromJSON(github.event_name == 'push' && '["ordinary"]' || '["ordinary","restart"]') }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 75
     steps:
@@ -57,9 +62,8 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
-          # A dependency-scoped main push or explicit main dispatch alone may
-          # write. Forks and all PR validation remain cache read-only.
-          cache-read-only: ${{ github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}
+          # One trusted-main writer; both PR lanes and the restart lane are read-only.
+          cache-read-only: ${{ matrix.lane != 'ordinary' || github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}
 
       - name: Prime existing trusted-main Gradle cache
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -74,6 +78,7 @@ jobs:
       - name: Resolve exact validation candidate
         if: ${{ github.event_name != 'push' }}
         env:
+          IDEA_LANE: ${{ matrix.lane }}
           GH_TOKEN: ${{ github.token }}
           EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}
           EXPECTED_ARTIFACT_NAME: ${{ inputs.candidate_artifact_name }}
@@ -135,6 +140,8 @@ jobs:
           {
             echo "tested_commit=$candidate_sha"
             echo "workflow_sha=$GITHUB_SHA"
+            echo "host=IDEA"
+            echo "idea_lane=$IDEA_LANE"
             echo "candidate_version=$candidate_version"
             echo "candidate_artifact_name=$candidate_artifact_name"
             echo "java_target=$java_target"
@@ -194,21 +201,53 @@ jobs:
       - name: Run Starter / Driver E2E
         if: ${{ github.event_name != 'push' }}
         env:
-          ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: "1"
+          IDEA_LANE: ${{ matrix.lane }}
+          ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: ${{ matrix.lane == 'restart' && '1' || '0' }}
         shell: bash
         run: |
           set -euo pipefail
-          # Share configuration and task dependencies, not test JVMs or evidence.
-          # Task-local --rerun requires actual runtime work without invalidating
-          # the reusable build/compile cache.
+          # Keep each class intact: ordinary claims share ordered fixture state;
+          # restart owns its two launches and an independent native PG proof.
+          case "$IDEA_LANE" in
+            ordinary)
+              test_class=com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest
+              tasks=(integrationTest --rerun --tests "$test_class")
+              required_tasks=(integrationTest)
+              ;;
+            restart)
+              test_class=com.algorist.zMyBatis.e2e.ZMyBatisStarterDriverE2ETest
+              tasks=(postgresMaterializationRuntimeTest --rerun integrationTest --rerun --tests "$test_class")
+              required_tasks=(postgresMaterializationRuntimeTest integrationTest)
+              ;;
+            *) echo "::error::Unknown IDEA lane"; exit 1 ;;
+          esac
           ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true --console=plain \
-            postgresMaterializationRuntimeTest --rerun integrationTest --rerun --stacktrace \
+            "${tasks[@]}" --stacktrace \
             2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
-          # Gradle may return zero for a skipped task; require both actual task
-          # completion outcomes before this mandatory step can succeed.
-          for task in postgresMaterializationRuntimeTest integrationTest; do
+          for task in "${required_tasks[@]}"; do
             grep -Eq "^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$" e2e.log
           done
+          # A successful task alone must not hide an empty or skipped class.
+          python3 - "$test_class" <<'PY'
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+
+          name = sys.argv[1]
+          reports = list(Path("build/test-results/integrationTest").glob("TEST-*.xml"))
+          if len(reports) != 1:
+              raise SystemExit("Expected exactly one selected IDEA class report")
+          root = ET.parse(reports[0]).getroot()
+          cases = root.findall("testcase")
+          if (root.tag != "testsuite" or root.get("name") != name or not cases
+                  or int(root.get("tests", "0")) != len(cases)
+                  or any(int(root.get(key, "0")) for key in ("failures", "errors", "skipped"))
+                  or any(case.get("classname") != name
+                         or any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
+                         for case in cases)):
+              raise SystemExit("Selected IDEA class did not fully pass")
+          print(f"IDEA_LANE_PASS class={name} cases={len(cases)}")
+          PY
 
       - name: Surface real-database IDE diagnostics
         if: ${{ failure() && github.event_name != 'push' }}
@@ -230,7 +269,7 @@ jobs:
         if: ${{ always() && github.event_name != 'push' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: e2e-artifact-identity
+          name: e2e-artifact-identity-${{ matrix.lane }}
           path: e2e-artifact-manifest.txt
           if-no-files-found: error
 
@@ -263,7 +302,7 @@ jobs:
         if: ${{ failure() && github.event_name != 'push' && steps.redact-restart-diagnostics.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: e2e-failure-diagnostics
+          name: e2e-failure-diagnostics-${{ matrix.lane }}
           # Preserve actionable test/IDE evidence without archiving the entire
           # Starter test tree (which includes downloaded/runtime bulk data).
           path: |

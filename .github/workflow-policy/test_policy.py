@@ -870,8 +870,11 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
     ), failures)
     expect("launcher-only gradlew never triggers protected-main cache prime",
            "gradlew" not in actual, failures)
-    expect("existing E2E cache job identity remains unchanged",
-           "  starterDriver:" in workflow and "    name: Starter / Driver E2E" in workflow,
+    expect("IDEA lanes are independent; protected-main prime runs only the ordinary lane",
+           "  starterDriver:" in workflow
+           and "    name: Starter / Driver E2E (${{ matrix.lane }})" in workflow
+           and "fail-fast: false" in workflow
+           and "lane: ${{ fromJSON(github.event_name == 'push' && '[\"ordinary\"]' || '[\"ordinary\",\"restart\"]') }}" in workflow,
            failures)
     expect("DataGrip host evidence has a separately visible job",
            "  dataGripStarterDriver:" in workflow
@@ -899,8 +902,8 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            'echo "host=DATAGRIP"' in workflow
            and 'echo "ide_release=$ide_release"' in workflow,
            failures)
-    expect("PRs are always read-only and main only may publish caches",
-           "github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch')" in workflow,
+    expect("PRs and restart are always read-only; only ordinary trusted-main may publish caches",
+           "matrix.lane != 'ordinary' || github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch')" in workflow,
            failures)
     expect("main-only prime verifies exact checkout",
            'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in workflow,
@@ -936,12 +939,23 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
                )
            ), failures)
 
-    expect("IDEA runtime proofs share one Gradle invocation without skipping either task",
-           workflow.count("postgresMaterializationRuntimeTest --rerun integrationTest --rerun --stacktrace") == 1
-           and workflow.count('ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: "1"') == 1
-           and "Run PostgreSQL native materialization proof" not in workflow
-           and 'for task in postgresMaterializationRuntimeTest integrationTest; do' in workflow
-           and 'grep -Eq "^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$" e2e.log' in workflow
+    expect("IDEA lane partition retains both complete classes and native proof",
+           all(fragment in workflow for fragment in (
+               "ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: ${{ matrix.lane == 'restart' && '1' || '0' }}",
+               "test_class=com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest",
+               "test_class=com.algorist.zMyBatis.e2e.ZMyBatisStarterDriverE2ETest",
+               "tasks=(integrationTest --rerun --tests \"$test_class\")",
+               "tasks=(postgresMaterializationRuntimeTest --rerun integrationTest --rerun --tests \"$test_class\")",
+               "required_tasks=(integrationTest)",
+               "required_tasks=(postgresMaterializationRuntimeTest integrationTest)",
+               "for task in \"${required_tasks[@]}\"; do",
+               "grep -Eq \"^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$\" e2e.log",
+               "root.get(\"name\") != name or not cases",
+               "(\"failures\", \"errors\", \"skipped\")",
+               "name: e2e-artifact-identity-${{ matrix.lane }}",
+               "name: e2e-failure-diagnostics-${{ matrix.lane }}",
+               "echo \"idea_lane=$IDEA_LANE\"",
+           ))
            and "--continue" not in workflow
            and 'mustRunAfter("postgresMaterializationRuntimeTest")' in
                (REPO_ROOT / "build.gradle.kts").read_text(encoding="utf-8"),
