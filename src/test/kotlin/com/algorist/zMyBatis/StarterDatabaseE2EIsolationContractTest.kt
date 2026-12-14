@@ -70,7 +70,8 @@ class StarterDatabaseE2EIsolationContractTest {
             "IDEA E2E identity must not regress to the retired 2026.2.3 release label",
             workflow.contains("echo \"ide_release=2026.2.3\""),
         )
-        assertTrue(workflow.contains("name: e2e-artifact-identity"))
+        assertTrue(workflow.contains("echo \"idea_lane=\$IDEA_LANE\""))
+        assertTrue(workflow.contains("name: e2e-artifact-identity-\${{ matrix.lane }}"))
     }
 
     @Test
