@@ -49,6 +49,7 @@ import com.intellij.database.remote.jdbc.RemotePreparedStatement
 import com.intellij.database.dataSource.DatabaseConnectionCore
 import com.intellij.database.psi.DbDataSource
 import com.intellij.database.psi.DbPsiFacade
+import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.LightVirtualFile
@@ -85,6 +86,103 @@ import java.util.concurrent.atomic.AtomicReference
  * semantic round-trip. No retired prepared/modal backend participates in this proof.
  */
 class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
+
+    /**
+     * Exercise the actual SDK preflight with a real registered PostgreSQL
+     * console. The existing delivery-authority callback invalidates the
+     * invocation at its fourth (post-preflight) check; no production hook,
+     * fake preflight or dispatch replacement.
+     */
+    fun testNativePreflightInvalidationRestoresConsoleWithoutDispatch() {
+        val fixture = registerPostgreSqlDataSource()
+        try {
+            val source = resolveDbDataSource(fixture.dataSource)
+            val sequence = "zmb592_preflight_" + UUID.randomUUID().toString().replace("-", "")
+            withOracleConnection(checkNotNull(fixture.dataSource.url)) { oracle ->
+                oracle.createStatement().use { it.execute("CREATE SEQUENCE public.$sequence") }
+                try {
+                    fun assertNotExecuted() {
+                        oracle.createStatement().use { statement ->
+                            statement.executeQuery("SELECT last_value, is_called FROM public.$sequence").use { result ->
+                                assertTrue(result.next())
+                                assertEquals(1L, result.getLong(1))
+                                assertFalse("native SQL must not advance the independent server probe", result.getBoolean(2))
+                                assertFalse(result.next())
+                            }
+                        }
+                    }
+
+                    assertNotExecuted()
+                    val adapter = DatabaseToolsConsoleAdapter.getInstance(project)
+                    val key = "vfs:file:///tmp/zmybatis/NativePreflight.xml"
+                    val cache = com.algorist.zMyBatis.services.ConsoleCacheService.getInstance(project)
+                    val console = JdbcConsole.newConsole(project)
+                        .fromDataSource(source)
+                        .forFile(LightVirtualFile("NativePreflight.sql",
+                            FileTypeManager.getInstance().getFileTypeByExtension("sql"), "SELECT 0"))
+                        .build()
+                    try {
+                        val original = console.document.text
+                        val baselineEditors = EditorFactory.getInstance().getEditors(console.document, project).size
+                        var acquisitionFailure: DatabaseToolsConsoleAcquisitionFailure? = null
+                        var failure: DatabaseToolsSqlExecutionFailure? = null
+                        var checks = 0
+                        var finished = 0
+                        var dispatched = false
+                        adapter.acquireAndDeliverConsole(
+                            dataSource = source,
+                            schema = null,
+                            resourceKey = key,
+                            protectedSourceIds = emptySet(),
+                            onConsoleReady = { acquired, targetCheck, release ->
+                                try {
+                                    assertSame(console, acquired)
+                                    adapter.executeSql(
+                                        console = acquired,
+                                        sql = "SELECT nextval('public.$sequence')",
+                                        protectedSourceIds = emptySet(),
+                                        preExecutionCheck = {
+                                            assertTrue("the real console target must remain valid", targetCheck())
+                                            ++checks < 4
+                                        },
+                                        onExecuted = { dispatched = true },
+                                        onFailure = { failure = it },
+                                        onFinished = { finished += 1; release() },
+                                    )
+                                    assertEquals(1, finished)
+                                    assertTrue("terminal callback must release the source lease before fallback cleanup",
+                                        cache.beginReuseLease(key))
+                                    cache.endReuseLease(key)
+                                } finally {
+                                    release()
+                                }
+                            },
+                            onFailure = { acquisitionFailure = it },
+                        )
+                        assertNull(acquisitionFailure)
+                        assertEquals("fourth check is reached only after successful SDK preflight", 4, checks)
+                        assertEquals(DatabaseToolsSqlExecutionFailure.InvocationInvalidated, failure)
+                        assertFalse(dispatched)
+                        assertEquals(1, finished)
+                        assertEquals(original, console.document.text)
+                        assertEquals(baselineEditors, EditorFactory.getInstance().getEditors(console.document, project).size)
+                        assertTrue("invocation must release its source lease", cache.beginReuseLease(key))
+                        cache.endReuseLease(key)
+                        assertNotExecuted()
+                    } finally {
+                        Disposer.dispose(console)
+                    }
+                    assertNotExecuted()
+                    println("ZMYBATIS_592_PREFLIGHT native_preflight=passed post_preflight_invalidation=verified " +
+                        "native_dispatch=false document_restored=true editor_released=true server_probe_unchanged=true")
+                } finally {
+                    oracle.createStatement().use { it.execute("DROP SEQUENCE public.$sequence") }
+                }
+            }
+        } finally {
+            fixture.dispose()
+        }
+    }
 
     fun testNativeMaterializedCommonScalarEnvelopeThroughDatabaseToolsOwnedSession() {
         val fixture = registerPostgreSqlDataSource()

@@ -18,6 +18,7 @@ import com.intellij.database.util.DbImplUtil
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.LightVirtualFile
+import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 
 class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
@@ -113,6 +114,11 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
     fun testWrongDatasourceRememberedConsoleIsRefusedWithoutMutationAndReleasesLease() {
         val approved = registeredDbDataSource("Approved fixture", "jdbc:h2:mem:zmybatis_approved_ds")
         val foreign = registeredDbDataSource("Foreign fixture", "jdbc:h2:mem:zmybatis_foreign_ds")
+        assertFalse(
+            "two independently registered datasources must have distinct stable IDs",
+            requireNotNull(DbImplUtil.getMaybeLocalDataSource(approved)).uniqueId ==
+                requireNotNull(DbImplUtil.getMaybeLocalDataSource(foreign)).uniqueId,
+        )
         val approvedConsole = newConsole(approved, "Approved.sql")
         val foreignConsole = newConsole(foreign, "Foreign.sql")
         val cache = ConsoleCacheService.getInstance(project)
@@ -633,13 +639,15 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
         manager.addDataSource(local)
         Disposer.register(testRootDisposable) { manager.removeDataSource(local) }
 
-        return requireNotNull(
-            DbPsiFacade.getInstance(project).dataSources.firstOrNull { candidate ->
-                DbImplUtil.getMaybeLocalDataSource(candidate) === local
-            }
-        ) {
-            "registered LocalDataSource must be exposed as DbDataSource"
+        // Registration notifies the PSI facade through IDE events. Use the
+        // same event boundary as the PostgreSQL runtime fixture, especially
+        // when registering a second datasource in an already initialized facade.
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        val resolved = requireNotNull(DbPsiFacade.getInstance(project).findDataSource(local.uniqueId)) {
+            "registered LocalDataSource must be exposed as DbDataSource after registration events"
         }
+        assertSame(local, DbImplUtil.getMaybeLocalDataSource(resolved))
+        return resolved
     }
 
     private fun newConsole(

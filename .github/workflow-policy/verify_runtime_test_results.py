@@ -36,6 +36,7 @@ NATIVE = {
         "testNativeMaterializedCommonScalarEnvelopeThroughDatabaseToolsOwnedSession",
         "testUncastBigintBindingMatchesStockMyBatisJdbcType",
         "testUncastScalarBindingsMatchStockMyBatisJdbcSemantics",
+        "testNativePreflightInvalidationRestoresConsoleWithoutDispatch",
     }
 }
 DIAGNOSTIC = {
@@ -161,7 +162,7 @@ def self_test():
                 else:
                     if fault != "none":
                         raise AssertionError(f"{lane}/{fault} was accepted")
-                    if count != {"ordinary": 13, "restart": 5, "diagnostic": 7}[lane]:
+                    if count != {"ordinary": 13, "restart": 6, "diagnostic": 7}[lane]:
                         raise AssertionError("wrong positive control count")
                 controls += 1
     print(f"Runtime result verifier: {controls} controls passed")

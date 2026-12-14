@@ -160,8 +160,13 @@ IDEA runs two independent required class-level lanes concurrently on isolated
 runners. The ordinary lane selects all of `ZMyBatisSharedPostgreSqlE2ETest`;
 #592 extends the required ordinary inventory to 13 named claims, including the
 schema A/B/A journey and complete multi-statement script execution; neither can
-be omitted merely because the Gradle task exits successfully.
-the restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
+be omitted merely because the Gradle task exits successfully. The restart lane additionally
+requires the real PostgreSQL console post-preflight invalidation case (six named cases total).
+The case exercises the existing authority callback after successful native preflight,
+requires no dispatch callback, restored document/editor/lease ownership, and an unchanged
+independent server sequence before and after console disposal. It does not prove an in-flight
+query's terminal lifecycle or inject a schema change inside the SDK preflight.
+The restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
 class retains both deliberate launches and the strict theme reporter. Never
 split the ordered ordinary methods across processes. Both lanes use task-local
