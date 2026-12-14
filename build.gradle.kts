@@ -470,7 +470,7 @@ val postgresMaterializationRuntimeTest = intellijPlatformTesting.testIde.registe
                 "com.algorist.zMyBatis.execution.NativePostgreSqlMaterializationRuntimeTest",
             )
             includeTestsMatching(
-                "com.algorist.zMyBatis.execution.NativePostgreSqlPreflightProjectLifecycleTest",
+                "com.algorist.zMyBatis.execution.NativePostgreSqlPreflightRuntimeTest",
             )
         }
         testLogging {
@@ -621,7 +621,7 @@ tasks {
             excludeTestsMatching("com.algorist.zMyBatis.JavaActionContextDiskFixtureTest")
             excludeTestsMatching("com.algorist.zMyBatis.KotlinActionContextBoundaryTest")
             excludeTestsMatching("com.algorist.zMyBatis.execution.NativePostgreSqlMaterializationRuntimeTest")
-            excludeTestsMatching("com.algorist.zMyBatis.execution.NativePostgreSqlPreflightProjectLifecycleTest")
+            excludeTestsMatching("com.algorist.zMyBatis.execution.NativePostgreSqlPreflightRuntimeTest")
             excludeTestsMatching("com.algorist.zMyBatis.source.ActiveEditorSourceSnapshotAdapterProjectFixtureTest")
             excludeTestsMatching("com.algorist.zMyBatis.source.DependentMapperSourceSnapshotAdapterProjectFixtureTest")
             excludeTestsMatching("com.algorist.zMyBatis.source.JavaAnnotationSourceCaptureAdapterProjectFixtureTest")

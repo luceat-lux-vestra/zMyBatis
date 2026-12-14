@@ -37,7 +37,7 @@ NATIVE = {
         "testUncastBigintBindingMatchesStockMyBatisJdbcType",
         "testUncastScalarBindingsMatchStockMyBatisJdbcSemantics",
     },
-    EXECUTION + "NativePostgreSqlPreflightProjectLifecycleTest": {
+    EXECUTION + "NativePostgreSqlPreflightRuntimeTest": {
         "testNativePreflightInvalidationRestoresConsoleWithoutDispatch",
     },
 }

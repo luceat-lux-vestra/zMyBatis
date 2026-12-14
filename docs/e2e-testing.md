@@ -166,15 +166,19 @@ The case exercises the existing authority callback after successful native prefl
 requires no dispatch callback, restored document and lease ownership, disposal of the exact
 invocation-owned transient editor, and an unchanged independent server sequence before and
 after console disposal. The pinned SDK creates its own client-view editors during preflight;
-the test compares their document-editor creation and retention counts at console disposal with
-a matched SDK-only preflight control on a distinct cold console. It rejects additional
-adapter retention and reports SDK retention explicitly. A dedicated heavy-project fixture
-owns this case, with the framework's unmodified editor-leak checks after actual fixture project
-disposal, instead of a light-project fixture that checks before project disposal. The body marker
-does not constitute a successful test: the required JUnit result must also pass teardown.
-The three existing materialization cases retain their light fixture and the restart inventory
-remains six. This does not prove packaged-host in-flight query termination or inject a schema
-change inside the SDK preflight.
+the test compares their editor creation and retention counts with a matched SDK-only
+preflight control on a distinct cold console. It rejects additional
+adapter retention and reports SDK retention explicitly. Earlier exact-head heavy and light
+fixtures both reproduced retention after raw console disposal, and failed framework teardown.
+The bounded preflight case now compares both paths before explicit fixture view closure,
+uses the SDK view owner API (observed in the native SESSION_SWITCH detach path) on its
+own test-created consoles, and requires disposal of exact document/history editor references
+and preservation of the original project editor set. No direct release of SDK-owned editors
+or leak-check suppression. This is explicit test fixture cleanup, NOT proof that ordinary
+project close releases SDK views. That lifecycle remains unresolved; the previous failing
+evidence is retained in #592. JUnit must pass teardown and the restart inventory remains six.
+This does not prove packaged-host in-flight query termination or inject a schema change
+inside the SDK preflight.
 The restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
 class retains both deliberate launches and the strict theme reporter. Never

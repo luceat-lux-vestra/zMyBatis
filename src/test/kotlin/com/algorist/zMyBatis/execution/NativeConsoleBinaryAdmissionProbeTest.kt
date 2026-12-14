@@ -398,6 +398,14 @@ class NativeConsoleBinaryAdmissionProbeTest {
         assertEquals("native ABI field inventory must not collapse members", fields.size, actualFields.size)
         assertEquals("qualified native method signatures changed", expectedMethods, actualMethods)
         assertEquals("qualified native field signatures changed", expectedFields, actualFields)
+        val staticMethods = methods.filter { Modifier.isStatic(it.modifiers) }
+            .map { it.declaringClass.name + "." + it.name }.toSet()
+        assertEquals("qualified native static access changed", setOf(
+            "com.intellij.database.console.JdbcConsoleProvider.findScriptModelNoInject",
+            "com.intellij.database.console.JdbcConsoleProvider.doRunQueryInConsole",
+            "com.intellij.database.console.JdbcConsoleProvider.chooseStatements",
+        ), staticMethods)
+        assertTrue("qualified native Info fields must be instance fields", fields.none { Modifier.isStatic(it.modifiers) })
         println("ZMYBATIS_592_BINARY qualified_abi=verified methods=" + actualMethods.size + " fields=" + actualFields.size)
         val primaryTypes = (listOf(JdbcConsole::class.java) + production.flatMap {
             listOf(it.declaringClass, it.returnType) + it.parameterTypes
@@ -467,7 +475,7 @@ class NativeConsoleBinaryAdmissionProbeTest {
             viewPackage + "DatabaseSessionViewServiceImpl\$MyAutoClosableLanguageConsoleImpl",
             viewPackage + "DatabaseClientLogViewBase",
         )
-        val lifecycleNames = Regex("getView|getClientView|dispose|close|remove|detach|release|session|client|init", RegexOption.IGNORE_CASE)
+        val lifecycleNames = Regex("getView|getClientView|destroy|dispose|close|remove|detach|release|session|client|init|^key$", RegexOption.IGNORE_CASE)
         for (owner in lifecycleOwners) {
             val binary = inspector.inspect(JdbcConsole::class.java, owner, false)
             if (binary == null) {

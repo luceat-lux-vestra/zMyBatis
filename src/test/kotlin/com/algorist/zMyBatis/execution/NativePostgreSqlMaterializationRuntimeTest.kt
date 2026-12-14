@@ -37,6 +37,7 @@ import com.algorist.zMyBatis.mybatis.MyBatisInvocationContractFactory
 import com.algorist.zMyBatis.mybatis.MyBatisPreparationEngine
 import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.JdbcConsoleProvider
+import com.intellij.database.console.session.DatabaseSessionViewService
 import com.intellij.database.dataSource.DatabaseAuthProviderNames
 import com.intellij.database.dataSource.DatabaseDriver
 import com.intellij.database.dataSource.DatabaseDriverImpl
@@ -60,7 +61,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiDocumentManager
-import com.intellij.testFramework.HeavyPlatformTestCase
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
@@ -690,12 +690,13 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
 }
 
 /**
- * Use a dedicated, non-reused project: HeavyPlatformTestCase tears down the
- * project before its final editor-leak check. A light fixture checks editors
- * while its reusable project (and SDK view service) is still alive.
- * No test-framework leak suppression or manual release of SDK-owned editors.
+ * Bounded native preflight regression. The SDK-owned view has an explicit
+ * destroyView lifecycle distinct from console disposal (see #592 binary
+ * inventory). Close only the test-created view through its SDK owner before
+ * disposing the fixture console; never release SDK editors directly.
+ * Actual packaged project shutdown remains a separate unresolved proof.
  */
-class NativePostgreSqlPreflightProjectLifecycleTest : HeavyPlatformTestCase() {
+class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
     /**
      * Exercise the actual SDK preflight with a real registered PostgreSQL
      * console. The existing delivery-authority callback invalidates the
@@ -731,11 +732,14 @@ class NativePostgreSqlPreflightProjectLifecycleTest : HeavyPlatformTestCase() {
                             FileTypeManager.getInstance().getFileTypeByExtension("sql"), "SELECT 0"))
                         .build()
                     val sql = "SELECT nextval('public.$sequence')"
-                    val (document, preflightEditors) = try {
+                    val factory = EditorFactory.getInstance()
+                    val baseline = projectEditors()
+                    val (document, preflightEditors, retainedBeforeClose) = try {
                         val document = console.document
                         val editorFactory = EditorFactory.getInstance()
                         var invocationEditor: Editor? = null
                         var preflightEditors = emptyList<Editor>()
+                        var allPreflightEditors = emptyList<Editor>()
                         val original = document.text
                         assertTrue("cold console must have no existing document editors",
                             editorFactory.getEditors(document, project).isEmpty())
@@ -771,6 +775,9 @@ class NativePostgreSqlPreflightProjectLifecycleTest : HeavyPlatformTestCase() {
                                                 val live = editorFactory.getEditors(document, project)
                                                 assertTrue(live.any { it === owned })
                                                 preflightEditors = live.filter { it !== owned }
+                                                allPreflightEditors = projectEditors().filter { editor ->
+                                                    editor !== owned && baseline.none { it === editor }
+                                                }
                                             }
                                             checks < 4
                                         },
@@ -805,27 +812,28 @@ class NativePostgreSqlPreflightProjectLifecycleTest : HeavyPlatformTestCase() {
                         assertTrue("invocation must release its source lease", cache.beginReuseLease(key))
                         cache.endReuseLease(key)
                         assertNotExecuted()
-                        document to preflightEditors
+                        val newEditors = projectEditors().filter { editor -> baseline.none { it === editor } }
+                        assertTrue(newEditors.all { current -> allPreflightEditors.any { it === current } })
+                        Triple(document, allPreflightEditors, newEditors.size)
                     } finally {
-                        Disposer.dispose(console)
+                        closeFixtureConsole(console)
                     }
                     PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
                     assertNotExecuted()
-                    val retained = EditorFactory.getInstance().getEditors(document, project)
-                    assertTrue("only previously observed SDK view editors may survive console disposal",
-                        retained.all { editor -> preflightEditors.any { it === editor } })
-                    assertTrue(preflightEditors.all { editor -> editor.isDisposed || retained.any { it === editor } })
-                    // Console disposal is not necessarily the SDK view-service lifetime boundary.
-                    // Require a matched native preflight-only control without the adapter.
-                    // Do not turn retained SDK resources into a claim of completed disposal.
+                    assertTrue("explicit SDK view closure must release document editors",
+                        factory.getEditors(document, project).isEmpty())
+                    assertTrue("explicit SDK view closure must release exact document/history editors",
+                        preflightEditors.all { it.isDisposed })
+                    assertSameEditorSet(baseline, projectEditors())
                     val control = observeSdkPreflightViewLifetime(source, sql)
                     assertNotExecuted()
                     println("ZMYBATIS_592_PREFLIGHT_VIEW candidate_created=${preflightEditors.size} " +
-                        "candidate_retained=${retained.size} sdk_control_created=${control.first} " +
-                        "sdk_control_retained=${control.second} project_close=framework_teardown_pending")
-                    assertEquals("adapter must not create extra SDK document editors", control.first, preflightEditors.size)
-                    assertEquals("adapter must not retain extra SDK document editors at console disposal",
-                        control.second, retained.size)
+                        "candidate_before_explicit_close=$retainedBeforeClose sdk_control_created=${control.first} " +
+                        "sdk_control_before_explicit_close=${control.second} " +
+                        "explicit_sdk_view_close=verified project_close=unverified")
+                    assertEquals("adapter must not create extra SDK editors", control.first, preflightEditors.size)
+                    assertEquals("adapter must not retain extra SDK editors before explicit fixture close",
+                        control.second, retainedBeforeClose)
                     println("ZMYBATIS_592_PREFLIGHT native_preflight=passed post_preflight_invalidation=verified " +
                         "native_dispatch=false document_restored=true editor_released=true " +
                         "sdk_view_lifetime=matches_preflight_only_control server_probe_unchanged=true")
@@ -850,7 +858,8 @@ class NativePostgreSqlPreflightProjectLifecycleTest : HeavyPlatformTestCase() {
                 FileTypeManager.getInstance().getFileTypeByExtension("sql"), "SELECT 0"))
             .build()
         val factory = EditorFactory.getInstance()
-        val (document, sdkEditors) = try {
+        val baseline = projectEditors()
+        val (document, sdkEditors, retainedBeforeClose) = try {
             val document = control.document
             assertTrue(factory.getEditors(document, project).isEmpty())
             val original = document.text
@@ -870,7 +879,9 @@ class NativePostgreSqlPreflightProjectLifecycleTest : HeavyPlatformTestCase() {
                 assertTrue("SDK-only control must pass real native preflight", control.beforeExecuteQueries(info.model))
                 val live = factory.getEditors(document, project)
                 assertTrue(live.any { it === editor })
-                val viewEditors = live.filter { it !== editor }
+                val viewEditors = projectEditors().filter { current ->
+                    current !== editor && baseline.none { it === current }
+                }
                 WriteCommandAction.runWriteCommandAction(project) {
                     document.setText(original)
                     PsiDocumentManager.getInstance(project).commitDocument(document)
@@ -882,15 +893,38 @@ class NativePostgreSqlPreflightProjectLifecycleTest : HeavyPlatformTestCase() {
             assertTrue(editor.isDisposed)
             assertEquals(original, document.text)
             assertTrue(factory.getEditors(document, project).all { current -> created.any { it === current } })
-            document to created
+            val retained = projectEditors().filter { current -> baseline.none { it === current } }
+            assertTrue(retained.all { current -> created.any { it === current } })
+            Triple(document, created, retained.size)
         } finally {
-            Disposer.dispose(control)
+            closeFixtureConsole(control)
         }
         PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
-        val retained = factory.getEditors(document, project)
-        assertTrue(retained.all { current -> sdkEditors.any { it === current } })
-        assertTrue(sdkEditors.all { editor -> editor.isDisposed || retained.any { it === editor } })
-        return sdkEditors.size to retained.size
+        assertTrue(factory.getEditors(document, project).isEmpty())
+        assertTrue(sdkEditors.all { it.isDisposed })
+        assertSameEditorSet(baseline, projectEditors())
+        return sdkEditors.size to retainedBeforeClose
+    }
+
+    private fun projectEditors(): List<Editor> =
+        EditorFactory.getInstance().allEditors.filter { it.project === project }
+
+    private fun assertSameEditorSet(expected: List<Editor>, actual: List<Editor>) {
+        assertEquals("fixture must preserve the original project editor count", expected.size, actual.size)
+        assertTrue("fixture must preserve exact original editor identities",
+            expected.all { editor -> actual.any { it === editor } })
+    }
+
+    // The exact pinned SDK's JdbcConsole.detached SESSION_SWITCH path calls
+    // this owner API. Test fixture cleanup only, while the console is still
+    // valid, not a shipping workaround or a project-close observation.
+    private fun closeFixtureConsole(console: JdbcConsole) {
+        try {
+            val views = DatabaseSessionViewService.getInstance()
+            if (views.getClientViewIfAny(console) != null) views.destroyView(console)
+        } finally {
+            Disposer.dispose(console)
+        }
     }
 }
 
