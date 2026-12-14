@@ -86,6 +86,8 @@ class DatabaseToolsExecutionResourceValidityContractTest {
         assertTrue(afterPreflight.contains("!surfaceStillIsolated()"))
         assertTrue(afterPreflight.contains("consoleDoc.modificationStamp != approvedRevision"))
         assertTrue(afterPreflight.contains("!changeGuard.unchangedSince(generation)"))
+        assertTrue(perform.indexOf("val approvedStatementRanges =") in 0 until nativePreflight)
+        assertTrue(afterPreflight.contains("!= approvedStatementRanges"))
         assertTrue(afterPreflight.contains("!isApprovedNativeScript(info, consoleEditor, approvedModel, sql)"))
         assertTrue(perform.contains("withNativeExecutionCleanup({ changeGuard.close() })"))
         assertTrue(afterPreflight.contains("restoreAfterMutation()"))

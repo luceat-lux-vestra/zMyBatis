@@ -332,10 +332,10 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         val build = source("build.gradle.kts")
         assertTrue(
-            "one ordinary cohort retains twelve independent JUnit claims over one lifecycle",
+            "one ordinary cohort retains thirteen independent JUnit claims over one lifecycle",
             shared.contains("@TestInstance(TestInstance.Lifecycle.PER_CLASS)") &&
                 shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
-                countTestAnnotations(shared) == 12 &&
+                countTestAnnotations(shared) == 13 &&
                 !shared.contains("class ZMyBatisSharedApprovalE2ETest") &&
                 shared.split("fixture.start(tempDir, largeProjectDir)").size - 1 == 1 &&
                 shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 1 &&
@@ -374,7 +374,8 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("@Order(9)\n    fun editorPopupMenuPreservesMapperContextForZeroAndBoundExecution()") &&
                 shared.contains("@Order(10)\n    fun savedCustomerMapperExecutesRepeatedlyWithoutChangingEditor()") &&
                 shared.contains("@Order(11)\n    fun registeredActionSwitchesSchemasOnSameBackendConnection()") &&
-                shared.contains("@Order(12)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
+                shared.contains("@Order(12)\n    fun registeredActionExecutesFullMultiStatementScript()") &&
+                shared.contains("@Order(13)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
                 shared.contains("check(dataSourceId == null)") &&
                 shared.contains("no-datasource claim must observe the real default setting") &&
                 shared.contains("fresh project must not inherit any datasource") &&
@@ -458,6 +459,7 @@ class StarterDatabaseE2EIsolationContractTest {
             "registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject",
             "registeredActionSelectsTargetDatabaseIdVariant",
             "registeredActionSwitchesSchemasOnSameBackendConnection",
+            "registeredActionExecutesFullMultiStatementScript",
             "registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql",
             "registeredMutationDeclarationForcesPreviewWhenSettingDisabled",
             "registeredRawInterpolationForcesPreviewWhenSettingDisabled",

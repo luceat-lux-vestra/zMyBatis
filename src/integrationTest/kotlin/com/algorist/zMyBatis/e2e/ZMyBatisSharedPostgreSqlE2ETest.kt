@@ -471,7 +471,7 @@ private fun Driver.assertNoNativeGrid(stage: String) {
     }.list().isEmpty(), stage)
 }
 
-/** Twelve independently selectable ordinary claims in this diagnostic, one process and two isolated projects. */
+/** Thirteen independently selectable ordinary claims, one process and two isolated projects. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Execution(ExecutionMode.SAME_THREAD)
@@ -482,6 +482,9 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private var variantProbe: PostgreSqlExecutionProbe? = null
     private lateinit var zeroSql: String
     private lateinit var variantSql: String
+    private lateinit var scriptFirstProbe: PostgreSqlExecutionProbe
+    private lateinit var scriptSecondProbe: PostgreSqlExecutionProbe
+    private lateinit var multiStatementSql: String
     private lateinit var multiProbe: PostgreSqlExecutionProbe
     private lateinit var builtinProbe: PostgreSqlExecutionProbe
     private lateinit var mutationProbe: PostgreSqlExecutionProbe
@@ -505,6 +508,16 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             writeDirectJavaProviderMapper(projectDir)
             writeCustomerJourneyMapper(projectDir)
             writeSchemaJourneyMappers(projectDir)
+            scriptFirstProbe = fixture.probe()
+            scriptSecondProbe = fixture.probe()
+            multiStatementSql = "SELECT 59201 AS RESULT_VALUE WHERE ${scriptFirstProbe.firstExecutionPredicate()}; " +
+                "SELECT 59202 AS RESULT_VALUE WHERE ${scriptSecondProbe.firstExecutionPredicate()}"
+            Files.writeString(projectDir.resolve("PostgreSqlMultiStatementQuery.xml"), """
+                <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+                <mapper namespace="fixture.MultiStatementMapper">
+                <select id="ping">$multiStatementSql</select>
+                </mapper>
+            """.trimIndent())
             popupZeroProbe = fixture.probe()
             popupBoundProbe = fixture.probe()
             writeEditorPopupContextMapperProject(projectDir, zeroResult = 7301L, boundDelta = 1L,
@@ -1135,6 +1148,54 @@ class ZMyBatisSharedPostgreSqlE2ETest {
 
     @Test
     @Order(12)
+    fun registeredActionExecutesFullMultiStatementScript() {
+        val probes = listOf(scriptFirstProbe, scriptSecondProbe)
+        fixture.claim("multi_statement", preview = true, requiredProbes = probes, afterClose = {
+            probes.forEach { it.assertExecutedOnce() }
+        }) {
+            probes.forEach { it.assertNotExecuted() }
+            rejectStaleResult("59201")
+            rejectStaleResult("59202")
+            openFile("PostgreSqlMultiStatementQuery.xml")
+            ui.codeEditorForFile("PostgreSqlMultiStatementQuery.xml").clickOnPosition(3, 20)
+            ideFrame { invokeAction("zMyBatis.Execute", now = false) }
+
+            waitFor("multi-statement PostgreSQL datasource chooser or refusal", timeout = 30.seconds) {
+                ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
+                    openZMyBatisExecutionFailureTitle() != null
+            }
+            assertNoZMyBatisExecutionFailure("multi-statement target selection")
+            val dataSourceList = ui.popup().list()
+            dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+            dataSourceList.setFocus()
+            dataSourceList.keyboard { right() }
+            waitFor("multi-statement explicit public schema submenu", timeout = 3.minutes) {
+                ui.popups().list().last().hasText("public")
+            }
+            ui.popups().list().last().waitOneText("public").click()
+            ui.dialog(title = "zMyBatis — SQL Preview") {
+                assertEquals(multiStatementSql, textArea().text.trim(), "whole script must be approved")
+                probes.forEach { it.assertNotExecuted() }
+                button("Execute").click()
+            }
+
+            // Both independent non-transactional sentinels prove execution,
+            // including late duplicates at normal close. The second result is
+            // an exact native grid, not an inference from server-side state.
+            waitFor("second native multi-statement result or explicit refusal", timeout = 2.minutes) {
+                freshNativeResult("59202") || openZMyBatisExecutionFailureTitle() != null
+            }
+            assertNoZMyBatisExecutionFailure("multi-statement dispatch")
+            assertTrue(freshNativeResult("59202"), "second statement must reach the native result surface")
+            assertFalse(ui.isDialogOpened("//div[@title='zMyBatis: Query Result']"))
+            ui.waitForNoOpenedDialogs()
+            probes.forEach { it.assertExecutedOnce() }
+            println("ZMYBATIS_592_MULTI full_approval=verified first_executed_once=true second_executed_once=true second_native_grid=verified")
+        }
+    }
+
+    @Test
+    @Order(13)
     fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject() {
         println("ZMYBATIS_E2E_REAL_PROJECT_SCALE generated_mapper_xml_count=$generatedMapperCount noise_mapper_count=256 cross_document_include=true")
         fixture.claim("large_project", preview = false, switchTo = largeProjectDir,

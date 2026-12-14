@@ -454,23 +454,16 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
             assertEquals("selection must not mutate approved SQL", sql, document.text)
             assertEquals("selection must not change approved revision", approvedRevision, document.modificationStamp)
         }
-        val multi = modelFor("SELECT 1; SELECT 2")
-        assertNotNull("multi-statement negative control requires a parsed model", multi)
-        assertTrue("multi-statement fixture must actually contain multiple statements",
-            requireNotNull(multi).model.statements().toList().size > 1)
-        assertFalse("multi-statement fixture must reject direct admission", isDirectEligible(multi, "SELECT 1; SELECT 2"))
-        // Do not invoke chooseStatements for an ambiguous input.
-        println("ZMYBATIS_592_BINARY selection_parity=bounded_generic_sql exact_model_identity=true multi_statement_rejected=true " +
+        println("ZMYBATIS_592_BINARY selection_parity=bounded_generic_single_sql exact_model_identity=true " +
             "database_dialect_parity=unverified search_path_parity=unverified")
     }
 
     /**
-     * Characterize the legacy selector with the production full-range/caret
-     * setup. A recording consumer never submits SQL. No chooser is accepted;
-     * a missing synchronous callback is inconclusive, not a parity pass.
-     * Keep the product's single-statement guard until the behavior is qualified.
+     * The pinned legacy selector returned the full original model in #612
+     * CI49283951690. Require that behavior for the admitted multi-statement
+     * fixture; a recording consumer never dispatches or accepts a chooser.
      */
-    fun testObserveLegacyExplicitMultiStatementSelection() {
+    fun testLegacyExplicitMultiStatementSelectionMatchesFullModelAdmission() {
         val sql = "SELECT 1; SELECT 2"
         val info = requireNotNull(modelFor(sql))
         val model = info.model
@@ -480,8 +473,10 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
         val ranges = model.statements().toList().map { it.rangeOffset() to it.range() }
         assertTrue("fixture must contain multiple native statements", ranges.size > 1)
         assertEquals(TextRange(0, sql.length), model.textRange)
-        assertFalse("current product guard must reject the multi-statement fixture",
+        assertTrue("complete nonempty multi-statement model must be admitted",
             isApprovedNativeScript(info, editor, model, sql))
+        assertFalse("admission must reject an approved-text/range mismatch",
+            isApprovedNativeScript(info, editor, model, sql + " "))
 
         val args = NativeConsoleBinaryDiagnostics.wrapperSelectionArguments()
         val option = info.execOption
@@ -504,8 +499,8 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
         println("ZMYBATIS_592_BINARY multi_statement_legacy_result=$result callbacks=" + selected.size +
             " input_statements=" + ranges.size + " selected_statements=" + (returnedRanges?.size ?: 0) +
             " same_model_range=$sameRange same_statement_ranges=$sameStatements " +
-            " exec_inside=$inside exec_outside=$outside product_admitted=false")
-        assertTrue("unexpected duplicate synchronous selector callbacks", selected.size <= 1)
+            " exec_inside=$inside exec_outside=$outside product_admitted=true")
+        assertEquals("legacy selector must synchronously return one complete exact model", "full_exact_model", result)
         assertSame(model, info.model)
         assertSame(editor, info.editor)
         assertSame(document, editor.document)

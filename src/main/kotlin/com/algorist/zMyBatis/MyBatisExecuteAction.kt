@@ -186,7 +186,7 @@ internal fun nativeExecutionDiagnostic(failure: NativeConsoleSqlTextFailure): Na
             )
             DatabaseToolsSqlExecutionFailure.NativeScriptUnsupported -> NativeExecutionDiagnostic(
                 "native-script-unsupported",
-                "The entire approved SQL could not be admitted as one native statement. No SQL was dispatched.",
+                "The entire approved SQL could not be admitted as a complete native script. No SQL was dispatched.",
             )
             DatabaseToolsSqlExecutionFailure.PreflightRefused -> NativeExecutionDiagnostic(
                 "native-preflight-refused",

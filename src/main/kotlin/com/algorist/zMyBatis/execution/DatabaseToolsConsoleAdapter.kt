@@ -657,7 +657,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 }
 
                 // The SDK wrapper performs an unrelated global save. Dispatch
-                // only an already-approved, complete native statement instead.
+                // only the already-approved, complete native script instead.
                 // No partial selection, SQL rewrite or save-triggering fallback.
                 val approvedModel = info.model
                 if (!isApprovedNativeScript(info, consoleEditor, approvedModel, sql) ||
@@ -667,6 +667,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                     return refuse(DatabaseToolsSqlExecutionFailure.NativeScriptUnsupported)
                 }
                 val approvedRevision = consoleDoc.modificationStamp
+                val approvedStatementRanges = approvedModel.statements().toList().map { it.rangeOffset() to it.range() }
                 if (!console.beforeExecuteQueries(approvedModel)) {
                     LOG.warn("zMyBatis: native preflight refused")
                     restoreAfterMutation()
@@ -694,12 +695,13 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 }
                 if (!isApprovedNativeScript(info, consoleEditor, approvedModel, sql) ||
                     consoleDoc.modificationStamp != approvedRevision ||
-                    !changeGuard.unchangedSince(generation)) {
+                    !changeGuard.unchangedSince(generation) ||
+                    approvedModel.statements().toList().map { it.rangeOffset() to it.range() } != approvedStatementRanges) {
                     restoreAfterMutation()
                     return refuse(DatabaseToolsSqlExecutionFailure.NativeScriptUnsupported)
                 }
                 // The selected schema was applied by console acquisition.
-                LOG.info("zMyBatis: dispatching approved native statement")
+                LOG.info("zMyBatis: dispatching approved native script")
                 // Once native invocation begins, the SDK may own an asynchronous
                 // request even if it throws. Do not rewrite its input document.
                 dispatchStarted = true
@@ -731,7 +733,7 @@ internal fun isApprovedNativeScript(
     sql: String,
 ): Boolean = info.editor === editor && info.model === approvedModel &&
     approvedModel.textRange == TextRange(0, sql.length) &&
-    approvedModel.statements().toList().size == 1 && editor.document.text == sql
+    approvedModel.statements().toList().isNotEmpty() && editor.document.text == sql
 
 /** A modification stamp can be restored by undo; event generation never rewinds. */
 internal class ConsoleDocumentChangeGuard(private val document: Document) : AutoCloseable {

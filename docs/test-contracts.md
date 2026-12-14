@@ -39,11 +39,17 @@ evidence; the product candidate must not contain that witness. Its schema journe
 does not substitute backend PID for object-reference identity.
 
 The binary admission and selector differential tests inspect the pinned SDK and use
-the same complete-model predicate as the adapter. The current proven admission
-envelope is one complete native statement. Multi-statement scripts, dialect-specific
-selection and non-default execution options require explicit parity assessment;
-fail-closed refusal is not a claim that narrowing a previously supported shape is
-acceptable. Do not merge a regression in the existing supported envelope.
+the same complete-model predicate as the adapter. The legacy selector returned
+the exact complete two-statement generic model under the observed default options
+in #612 CI49283951690. The candidate therefore admits a nonempty complete model
+rather than imposing a statement-count limit; preserve model identity, text,
+document revision and ordered statement ranges across native preflight.
+The new PostgreSQL multi-statement journey requires exact full-script approval,
+two independently observed once-only server executions (including normal close)
+and the second exact native result grid. These candidate requirements are not
+yet runtime evidence. Dialect-specific selection, non-default execution options
+and additional script shapes still require parity assessment; do not merge
+a regression in the existing supported envelope.
 
 The light IDE fixture checks ownership through edit/undo, rollback and cleanup
 ordering. It does not by itself prove actual native preflight invalidation or
