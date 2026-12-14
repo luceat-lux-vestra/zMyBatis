@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Negative controls for candidate verifier source and artifact identity."""
+
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from verify_candidate_archive import select_mode, verified_archive
+
+
+class CandidateVerifierTest(unittest.TestCase):
+    def setUp(self):
+        self.sha = "a" * 40
+        self.base = "b" * 40
+        self.merge = "c" * 40
+        self.version = f"0.0.0-validation.sha{self.sha[:12]}"
+        self.env = {
+            "EXPECTED_HEAD_SHA": self.sha,
+            "EXPECTED_BASE_SHA": self.base,
+            "EXPECTED_CANDIDATE_SHA": self.sha,
+            "EXPECTED_CANDIDATE_VERSION": self.version,
+            "EXPECTED_ARTIFACT_NAME": f"zmybatis-validation-candidate-{self.sha}",
+            "EXPECTED_CANDIDATE_SHA256": hashlib.sha256(b"archive").hexdigest(),
+            "EXPECTED_JAVA_MAJOR": "25",
+            "GITHUB_SHA": self.merge,
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_RUN_ID": "123",
+        }
+
+    def test_equal_merge_tree_reuses_candidate(self):
+        with patch("verify_candidate_archive.git", side_effect=[
+            self.merge, f"{self.base} {self.sha}", "tree-a", "tree-a"
+        ]) as git:
+            self.assertEqual(select_mode(self.env), "reuse")
+            git.assert_any_call("rev-parse", f"{self.sha}^{{tree}}")
+
+    def test_different_merge_tree_preserves_original_verifier(self):
+        with patch("verify_candidate_archive.git", side_effect=[
+            self.merge, f"{self.base} {self.sha}", "tree-b", "tree-a"
+        ]):
+            self.assertEqual(select_mode(self.env), "synthetic")
+
+    def test_bad_checkout_or_parents_rejected(self):
+        for values in ([self.sha], [self.merge, f"{self.sha} {self.base}"]):
+            with self.subTest(values=values), patch("verify_candidate_archive.git", side_effect=values):
+                with self.assertRaises(ValueError):
+                    select_mode(self.env)
+
+    def test_wrong_candidate_identity_rejected(self):
+        for key, value in (
+            ("EXPECTED_CANDIDATE_SHA", self.base),
+            ("EXPECTED_CANDIDATE_VERSION", "0.0.0-dev"),
+            ("EXPECTED_ARTIFACT_NAME", "another-artifact"),
+            ("EXPECTED_CANDIDATE_SHA256", "bad"),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                select_mode({**self.env, key: value})
+
+    def test_manual_requires_exact_checkout(self):
+        env = {**self.env, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": self.sha}
+        with patch("verify_candidate_archive.git", side_effect=[self.sha, "tree-a", "tree-a"]):
+            self.assertEqual(select_mode(env), "reuse")
+        with patch("verify_candidate_archive.git", return_value=self.merge):
+            with self.assertRaises(ValueError):
+                select_mode(env)
+
+    def create_artifact(self, root):
+        archive = root / f"plugin-{self.version}.zip"
+        archive.write_bytes(b"archive")
+        manifest = root / "validation-candidate-manifest.txt"
+        manifest.write_text(
+            f"candidate_sha={self.sha}\ncandidate_version={self.version}\njava_target=25\n"
+            f"plugin_artifact={archive.name}\nplugin_sha256={self.env['EXPECTED_CANDIDATE_SHA256']}\n"
+            "workflow_run_id=123\n", encoding="utf-8"
+        )
+        return archive, manifest
+
+    def test_artifact_integrity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive, manifest = self.create_artifact(root)
+            self.assertEqual(verified_archive(root, "25", self.env), archive.resolve())
+            with self.assertRaises(ValueError):
+                verified_archive(root, "21", self.env)
+            original = manifest.read_text()
+            for changed in (
+                original.replace("workflow_run_id=123", "workflow_run_id=124"),
+                original + f"candidate_sha={self.sha}\n",
+                original.replace("java_target=25", "java_target=21"),
+                original.replace(archive.name, "wrong.zip"),
+            ):
+                manifest.write_text(changed)
+                with self.assertRaises(ValueError):
+                    verified_archive(root, "25", self.env)
+            manifest.write_text(original)
+            extra = root / "other.zip"
+            extra.write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                verified_archive(root, "25", self.env)
+            extra.unlink()
+            archive.write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                verified_archive(root, "25", self.env)
+
+    def test_symlink_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive, _ = self.create_artifact(root)
+            (root / "link").symlink_to(archive)
+            with self.assertRaises(ValueError):
+                verified_archive(root, "25", self.env)
+
+
+if __name__ == "__main__":
+    unittest.main()
