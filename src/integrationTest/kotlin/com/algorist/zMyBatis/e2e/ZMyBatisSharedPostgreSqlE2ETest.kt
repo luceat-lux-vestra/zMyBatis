@@ -74,6 +74,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     val starterProcessId: String get() = processId
     private val probes = mutableListOf<PostgreSqlExecutionProbe>()
     private var customerData: CustomerJourneyData? = null
+    private var schemaData: SchemaJourneyData? = null
     private data class Obligation(val claim: String, val verify: (() -> Unit)?, var completed: Boolean = false)
     private val obligations = mutableListOf<Obligation>()
     private var startedAt = 0L
@@ -95,6 +96,11 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     fun createCustomerData(): CustomerJourneyData {
         check(customerData == null) { "customer journey fixture must not be provisioned twice" }
         return CustomerJourneyData.create().also { customerData = it }
+    }
+
+    fun createSchemaData(): SchemaJourneyData {
+        check(schemaData == null) { "schema journey fixture must not be provisioned twice" }
+        return SchemaJourneyData.create().also { schemaData = it }
     }
 
     fun start(tempDir: Path, largeProject: Path, prepare: (Path) -> Unit) {
@@ -407,6 +413,9 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         val customers = customerData
         customerData = null
         attempt { customers?.close() }
+        val schemas = schemaData
+        schemaData = null
+        attempt { schemas?.close() }
         phase("scenario_end")
         failure?.let { throw it }
     }
@@ -462,7 +471,7 @@ private fun Driver.assertNoNativeGrid(stage: String) {
     }.list().isEmpty(), stage)
 }
 
-/** Eleven independently selectable ordinary claims, one process and two isolated projects. */
+/** Twelve independently selectable ordinary claims in this diagnostic, one process and two isolated projects. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Execution(ExecutionMode.SAME_THREAD)
@@ -484,6 +493,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private lateinit var largeZeroProbe: PostgreSqlExecutionProbe
     private lateinit var largeBoundProbe: PostgreSqlExecutionProbe
     private var generatedMapperCount = 0
+    private lateinit var schemaJourney: SchemaJourneyData
 
     @BeforeAll
     fun startSharedFixture(@TempDir tempDir: Path) {
@@ -495,6 +505,8 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         fixture.start(tempDir, largeProjectDir) { projectDir ->
             writeDirectJavaProviderMapper(projectDir)
             writeCustomerJourneyMapper(projectDir)
+            schemaJourney = fixture.createSchemaData()
+            writeSchemaJourneyMappers(projectDir)
             popupZeroProbe = fixture.probe()
             popupBoundProbe = fixture.probe()
             writeEditorPopupContextMapperProject(projectDir, zeroResult = 7301L, boundDelta = 1L,
@@ -1115,6 +1127,16 @@ class ZMyBatisSharedPostgreSqlE2ETest {
 
     @Test
     @Order(11)
+    fun registeredActionSwitchesSchemasOnSameNativeSession() {
+        fixture.claim("schema_session_switch", preview = true, afterClose = {
+            assertSchemaJourneyDispatchIdentity(fixture.configDir)
+        }) {
+            executeSchemaJourney(schemaJourney)
+        }
+    }
+
+    @Test
+    @Order(12)
     fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject() {
         println("ZMYBATIS_E2E_REAL_PROJECT_SCALE generated_mapper_xml_count=$generatedMapperCount noise_mapper_count=256 cross_document_include=true")
         fixture.claim("large_project", preview = false, switchTo = largeProjectDir,

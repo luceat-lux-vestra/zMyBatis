@@ -75,6 +75,32 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         fun getInstance(project: Project): DatabaseToolsConsoleAdapter = project.service()
     }
 
+    // #592 SCHEMA EXPERIMENT ONLY. Witness exact reference identity at the
+    // dispatch boundary for the three synthetic fixture queries. Never ship.
+    private var schemaProbeConsole: JdbcConsole? = null
+    private var schemaProbeSession: Any? = null
+
+    private fun observeSchemaProbe(sql: String, console: JdbcConsole) {
+        val phase = when {
+            sql.startsWith("SELECT 'zmb592_a1' AS probe_phase,") -> "a1"
+            sql.startsWith("SELECT 'zmb592_b' AS probe_phase,") -> "b"
+            sql.startsWith("SELECT 'zmb592_a2' AS probe_phase,") -> "a2"
+            else -> return
+        }
+        val session = console.session
+        if (phase == "a1") {
+            schemaProbeConsole = console
+            schemaProbeSession = session
+        }
+        val sameConsole = schemaProbeConsole === console
+        val sameSession = session != null && schemaProbeSession === session
+        LOG.info("ZMYBATIS_592_SCHEMA_DISPATCH phase=$phase same_console=$sameConsole same_session=$sameSession")
+        if (phase == "a2") {
+            schemaProbeConsole = null
+            schemaProbeSession = null
+        }
+    }
+
     private fun isProjectUnavailable(): Boolean =
         project.isDisposed || ConsoleCacheService.getInstance(project).isShuttingDown()
 
@@ -720,6 +746,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             // Acquisition already applies the selected schema. This bounded
             // candidate does not prove wrapper search-path/selection parity.
             LOG.info("zMyBatis: #592 experimental direct native dispatch")
+            observeSchemaProbe(sql, console)
             console.executeQueries(consoleEditor, approvedModel, info.execOption)
             // This callback acknowledges native dispatch, not asynchronous DB completion
             // or result-grid presentation. Database Tools owns those terminal outcomes.

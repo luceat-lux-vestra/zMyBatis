@@ -281,6 +281,48 @@ internal class CustomerJourneyData private constructor() : AutoCloseable {
     }
 }
 
+/**
+ * Owned synthetic schemas; CREATE refuses collisions and DROP never cascades.
+ * Server setup is JDBC only; the tested queries must use the real native grid.
+ */
+internal class SchemaJourneyData private constructor(val schemaA: String, val schemaB: String) : AutoCloseable {
+    override fun close() {
+        connect().use { connection ->
+            connection.autoCommit = false
+            connection.createStatement().use { statement ->
+                for (schema in listOf(schemaA, schemaB)) {
+                    statement.execute("DROP TABLE $schema.schema_probe")
+                    statement.execute("DROP SCHEMA $schema")
+                }
+            }
+            connection.commit()
+        }
+    }
+
+    companion object {
+        private fun connect(): Connection = checkNotNull(
+            PostgreSqlDriver().connect(POSTGRES_E2E_URL, Properties().apply { setProperty("user", "zmybatis") }),
+        )
+
+        fun create(): SchemaJourneyData {
+            val stem = "zmb592_" + UUID.randomUUID().toString().replace("-", "")
+            val result = SchemaJourneyData(stem + "_a", stem + "_b")
+            connect().use { connection ->
+                connection.autoCommit = false
+                connection.createStatement().use { statement ->
+                    for ((schema, marker) in listOf(result.schemaA to "marker_a", result.schemaB to "marker_b")) {
+                        statement.execute("CREATE SCHEMA $schema")
+                        statement.execute("CREATE TABLE $schema.schema_probe (marker text NOT NULL)")
+                        statement.execute("INSERT INTO $schema.schema_probe VALUES ('$marker')")
+                    }
+                }
+                connection.commit()
+            }
+            return result
+        }
+    }
+}
+
 // A sequence increment survives rollback; unchanged row state alone cannot
 // distinguish cancelled approval from executed-and-rolled-back DML.
 internal class PostgreSqlExecutionProbe private constructor(
