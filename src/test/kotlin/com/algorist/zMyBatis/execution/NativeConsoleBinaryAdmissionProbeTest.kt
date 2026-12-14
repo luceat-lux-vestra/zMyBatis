@@ -5,11 +5,9 @@ import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.JdbcConsoleProvider
 import com.intellij.database.script.ScriptModel
 import com.intellij.database.settings.DatabaseSettings
-import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiDocumentManager
-import com.intellij.psi.PsiElement
 import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
 import com.intellij.util.Consumer
 import java.lang.invoke.MethodType
@@ -172,7 +170,7 @@ private object NativeConsoleBinaryDiagnostics {
         private fun runJavap(arguments: List<String>, purpose: String): String {
             val output = work.resolve("javap.txt")
             val process = ProcessBuilder(listOf(executable.toString()) + arguments)
-                .redirectErrorStream(true).redirectOutput(output.toFile()).start()
+                .redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(output.toFile()).start()
             try {
                 check(process.waitFor(30, TimeUnit.SECONDS)) { "javap timeout: $purpose" }
                 check(process.exitValue() == 0) { "javap failed: $purpose" }
@@ -422,11 +420,11 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
             val info = modelFor(sql)
             assertNotNull("script model unavailable for $label (generic SQL fixture)", info)
             val approved = requireNotNull(info)
-            val approvedRange = approved.model.textRange
-            val approvedStatements = approved.model.statements().toList().map { it.rangeOffset() to it.range() }
+            val approvedModel = approved.model
+            val approvedRange = approvedModel.textRange
+            val approvedStatements = approvedModel.statements().toList().map { it.rangeOffset() to it.range() }
             val document = myFixture.editor.document
             val approvedRevision = document.modificationStamp
-            val approvedSource = requireNotNull(statementSource(approved.model, document))
             val directEligible = isDirectEligible(approved, sql)
             assertTrue("direct single-statement admission differs for $label", directEligible)
             val selected = mutableListOf<ScriptModel<*>>()
@@ -438,14 +436,16 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
             val sameStatements = selected.singleOrNull()?.statements()?.toList()?.map {
                 it.rangeOffset() to it.range()
             } == approvedStatements
-            val sameSource = selected.singleOrNull()?.let { statementSource(it, document) } == approvedSource
+            val sameModel = isApprovedModel(approvedModel, selected.singleOrNull())
             println("ZMYBATIS_592_BINARY selection_case=$label direct_eligible=$directEligible " +
                 "callbacks=" + selected.size + " same_model_range=$sameRange same_statement_ranges=$sameStatements " +
-                "same_source=$sameSource")
+                "same_model_identity=$sameModel")
             assertEquals("selection callback count for $label", 1, selected.size)
             assertTrue("wrapper model range differs for $label", sameRange)
             assertTrue("wrapper statement ranges differ for $label", sameStatements)
-            assertTrue("wrapper statement source or text differs for $label", sameSource)
+            assertTrue("wrapper did not return the exact approved model for $label; equivalence unverified", sameModel)
+            assertSame("selection must retain approved Info model", approvedModel, approved.model)
+            assertSame("selection must retain approved editor", approved.editor, myFixture.editor)
             assertSame("selection must retain approved document", document, myFixture.editor.document)
             assertEquals("selection must not mutate approved SQL", sql, document.text)
             assertEquals("selection must not change approved revision", approvedRevision, document.modificationStamp)
@@ -456,47 +456,41 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
             requireNotNull(multi).model.statements().toList().size > 1)
         assertFalse("multi-statement fixture must reject direct admission", isDirectEligible(multi, "SELECT 1; SELECT 2"))
         // Do not invoke chooseStatements for an ambiguous input.
-        println("ZMYBATIS_592_BINARY selection_parity=bounded_generic_sql multi_statement_rejected=true " +
+        println("ZMYBATIS_592_BINARY selection_parity=bounded_generic_sql exact_model_identity=true multi_statement_rejected=true " +
             "database_dialect_parity=unverified search_path_parity=unverified")
     }
 
-    // A same-length query in a different document is an independent negative
-    // control for the source oracle, not a second execution or selector call.
-    fun testSameRangeDifferentSourceIsRejected() {
+    // Equal ranges are not sufficient for admission: use the same identity
+    // predicate on an independently parsed model, without assuming a PSI
+    // representation or invoking the selector for the foreign model.
+    fun testSameRangeDifferentModelIsRejected() {
         val approved = requireNotNull(modelFor("SELECT 1", "ApprovedProbe.sql"))
+        val approvedModel = approved.model
         val document = requireNotNull(approved.editor).document
-        val source = requireNotNull(statementSource(approved.model, document))
-        val approvedRange = approved.model.textRange
-        val approvedStatementRanges = approved.model.statements().toList().map { it.rangeOffset() to it.range() }
+        val approvedRange = approvedModel.textRange
+        val approvedStatementRanges = approvedModel.statements().toList().map { it.rangeOffset() to it.range() }
+        assertTrue(isApprovedModel(approvedModel, approvedModel))
+        assertFalse(isApprovedModel(approvedModel, null))
         val foreign = requireNotNull(modelFor("SELECT 2", "ForeignProbe.sql"))
         val foreignDocument = requireNotNull(foreign.editor).document
         assertNotSame(document, foreignDocument)
+        assertEquals("SELECT 2", foreignDocument.text)
         assertEquals(approvedRange, foreign.model.textRange)
         assertEquals(approvedStatementRanges,
             foreign.model.statements().toList().map { it.rangeOffset() to it.range() })
-        val foreignSource = requireNotNull(statementSource(foreign.model, foreignDocument))
-        assertFalse(source == foreignSource)
-        assertNull(statementSource(foreign.model, document))
-        println("ZMYBATIS_592_BINARY foreign_source_control=verified same_ranges=true different_document=true")
+        assertFalse("equal ranges must not admit a different model", isApprovedModel(approvedModel, foreign.model))
+        println("ZMYBATIS_592_BINARY foreign_model_control=verified same_ranges=true different_document=true")
     }
+
+    // A deliberately sufficient, not necessary, condition. If the SDK
+    // returns an equivalent replacement model, this bounded proof fails;
+    // that does not establish that the replacement selects different SQL.
+    private fun isApprovedModel(approved: ScriptModel<*>, selected: ScriptModel<*>?): Boolean =
+        selected === approved
 
     private fun isDirectEligible(info: JdbcConsoleProvider.Info, sql: String): Boolean =
         info.editor === myFixture.editor && info.model.textRange == TextRange(0, sql.length) &&
             info.model.statements().toList().size == 1 && myFixture.editor.document.text == sql
-
-    // The SDK's StatementIt.object() is the PSI statement used by the native
-    // execution path. Reject non-PSI or foreign documents rather than
-    // infer source equivalence from equal offsets.
-    private fun statementSource(model: ScriptModel<*>, approvedDocument: Document): List<String>? {
-        val manager = PsiDocumentManager.getInstance(project)
-        return model.statements().toList().map { statement ->
-            val element = statement.`object`() as? PsiElement ?: return null
-            if (!element.isValid) return null
-            val file = element.containingFile ?: return null
-            if (manager.getDocument(file) !== approvedDocument) return null
-            element.text
-        }
-    }
 
     private fun modelFor(sql: String, name: String = "SelectionProbe.sql"): JdbcConsoleProvider.Info? {
         val file = myFixture.configureByText(name, sql)
