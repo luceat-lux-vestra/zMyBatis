@@ -156,7 +156,9 @@ private object NativeConsoleBinaryDiagnostics {
     }
 
     class Inspector(private val work: Path) {
-        private val executable = Path.of(checkNotNull(System.getProperty("zmybatis.diagnostic.buildJavaHome")))
+        private val executable = Path.of(checkNotNull(System.getProperty("zmybatis.diagnostic.buildJavaHome")) {
+            "SDK binary compatibility test requires the Gradle build JDK; run the configured test task"
+        })
             .resolve("bin").resolve(if (System.getProperty("os.name").startsWith("Windows")) "javap.exe" else "javap")
         private val cache = mutableMapOf<Pair<Class<*>, String>, BinaryView?>()
 

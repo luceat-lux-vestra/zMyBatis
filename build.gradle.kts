@@ -611,6 +611,9 @@ tasks.withType<Test>().configureEach {
 
 tasks {
     test {
+        // SDK binary compatibility tests use javap from the Gradle build JDK,
+        // not the IntelliJ test runtime (which may be a JRE without javap).
+        systemProperty("zmybatis.diagnostic.buildJavaHome", System.getProperty("java.home"))
         filter {
             excludeTestsMatching("com.algorist.zMyBatis.JavaActionContextDiskFixtureTest")
             excludeTestsMatching("com.algorist.zMyBatis.KotlinActionContextBoundaryTest")
@@ -630,7 +633,8 @@ tasks {
                 .filter {
                     it.startsWith("ZMYBATIS_XML_SCALE ") ||
                         it.startsWith("ZMYBATIS_INPUT_SCALE ") ||
-                        it.startsWith("ZMYBATIS_RESOURCE_LIFECYCLE ")
+                        it.startsWith("ZMYBATIS_RESOURCE_LIFECYCLE ") ||
+                        it.startsWith("ZMYBATIS_592_BINARY ")
                 }
                 .forEach { logger.lifecycle(it) }
         }
