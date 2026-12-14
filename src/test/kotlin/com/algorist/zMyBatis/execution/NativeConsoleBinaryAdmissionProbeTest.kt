@@ -5,9 +5,11 @@ import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.JdbcConsoleProvider
 import com.intellij.database.script.ScriptModel
 import com.intellij.database.settings.DatabaseSettings
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiDocumentManager
+import com.intellij.psi.PsiElement
 import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
 import com.intellij.util.Consumer
 import java.lang.invoke.MethodType
@@ -17,6 +19,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -98,37 +101,57 @@ private object NativeConsoleBinaryDiagnostics {
             val section = member(name, descriptor).lines
             val start = section.indexOf("    Code:")
             check(start >= 0) { "wrapper code unavailable" }
-            val instructions = section.drop(start + 1).takeWhile {
+            val code = section.drop(start + 1).takeWhile {
                 it.isBlank() || it.startsWith("      ")
-            }.mapNotNull { line ->
-                Regex("""^\s*\d+:\s+([a-z][a-z0-9_]*)\b(.*)$""").matchEntire(line)
             }
+            check(code.none { it.trim() == "Exception table:" }) { "unexpected wrapper exception handler" }
+            val instructions = code.mapNotNull { line ->
+                Regex("""^\s*(\d+):\s+([a-z][a-z0-9_]*)\b(.*)$""").matchEntire(line)
+            }
+            check(instructions.isNotEmpty() && instructions.first().groupValues[1] == "0")
             val call = instructions.indices.singleOrNull { index ->
-                instructions[index].groupValues[2].contains(
+                instructions[index].groupValues[3].contains(
                     "Method chooseStatements:(Lcom/intellij/database/console/JdbcConsoleProvider\$Info;" +
                         "Ljava/lang/String;ZLcom/intellij/util/Consumer;)V"
                 )
             } ?: error("wrapper selection call is not unique")
-            // Match the actual straight-line argument construction, not a guessed
-            // exec flag. Fail closed on a changed SDK call shape.
-            check(call >= 9 && call == instructions.lastIndex - 1)
+            // Account for the entire prefix, not just the call suffix. The
+            // prior SDK inventory shows two reportNull calls before argument construction.
+            // Accept only the two-null-guard shape; verify it against the actual SDK.
+            check(call == 17 && call == instructions.lastIndex - 1) {
+                "unexpected wrapper instruction count or additional control flow"
+            }
+            val prefix = instructions.take(8)
+            for (index in 0..1) {
+                val guard = prefix.subList(index * 4, index * 4 + 4)
+                val next = instructions[index * 4 + 4].groupValues[1]
+                check(guard[0].groupValues[2] == "aload_$index" &&
+                    guard[1].groupValues[2] == "ifnonnull" &&
+                    guard[1].groupValues[3].trim() == next &&
+                    guard[2].groupValues[2] in setOf("bipush", "sipush", "ldc", "ldc_w",
+                        "iconst_0", "iconst_1", "iconst_2", "iconst_3", "iconst_4", "iconst_5") &&
+                    guard[3].groupValues[2] == "invokestatic" &&
+                    guard[3].groupValues[3].contains("Method \$\$\$reportNull\$\$\$0:(I)V")) {
+                    "unexpected wrapper null guard $index"
+                }
+            }
             val tail = instructions.subList(call - 9, call + 2)
-            val ops = tail.map { it.groupValues[1] }
+            val ops = tail.map { it.groupValues[2] }
             check(ops[0] == "aload_1" && ops[1] in setOf("ldc", "ldc_w") &&
                 ops.subList(2, 5) == listOf("iconst_0", "anewarray", "invokestatic") &&
                 ops[5] in setOf("iconst_0", "iconst_1") &&
                 ops.subList(6, 11) == listOf("aload_1", "aload_0", "invokedynamic", "invokestatic", "return")) {
                 "wrapper selection argument construction changed: $ops"
             }
-            check(tail[3].groupValues[2].contains("// class java/lang/Object"))
-            check(tail[4].groupValues[2].contains(
+            check(tail[3].groupValues[3].contains("// class java/lang/Object"))
+            check(tail[4].groupValues[3].contains(
                 "Method com/intellij/database/DatabaseBundle.message:(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"
             ))
-            check(tail[8].groupValues[2].contains(
+            check(tail[8].groupValues[3].contains(
                 "consume:(Lcom/intellij/database/console/JdbcConsoleProvider\$Info;" +
                     "Lcom/intellij/database/console/JdbcConsole;)Lcom/intellij/util/Consumer;"
             ))
-            val key = tail[1].groupValues[2].substringAfter("// String ", "").trim()
+            val key = tail[1].groupValues[3].substringAfter("// String ", "").trim()
             check(key.matches(Regex("[A-Za-z0-9_.-]+"))) { "wrapper message key unavailable" }
             return SelectionArguments(key, ops[5] == "iconst_1")
         }
@@ -141,6 +164,25 @@ private object NativeConsoleBinaryDiagnostics {
 
         init {
             check(Files.isRegularFile(executable) && Files.isExecutable(executable)) { "build JDK javap unavailable" }
+            val version = runJavap(listOf("-version"), "version").trim()
+            check(version.matches(Regex("""[0-9][A-Za-z0-9.+_-]*"""))) { "unexpected javap version output" }
+            println("ZMYBATIS_592_BINARY javap_version=$version")
+        }
+
+        private fun runJavap(arguments: List<String>, purpose: String): String {
+            val output = work.resolve("javap.txt")
+            val process = ProcessBuilder(listOf(executable.toString()) + arguments)
+                .redirectErrorStream(true).redirectOutput(output.toFile()).start()
+            try {
+                check(process.waitFor(30, TimeUnit.SECONDS)) { "javap timeout: $purpose" }
+                check(process.exitValue() == 0) { "javap failed: $purpose" }
+                return Files.readString(output)
+            } finally {
+                if (process.isAlive) {
+                    process.destroyForcibly()
+                    check(process.waitFor(5, TimeUnit.SECONDS)) { "javap did not terminate" }
+                }
+            }
         }
 
         fun inspect(anchor: Class<*>, binaryName: String, required: Boolean): BinaryView? {
@@ -150,20 +192,8 @@ private object NativeConsoleBinaryDiagnostics {
                 val stream = anchor.getResourceAsStream(resource)
                 cache[key] = if (stream == null) null else {
                     val file = work.resolve("sdk.class")
-                    val output = work.resolve("javap.txt")
                     stream.use { Files.copy(it, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
-                    val process = ProcessBuilder(executable.toString(), "-v", "-p", file.toString())
-                        .redirectErrorStream(true).redirectOutput(output.toFile()).start()
-                    try {
-                        check(process.waitFor(30, TimeUnit.SECONDS)) { "javap timeout: $binaryName" }
-                        check(process.exitValue() == 0) { "javap failed: $binaryName" }
-                        BinaryView(Files.readString(output))
-                    } finally {
-                        if (process.isAlive) {
-                            process.destroyForcibly()
-                            check(process.waitFor(5, TimeUnit.SECONDS)) { "javap did not terminate" }
-                        }
-                    }
+                    BinaryView(runJavap(listOf("-v", "-p", file.toString()), binaryName))
                 }
             }
             val result = cache[key]
@@ -291,6 +321,59 @@ class NativeConsoleBinaryAdmissionProbeTest {
     }
 
     @Test
+    fun wrapperControlFlowRejectsUnrecognizedPrologue() {
+        // Synthetic javap control, not a claim about the actual SDK bytes.
+        val descriptor = "(Lcom/intellij/database/console/JdbcConsole;" +
+            "Lcom/intellij/database/console/JdbcConsoleProvider\$Info;)V"
+        val selector = "Method chooseStatements:(Lcom/intellij/database/console/JdbcConsoleProvider\$Info;" +
+            "Ljava/lang/String;ZLcom/intellij/util/Consumer;)V"
+        val reportNull = "Method \$\$\$reportNull\$\$\$0:(I)V"
+        val fixture = """
+            |{
+            |  public static void doRunQueryInConsole(java.lang.Object, java.lang.Object);
+            |    descriptor: $descriptor
+            |    Code:
+            |       0: aload_0
+            |       1: ifnonnull 9
+            |       4: bipush 10
+            |       6: invokestatic #1 // $reportNull
+            |       9: aload_1
+            |      10: ifnonnull 18
+            |      13: bipush 11
+            |      15: invokestatic #1 // $reportNull
+            |      18: aload_1
+            |      19: ldc #2 // String fixture.message
+            |      21: iconst_0
+            |      22: anewarray #3 // class java/lang/Object
+            |      25: invokestatic #4 // Method com/intellij/database/DatabaseBundle.message:(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;
+            |      28: iconst_1
+            |      29: aload_1
+            |      30: aload_0
+            |      31: invokedynamic #5 // InvokeDynamic #0:consume:(Lcom/intellij/database/console/JdbcConsoleProvider${'$'}Info;Lcom/intellij/database/console/JdbcConsole;)Lcom/intellij/util/Consumer;
+            |      36: invokestatic #6 // $selector
+            |      39: return
+            |}
+        """.trimMargin()
+        fun parse(text: String) = NativeConsoleBinaryDiagnostics.BinaryView(text)
+            .selectionArguments("doRunQueryInConsole", descriptor)
+        val accepted = parse(fixture)
+        assertEquals("fixture.message", accepted.messageKey)
+        assertTrue(accepted.flag)
+        val mutations = listOf(
+            fixture.replace("       0: aload_0", "       0: return\n       1: aload_0"),
+            fixture.replace("ifnonnull 9", "ifnonnull 39"),
+            fixture.replace("ifnonnull 18", "ifeq 18"),
+            fixture.replace("      39: return", "      39: return\n      Exception table:"),
+        )
+        for (mutation in mutations) {
+            assertFalse("negative control must differ from fixture", mutation == fixture)
+            assertTrue("unexpected wrapper control flow must fail closed",
+                runCatching { parse(mutation) }.exceptionOrNull() is IllegalStateException)
+        }
+        println("ZMYBATIS_592_BINARY wrapper_flow_controls=verified early_return=true branch_bypass=true exception_handler=true")
+    }
+
+    @Test
     fun detectsIndependentSignatureAttributesAndExcludesCodeAnnotations() =
         NativeConsoleBinaryDiagnostics.withInspector { inspector ->
             val type = NativeConsoleAnnotationControl::class.java
@@ -343,9 +426,8 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
             val approvedStatements = approved.model.statements().toList().map { it.rangeOffset() to it.range() }
             val document = myFixture.editor.document
             val approvedRevision = document.modificationStamp
-            val directEligible = approved.editor === myFixture.editor &&
-                approvedRange == TextRange(0, sql.length) && approvedStatements.size == 1 &&
-                document.text == sql
+            val approvedSource = requireNotNull(statementSource(approved.model, document))
+            val directEligible = isDirectEligible(approved, sql)
             assertTrue("direct single-statement admission differs for $label", directEligible)
             val selected = mutableListOf<ScriptModel<*>>()
             JdbcConsoleProvider.chooseStatements(approved, message, args.flag,
@@ -356,26 +438,68 @@ class NativeConsoleSelectionDifferentialProbeTest : LightJavaCodeInsightFixtureT
             val sameStatements = selected.singleOrNull()?.statements()?.toList()?.map {
                 it.rangeOffset() to it.range()
             } == approvedStatements
+            val sameSource = selected.singleOrNull()?.let { statementSource(it, document) } == approvedSource
             println("ZMYBATIS_592_BINARY selection_case=$label direct_eligible=$directEligible " +
-                "callbacks=" + selected.size + " same_model_range=$sameRange same_statement_ranges=$sameStatements")
+                "callbacks=" + selected.size + " same_model_range=$sameRange same_statement_ranges=$sameStatements " +
+                "same_source=$sameSource")
             assertEquals("selection callback count for $label", 1, selected.size)
             assertTrue("wrapper model range differs for $label", sameRange)
             assertTrue("wrapper statement ranges differ for $label", sameStatements)
+            assertTrue("wrapper statement source or text differs for $label", sameSource)
             assertSame("selection must retain approved document", document, myFixture.editor.document)
             assertEquals("selection must not mutate approved SQL", sql, document.text)
             assertEquals("selection must not change approved revision", approvedRevision, document.modificationStamp)
         }
         val multi = modelFor("SELECT 1; SELECT 2")
         assertNotNull("multi-statement negative control requires a parsed model", multi)
-        assertTrue("multi-statement fixture must reject direct admission",
+        assertTrue("multi-statement fixture must actually contain multiple statements",
             requireNotNull(multi).model.statements().toList().size > 1)
+        assertFalse("multi-statement fixture must reject direct admission", isDirectEligible(multi, "SELECT 1; SELECT 2"))
         // Do not invoke chooseStatements for an ambiguous input.
         println("ZMYBATIS_592_BINARY selection_parity=bounded_generic_sql multi_statement_rejected=true " +
             "database_dialect_parity=unverified search_path_parity=unverified")
     }
 
-    private fun modelFor(sql: String): JdbcConsoleProvider.Info? {
-        val file = myFixture.configureByText("SelectionProbe.sql", sql)
+    // A same-length query in a different document is an independent negative
+    // control for the source oracle, not a second execution or selector call.
+    fun testSameRangeDifferentSourceIsRejected() {
+        val approved = requireNotNull(modelFor("SELECT 1", "ApprovedProbe.sql"))
+        val document = requireNotNull(approved.editor).document
+        val source = requireNotNull(statementSource(approved.model, document))
+        val approvedRange = approved.model.textRange
+        val approvedStatementRanges = approved.model.statements().toList().map { it.rangeOffset() to it.range() }
+        val foreign = requireNotNull(modelFor("SELECT 2", "ForeignProbe.sql"))
+        val foreignDocument = requireNotNull(foreign.editor).document
+        assertNotSame(document, foreignDocument)
+        assertEquals(approvedRange, foreign.model.textRange)
+        assertEquals(approvedStatementRanges,
+            foreign.model.statements().toList().map { it.rangeOffset() to it.range() })
+        val foreignSource = requireNotNull(statementSource(foreign.model, foreignDocument))
+        assertFalse(source == foreignSource)
+        assertNull(statementSource(foreign.model, document))
+        println("ZMYBATIS_592_BINARY foreign_source_control=verified same_ranges=true different_document=true")
+    }
+
+    private fun isDirectEligible(info: JdbcConsoleProvider.Info, sql: String): Boolean =
+        info.editor === myFixture.editor && info.model.textRange == TextRange(0, sql.length) &&
+            info.model.statements().toList().size == 1 && myFixture.editor.document.text == sql
+
+    // The SDK's StatementIt.object() is the PSI statement used by the native
+    // execution path. Reject non-PSI or foreign documents rather than
+    // infer source equivalence from equal offsets.
+    private fun statementSource(model: ScriptModel<*>, approvedDocument: Document): List<String>? {
+        val manager = PsiDocumentManager.getInstance(project)
+        return model.statements().toList().map { statement ->
+            val element = statement.`object`() as? PsiElement ?: return null
+            if (!element.isValid) return null
+            val file = element.containingFile ?: return null
+            if (manager.getDocument(file) !== approvedDocument) return null
+            element.text
+        }
+    }
+
+    private fun modelFor(sql: String, name: String = "SelectionProbe.sql"): JdbcConsoleProvider.Info? {
+        val file = myFixture.configureByText(name, sql)
         val editor = myFixture.editor as EditorEx
         editor.selectionModel.setSelection(0, sql.length)
         editor.caretModel.moveToOffset(0)
