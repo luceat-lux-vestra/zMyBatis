@@ -133,9 +133,20 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
                 phase("driver_connected")
                 if (singleProcess) {
                     val manager = service(ProjectManager::class)
-                    assertTrue(manager.getOpenProjects().isEmpty(), "activation must start without a project")
+                    val projectUtil = utility(SharedProjectUtilRemote::class)
+                    fun assertNoRealProjects(stage: String) {
+                        val open = manager.getOpenProjects()
+                        val realCount = open.count { projectUtil.isRealProject(it) }
+                        println("ZMYBATIS_E2E_ACTIVATION_BOUNDARY stage=$stage open_count=${open.size} real_count=$realCount")
+                        assertEquals(0, realCount, "no real project may be open at $stage")
+                        // A non-modal Welcome screen may own a platform project.
+                        assertTrue(open.size <= 1, "at most one Welcome/default project is allowed at $stage")
+                    }
+                    assertNoRealProjects("before_activation")
+                    phase("native_activation_begin")
                     completeNativeActivation()
-                    assertTrue(manager.getOpenProjects().isEmpty(), "activation must complete before opening the fixture")
+                    phase("native_activation_returned")
+                    assertNoRealProjects("after_activation")
                     assertTrustedFixturePaths()
                     phase("activation_complete")
                     openProjectWithDeadline {
@@ -441,6 +452,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
 
 @Remote("com.intellij.ide.impl.ProjectUtil")
 private interface SharedProjectUtilRemote {
+    fun isRealProject(project: Project): Boolean
     fun openOrImport(path: String, projectToClose: Project?, forceOpenInNewFrame: Boolean): Project?
 }
 

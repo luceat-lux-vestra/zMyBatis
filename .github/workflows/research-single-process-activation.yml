@@ -61,10 +61,10 @@ jobs:
           set -euo pipefail
           cleanup() { docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          for mode in baseline single; do
+          for mode in single; do
             cleanup
-            # Both arms must start with fresh Starter installer, config and system state.
-            # Same runner/Gradle cache; order and OS cache are acknowledged confounders.
+            # Diagnostic follow-up: only single mode; not a paired performance sample.
+            # Fresh installer, config, system and database state are still required.
             rm -rf out/ide-tests build/test-results/integrationTest
             docker run --detach --rm --name zmybatis-postgres-e2e \
               -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
@@ -92,6 +92,8 @@ jobs:
             test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=no_datasource_refusal .*result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE' "$mode.log")" -eq 1
             test "$(grep -c 'ZMYBATIS_E2E_PHASE scenario=sharedPostgreSqlOrdinary .*phase=scenario_end' "$mode.log")" -eq 1
             if [ "$mode" = single ]; then
+              grep -E 'ZMYBATIS_E2E_ACTIVATION_BOUNDARY stage=before_activation open_count=[01] real_count=0' "$mode.log"
+              grep -E 'ZMYBATIS_E2E_ACTIVATION_BOUNDARY stage=after_activation open_count=[01] real_count=0' "$mode.log"
               grep -F 'phase=activation_complete' "$mode.log"
               grep -F 'phase=initial_project_open_returned' "$mode.log"
               if grep -q 'ZMYBATIS_E2E_ACTIVATION_SEED_READY' "$mode.log"; then exit 1; fi
