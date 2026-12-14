@@ -737,7 +737,7 @@ internal fun isApprovedNativeScript(
     sql: String,
 ): Boolean = info.editor === editor && info.model === approvedModel &&
     approvedModel.textRange == TextRange(0, sql.length) &&
-    approvedModel.statements().toList().isNotEmpty() && editor.document.text == sql
+    approvedModel.statements().iterator().hasNext() && editor.document.text == sql
 
 /** A modification stamp can be restored by undo; event generation never rewinds. */
 internal class ConsoleDocumentChangeGuard(private val document: Document) : AutoCloseable {

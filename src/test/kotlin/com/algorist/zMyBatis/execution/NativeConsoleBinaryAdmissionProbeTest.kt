@@ -280,9 +280,16 @@ class NativeConsoleBinaryAdmissionProbeTest {
             restricted(view.memberAnnotations(method.name, descriptor)).forEach {
                 restrictions.add(method.name + ":" + it)
             }
+            // Interface Class.getMethods() need not include Object methods.
+            // An absent equality declaration does not establish identity or
+            // structural equality for an actual runtime implementation.
+            val equalityDeclarations = method.returnType.methods.filter {
+                it.name == "equals" && it.parameterTypes.toList() == listOf(Any::class.java)
+            }.map { it.declaringClass.name }.distinct().sorted()
             println("ZMYBATIS_592_TARGET member=$name declaring=" + declaring.name +
                 " descriptor=$descriptor restrictions=" + restrictions.sorted() +
-                " equality_declaring=" + method.returnType.getMethod("equals", Any::class.java).declaringClass.name +
+                " return_interface=" + method.returnType.isInterface +
+                " equality_declarations=" + equalityDeclarations +
                 " semantics=unverified")
         }
     }
