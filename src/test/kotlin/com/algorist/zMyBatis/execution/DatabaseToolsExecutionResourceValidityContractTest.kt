@@ -63,7 +63,7 @@ class DatabaseToolsExecutionResourceValidityContractTest {
         )
         val perform = adapter
             .substringAfter("private fun performExecution(")
-            .substringBefore("private fun restoreConsoleDocumentAfterFailure")
+            .substringBefore("internal class ConsoleDocumentChangeGuard")
 
         val firstDisposedCheck = perform.indexOf("!console.isValid")
         val documentAccess = perform.indexOf("val consoleDoc = console.document")
@@ -85,6 +85,8 @@ class DatabaseToolsExecutionResourceValidityContractTest {
         assertTrue(afterPreflight.contains("!preExecutionCheck()"))
         assertTrue(afterPreflight.contains("!surfaceStillIsolated()"))
         assertTrue(afterPreflight.contains("consoleDoc.modificationStamp != approvedRevision"))
+        assertTrue(afterPreflight.contains("!changeGuard.unchangedSince(generation)"))
+        assertTrue(perform.contains("withNativeExecutionCleanup({ changeGuard.close() })"))
         assertTrue(afterPreflight.contains("restoreAfterMutation()"))
         assertTrue(afterPreflight.contains("DatabaseToolsSqlExecutionFailure.PreflightRefused"))
         val restore = adapter.substringAfter("internal fun restoreOwnedConsoleDocument(")

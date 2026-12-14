@@ -130,7 +130,7 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
             0 until acquisition.indexOf("switchSchemaOnConsole(console, schema)"))
         val write = adapter.substringAfter("WriteCommandAction.runWriteCommandAction(project, \"zMyBatis: Inject SQL\"")
         val guardedMutation = write.substringAfter("if (surfaceStillIsolated()) {")
-            .substringBefore("\n                }")
+            .substringBefore("\n                    }\n                })")
         assertTrue(guardedMutation.contains("consoleDoc.setText(sql)"))
         assertTrue(guardedMutation.contains("consoleEditor.selectionModel.setSelection(0, sql.length)"))
         assertTrue(guardedMutation.contains("consoleEditor.caretModel.moveToOffset(0)"))

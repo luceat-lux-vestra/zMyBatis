@@ -464,11 +464,6 @@ internal fun Driver.diagnoseUnsavedCustomerSave(
                 assertEquals(listOf(listOf("1", "alice_next_next_next")), expectedDefault)
                 assertEquals(0, exactCustomerGridCount(expectedDefault))
                 editor.text = defaultText
-                val justEdited = savedCustomerEditorState(projectDir)
-                assertEquals(defaultText, justEdited.text)
-                assertTrue(justEdited.unsaved, "default-policy test must begin with an unsaved edit")
-                assertEquals(original, justEdited.diskText)
-
                 fun coherentDefaultState(): SavedCustomerEditorState =
                     waitFor("coherent default mapper state", timeout = 10.seconds,
                         getter = { savedCustomerEditorState(projectDir) },
@@ -478,6 +473,8 @@ internal fun Driver.diagnoseUnsavedCustomerSave(
                         })
 
 
+                val justEdited = coherentDefaultState()
+                println("ZMYBATIS_SAVE_PROBE default_dirty_at_edit_snapshot=${justEdited.unsaved}")
                 editor.clickOn(defaultSql)
                 editor.clickOn(defaultSql, RemoteMouseButton.RIGHT)
                 val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")

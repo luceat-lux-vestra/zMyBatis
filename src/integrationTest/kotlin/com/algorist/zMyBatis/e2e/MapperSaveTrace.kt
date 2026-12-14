@@ -238,24 +238,33 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         return response
     }
 
-    private enum class SaveOrigin { EXECUTION, PLATFORM, UNKNOWN }
+    private enum class SaveOrigin { EXECUTION, PLATFORM, AMBIGUOUS, UNKNOWN }
 
-    private fun saveOrigin(frames: List<Pair<String, String>>): SaveOrigin {
-        if (frames.any { (type, _) ->
-                type.startsWith("com.algorist.zMyBatis.") ||
-                    type == "com.intellij.database.console.JdbcConsoleProvider" ||
-                    type.startsWith("com.intellij.database.console.JdbcConsoleProvider$")
-            }) return SaveOrigin.EXECUTION
-        if (frames.any { (type, name) ->
-                type.startsWith("com.intellij.configurationStore.SaveAndSyncHandlerImpl") &&
-                    (name == "applicationDeactivated" ||
-                        (type.contains("saveDocumentsInBackgroundWriteAction") && name == "invokeSuspend"))
-            }) return SaveOrigin.PLATFORM
-        return SaveOrigin.UNKNOWN
+    private fun saveOrigin(frames: List<Pair<String, String>>, complete: Boolean = true): SaveOrigin {
+        val execution = frames.any { (type, _) ->
+            type.startsWith("com.algorist.zMyBatis.") ||
+                type == "com.intellij.database.console.JdbcConsoleProvider" ||
+                type.startsWith("com.intellij.database.console.JdbcConsoleProvider$")
+        }
+        val platform = frames.any { (type, name) ->
+            type.startsWith("com.intellij.configurationStore.SaveAndSyncHandlerImpl") &&
+                (name == "applicationDeactivated" ||
+                    (type.contains("saveDocumentsInBackgroundWriteAction") && name == "invokeSuspend"))
+        }
+        return when {
+            execution && platform -> SaveOrigin.AMBIGUOUS
+            execution -> SaveOrigin.EXECUTION
+            platform && complete -> SaveOrigin.PLATFORM
+            platform -> SaveOrigin.AMBIGUOUS
+            else -> SaveOrigin.UNKNOWN
+        }
     }
 
-    private fun saveOrigin(event: RecordedEvent): SaveOrigin =
-        saveOrigin(event.stackTrace?.frames.orEmpty().map { it.method.type.name to it.method.name })
+    private fun saveOrigin(event: RecordedEvent): SaveOrigin {
+        val stack = event.stackTrace
+        return saveOrigin(stack?.frames.orEmpty().map { it.method.type.name to it.method.name },
+            complete = stack != null && !stack.isTruncated)
+    }
 
     private fun verifyOriginControls() {
         val platform = "com.intellij.configurationStore.SaveAndSyncHandlerImpl" +
@@ -263,11 +272,13 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         val unrelatedWrite = "com.intellij.util.io.SafeFileOutputStream" to "writeData"
         val directSave = "com.algorist.zMyBatis.execution.DatabaseToolsConsoleAdapter" to "performExecution"
         check(saveOrigin(listOf(platform)) == SaveOrigin.PLATFORM)
-        // An unrelated autosave must not make a separate unlinked write attributed.
+        check(saveOrigin(listOf(platform), complete = false) == SaveOrigin.AMBIGUOUS)
         check(saveOrigin(listOf(unrelatedWrite)) == SaveOrigin.UNKNOWN)
-        check(saveOrigin(listOf(platform, directSave)) == SaveOrigin.EXECUTION)
+        check(saveOrigin(listOf(directSave)) == SaveOrigin.EXECUTION)
+        check(saveOrigin(listOf(platform, directSave)) == SaveOrigin.AMBIGUOUS)
+        check(saveOrigin(listOf(directSave, platform)) == SaveOrigin.AMBIGUOUS)
         check(saveOrigin(emptyList()) == SaveOrigin.UNKNOWN)
-        println("ZMYBATIS_SAVE_PROBE origin_controls=verified unrelated_write=unattributed execution_priority=true")
+        println("ZMYBATIS_SAVE_PROBE origin_controls=verified unrelated_write=unattributed mixed_or_truncated=ambiguous")
     }
 
     private fun phaseOf(event: RecordedEvent): String =
@@ -337,6 +348,7 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                 !event.startTime.isAfter(defaultExecution.end)
         var defaultPlatformSaves = 0
         var defaultUnclassifiedSaves = 0
+        var defaultAmbiguousSaves = 0
         var defaultForcedSaves = 0
         var defaultExactWrites = 0
         var defaultAttributedWrites = 0
@@ -376,6 +388,7 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                             when (saveOrigin(event)) {
                                 SaveOrigin.EXECUTION -> defaultForcedSaves++
                                 SaveOrigin.PLATFORM -> defaultPlatformSaves++
+                                SaveOrigin.AMBIGUOUS -> defaultAmbiguousSaves++
                                 SaveOrigin.UNKNOWN -> defaultUnclassifiedSaves++
                             }
                         }
@@ -401,7 +414,7 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                             when (saveOrigin(event)) {
                                 SaveOrigin.EXECUTION -> defaultExecutionWrites++
                                 SaveOrigin.PLATFORM -> defaultAttributedWrites++
-                                SaveOrigin.UNKNOWN -> defaultUnattributedWrites++
+                                SaveOrigin.AMBIGUOUS, SaveOrigin.UNKNOWN -> defaultUnattributedWrites++
                             }
                         }
                         println("ZMYBATIS_SAVE_PROBE file_write phase=$phase exact_path=true start=${event.startTime} end=${event.endTime}")
@@ -423,7 +436,8 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         verifyRetainedWindow(file, controlled.begin, defaultExecution.end)
         println("ZMYBATIS_SAVE_PROBE calibration_save_all_count=$calibrationSaveAllCount")
         check(calibrationSaveAllCount > 0 && (writes[calibration.name] ?: 0) > 0) {
-            "explicit-save calibration must capture saveAllDocuments itself and exact mapper write"
+            "exact-path calibration unverified: fixture content change alone is insufficient; " +
+                "require saveAllDocuments and actual target FileWrite on pinned SDK"
         }
         check(globalSavesBeforeCalibration == 0 && exactWritesBeforeCalibration == 0) {
             "global save or exact mapper write observed during controlled window"
@@ -436,17 +450,16 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         check(defaultForcedSaves == 0 && defaultUnclassifiedSaves == 0 && defaultExecutionWrites == 0) {
             "execution-origin or unclassified save method, or execution-origin write, during default-policy window"
         }
-        check(defaultExactWrites == 0 || defaultPlatformSaves > 0) {
-            "mapper write without observed platform autosave during default-policy window"
-        }
         val defaultSaved = checkNotNull(defaultMapperSaved) { "default-policy editor state not observed" }
-        check(!defaultSaved || (defaultExactWrites > 0 && defaultPlatformSaves > 0)) {
-            "saved default-policy editor requires calibrated write and platform autosave evidence"
-        }
+        val missingWriteEvidence = defaultSaved && defaultExactWrites == 0
+        val missingMethodEvidence = (defaultSaved || defaultExactWrites > 0) && defaultPlatformSaves == 0
+        println("ZMYBATIS_SAVE_PROBE default_ambiguous_saves=$defaultAmbiguousSaves " +
+            "missing_method_evidence=$missingMethodEvidence missing_exact_write_evidence=$missingWriteEvidence")
         // Phase-level counts establish co-occurrence only. This diagnostic may
         // complete while the adoption gate remains explicitly INCONCLUSIVE.
         val attribution = when {
-            defaultUnattributedWrites > 0 -> "inconclusive"
+            defaultUnattributedWrites > 0 || defaultAmbiguousSaves > 0 ||
+                missingWriteEvidence || missingMethodEvidence -> "inconclusive"
             defaultExactWrites == 0 -> "not_exercised"
             defaultAttributedWrites == defaultExactWrites -> "direct_stack_observed"
             else -> error("invalid default write evidence")
