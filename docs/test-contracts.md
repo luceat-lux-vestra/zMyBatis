@@ -28,6 +28,32 @@ evidence. The old IntelliJ template rename test and evaluator debug/reproduction
 | Sensitive production logging | `SensitiveLoggingContractTest`, action/adapter diagnostic contract tests | production logs reject direct interpolation of known sensitive SQL/input/source/target identities and platform exception messages; typed expected failures expose metadata rather than raw payload |
 | Real packaged execution | `ZMyBatisStarterDriverE2ETest`, `ZMyBatisSharedPostgreSqlE2ETest` and `ZMyBatisSharedApprovalE2ETest` via `E2E / Starter / Driver E2E` | exact packaged plugin must execute zero-binding and representative multi-binding cases through the native Database Tools result surface, plus XML/direct-Java raw approval and maintained fail-closed/lifecycle scenarios on IDEA Ultimate 2026.3.0.1; a separate zMyBatis query-result modal is a P5 blocker (exact-HEAD evidence required) |
 
+## #592 native dispatch qualification
+
+Direct dispatch is the selected target, not an assertion of completed adoption.
+The candidate must retain controlled unsaved mapper execution and cancellation with
+an independent explicit-save positive control, actual native result and framed history,
+and the schema A/B/A PostgreSQL native row/search-path/backend continuity proof.
+The exact console/session reference witness from #608/#610 is frozen experimental
+evidence; the product candidate must not contain that witness. Its schema journey
+does not substitute backend PID for object-reference identity.
+
+The binary admission and selector differential tests inspect the pinned SDK and use
+the same complete-model predicate as the adapter. The current proven admission
+envelope is one complete native statement. Multi-statement scripts, dialect-specific
+selection and non-default execution options require explicit parity assessment;
+fail-closed refusal is not a claim that narrowing a previously supported shape is
+acceptable. Do not merge a regression in the existing supported envelope.
+
+The light IDE fixture checks ownership through edit/undo, rollback and cleanup
+ordering. It does not by itself prove actual native preflight invalidation or
+asynchronous terminal lifecycle. The default-policy observation distinguishes
+ordinary save behavior and execution-origin evidence without claiming that an
+unlinked asynchronous write was causally attributed. Preserve normal platform
+autosave; never weaken the controlled no-save evidence. Final adoption requires
+fresh exact-HEAD CI and substantive full review, and a documented judgment of
+remaining behavior/evidence gaps.
+
 ## Pre-1.0 parity-recovery evidence
 
 D1 establishes a **stock MyBatis parity oracle corpus** with no production runtime change.

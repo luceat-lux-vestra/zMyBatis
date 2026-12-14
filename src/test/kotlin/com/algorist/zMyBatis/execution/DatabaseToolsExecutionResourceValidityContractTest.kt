@@ -43,12 +43,15 @@ class DatabaseToolsExecutionResourceValidityContractTest {
             executeSql.contains("firstOrNull { it is EditorEx && !it.isDisposed }"),
         )
         val create = executeSql.indexOf("editorFactory.createEditor(consoleDoc, project)")
-        val execute = executeSql.indexOf("performExecution(", create)
-        val release = executeSql.indexOf("editorFactory.releaseEditor(transientEditor)", execute)
+        val execute = executeSql.indexOf("deliver(editor)", create)
+        val release = executeSql.indexOf("editorFactory.releaseEditor(transientEditor)", create)
 
         assertTrue("transient editor must be created only when no live editor exists", create >= 0)
         assertTrue("transient editor must drive the same execution boundary", execute > create)
-        assertTrue("transient editor must be released after dispatch", release > execute)
+        assertTrue("transient editor cleanup must enclose dispatch", release in (create + 1) until execute)
+        assertTrue(executeSql.contains("withNativeExecutionCleanup(onFinished)"))
+        assertTrue(executeSql.contains("withNativeExecutionCleanup({ editorFactory.releaseEditor(transientEditor) })"))
+        assertTrue(executeSql.contains("val editor = transientEditor as? EditorEx"))
         assertTrue("shipping execution must not navigate to a console tab", !executeSql.contains("OpenFileDescriptor"))
         assertTrue("shipping execution must not request console focus", !executeSql.contains("requestFocusInWindow"))
     }
@@ -60,13 +63,14 @@ class DatabaseToolsExecutionResourceValidityContractTest {
         )
         val perform = adapter
             .substringAfter("private fun performExecution(")
-            .substringBefore("@Suppress(\"UsePropertyAccessSyntax\")\n    private fun restoreConsoleDocument")
+            .substringBefore("internal class ConsoleDocumentChangeGuard")
 
         val firstDisposedCheck = perform.indexOf("!console.isValid")
         val documentAccess = perform.indexOf("val consoleDoc = console.document")
         val firstEditorCheck = perform.indexOf("consoleEditor.isDisposed")
-        val nativeQuery = perform.indexOf("JdbcConsoleProvider.doRunQueryInConsole")
-        val lastProjectCheck = perform.lastIndexOf("if (isProjectUnavailable())")
+        val nativePreflight = perform.indexOf("console.beforeExecuteQueries(approvedModel)")
+        val nativeQuery = perform.indexOf("console.executeQueries(consoleEditor, approvedModel, info.execOption)")
+        val lastProjectCheck = perform.lastIndexOf("if (isProjectUnavailable())", nativeQuery)
         val lastDisposedCheck = perform.lastIndexOf("!console.isValid")
         val lastEditorCheck = perform.lastIndexOf("consoleEditor.isDisposed")
 
@@ -75,16 +79,31 @@ class DatabaseToolsExecutionResourceValidityContractTest {
         assertTrue("performExecution must check editor before document access", firstEditorCheck >= 0)
         assertTrue(documentAccess > firstEditorCheck)
 
-        assertTrue("native query invocation must exist", nativeQuery >= 0)
+        assertTrue("native preflight must precede direct dispatch", nativePreflight >= 0 && nativeQuery > nativePreflight)
+        assertTrue("project lifecycle must be revalidated after native preflight", lastProjectCheck > nativePreflight)
+        val afterPreflight = perform.substring(nativePreflight, nativeQuery)
+        assertTrue(afterPreflight.contains("!preExecutionCheck()"))
+        assertTrue(afterPreflight.contains("!surfaceStillIsolated()"))
+        assertTrue(afterPreflight.contains("consoleDoc.modificationStamp != approvedRevision"))
+        assertTrue(afterPreflight.contains("!changeGuard.unchangedSince(generation)"))
+        assertTrue(afterPreflight.contains("!isApprovedNativeScript(info, consoleEditor, approvedModel, sql)"))
+        assertTrue(perform.contains("withNativeExecutionCleanup({ changeGuard.close() })"))
+        assertTrue(afterPreflight.contains("restoreAfterMutation()"))
+        assertTrue(afterPreflight.contains("DatabaseToolsSqlExecutionFailure.PreflightRefused"))
+        val restore = adapter.substringAfter("internal fun restoreOwnedConsoleDocument(")
+        assertTrue(restore.indexOf("WriteCommandAction.runWriteCommandAction(project)") in
+            0 until restore.indexOf("document.modificationStamp == ownedRevision"))
+        assertTrue(restore.indexOf("document.modificationStamp == ownedRevision") in
+            0 until restore.indexOf("document.setText(originalText)"))
         assertTrue("project lifecycle must be rechecked after console document mutation", lastProjectCheck >= 0)
         val finalProjectBranch = perform.substring(lastProjectCheck, lastDisposedCheck)
         assertTrue(
-            "lifecycle closure after document mutation must restore the original console text",
-            finalProjectBranch.contains("restoreConsoleDocumentAfterFailure(consoleDoc, originalText)"),
+            "lifecycle closure after document mutation must attempt ownership-guarded restoration",
+            finalProjectBranch.contains("restoreAfterMutation()"),
         )
-        assertTrue("console must be rechecked immediately before native execution path", lastDisposedCheck >= 0)
+        assertTrue("console must be rechecked after native preflight", lastDisposedCheck > nativePreflight)
         assertTrue(nativeQuery > lastDisposedCheck)
-        assertTrue("editor must be rechecked before native execution path", lastEditorCheck >= 0)
+        assertTrue("editor must be rechecked after native preflight", lastEditorCheck > nativePreflight)
         assertTrue(nativeQuery > lastEditorCheck)
     }
 
