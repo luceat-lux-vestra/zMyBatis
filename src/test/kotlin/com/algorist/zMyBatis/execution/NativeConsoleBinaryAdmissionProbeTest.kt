@@ -88,6 +88,35 @@ private object NativeConsoleBinaryDiagnostics {
             members().singleOrNull { it.name == name && it.descriptor == descriptor }
                 ?: error("exact binary member missing: $name $descriptor")
 
+        // Diagnostic inventory only. Read exact pinned bytecode without loading or
+        // invoking internal Database Tools lifecycle implementation classes.
+        fun reportLifecycleEdges(owner: String, names: Regex) {
+            val declaration = lines.take(start).firstOrNull { it.startsWith("public ") ||
+                it.startsWith("final ") || it.startsWith("abstract ") }
+            println("ZMYBATIS_592_LIFECYCLE type=$owner declaration=$declaration")
+            for (member in members().filter { names.containsMatchIn(it.name) }) {
+                val flags = member.lines.firstOrNull { it.trimStart().startsWith("flags:") }?.trim()
+                println("ZMYBATIS_592_LIFECYCLE member=$owner.${member.name} " +
+                    "descriptor=${member.descriptor} $flags annotations=" +
+                    memberAnnotations(member.name, member.descriptor).sorted())
+                val startCode = member.lines.indexOf("    Code:")
+                if (startCode < 0) continue
+                val instructions = member.lines.drop(startCode + 1).takeWhile {
+                    it.isBlank() || it.startsWith("      ")
+                }.filter { line ->
+                    Regex("""^\s*\d+:\s+\S+.*$""").matches(line) &&
+                        ("// Method " in line || "// InterfaceMethod " in line ||
+                            "// Field " in line || "// InvokeDynamic " in line)
+                }
+                for (instruction in instructions.take(60)) {
+                    println("ZMYBATIS_592_LIFECYCLE edge=$owner.${member.name} ${instruction.trim()}")
+                }
+                if (instructions.size > 60) {
+                    println("ZMYBATIS_592_LIFECYCLE truncated=$owner.${member.name} count=${instructions.size}")
+                }
+            }
+        }
+
         fun memberAnnotations(name: String, descriptor: String): Set<String> =
             annotations(member(name, descriptor).lines, 4)
 
@@ -325,6 +354,51 @@ class NativeConsoleBinaryAdmissionProbeTest {
         val fields = listOf("editor", "model", "execOption").map { factory.returnType.getField(it) }
         val production = direct + factory
         val methods = production + comparison
+        // Golden ABI contract from the qualified pinned SDK (CI 49366455902).
+        // Do not derive these expectations from the reflection result under test:
+        // a changed return type, declaring owner or field type must fail admission.
+        val expectedMethods = mapOf(
+            "com.intellij.database.console.JdbcConsole.getSession" to
+                "()Lcom/intellij/database/console/session/DatabaseSession;",
+            "com.intellij.database.console.JdbcConsole.getSearchPath" to
+                "()Lcom/intellij/database/util/SearchPath;",
+            "com.intellij.database.util.SearchPath.equals" to "(Ljava/lang/Object;)Z",
+            "com.intellij.database.script.ScriptModel.getTextRange" to "()Lcom/intellij/openapi/util/TextRange;",
+            "com.intellij.database.script.ScriptModel.statements" to "()Lcom/intellij/util/containers/JBIterable;",
+            "com.intellij.database.script.ScriptModel\$ModelIt.rangeOffset" to "()J",
+            "com.intellij.database.script.ScriptModel\$ModelIt.range" to "()Lcom/intellij/openapi/util/TextRange;",
+            "com.intellij.database.console.JdbcConsole.beforeExecuteQueries" to
+                "(Lcom/intellij/database/script/ScriptModel;)Z",
+            "com.intellij.database.console.JdbcConsole.executeQueries" to
+                "(Lcom/intellij/openapi/editor/Editor;Lcom/intellij/database/script/ScriptModel;" +
+                    "Lcom/intellij/database/settings/DatabaseSettings\$ExecOption;)V",
+            "com.intellij.database.console.JdbcConsoleProvider.findScriptModelNoInject" to
+                "(Lcom/intellij/openapi/project/Project;Lcom/intellij/psi/PsiFile;Lcom/intellij/openapi/editor/Editor;" +
+                    "Lcom/intellij/openapi/util/TextRange;Lcom/intellij/database/settings/DatabaseSettings\$ExecOption;)" +
+                    "Lcom/intellij/database/console/JdbcConsoleProvider\$Info;",
+            "com.intellij.database.console.JdbcConsoleProvider.doRunQueryInConsole" to
+                "(Lcom/intellij/database/console/JdbcConsole;Lcom/intellij/database/console/JdbcConsoleProvider\$Info;)V",
+            "com.intellij.database.console.JdbcConsoleProvider.chooseStatements" to
+                "(Lcom/intellij/database/console/JdbcConsoleProvider\$Info;Ljava/lang/String;ZLcom/intellij/util/Consumer;)V",
+        )
+        val expectedFields = mapOf(
+            "com.intellij.database.console.JdbcConsoleProvider\$Info.editor" to "Lcom/intellij/openapi/editor/ex/EditorEx;",
+            "com.intellij.database.console.JdbcConsoleProvider\$Info.model" to "Lcom/intellij/database/script/ScriptModel;",
+            "com.intellij.database.console.JdbcConsoleProvider\$Info.execOption" to
+                "Lcom/intellij/database/settings/DatabaseSettings\$ExecOption;",
+        )
+        val actualMethods = methods.associate { method ->
+            method.declaringClass.name + "." + method.name to NativeConsoleBinaryDiagnostics.methodDescriptor(method)
+        }
+        val actualFields = fields.associate { field ->
+            field.declaringClass.name + "." + field.name to
+                MethodType.methodType(field.type).toMethodDescriptorString().removePrefix("()")
+        }
+        assertEquals("native ABI method inventory must not collapse overloads", methods.size, actualMethods.size)
+        assertEquals("native ABI field inventory must not collapse members", fields.size, actualFields.size)
+        assertEquals("qualified native method signatures changed", expectedMethods, actualMethods)
+        assertEquals("qualified native field signatures changed", expectedFields, actualFields)
+        println("ZMYBATIS_592_BINARY qualified_abi=verified methods=" + actualMethods.size + " fields=" + actualFields.size)
         val primaryTypes = (listOf(JdbcConsole::class.java) + production.flatMap {
             listOf(it.declaringClass, it.returnType) + it.parameterTypes
         } + fields.flatMap { listOf(it.declaringClass, it.type) })
@@ -380,6 +454,29 @@ class NativeConsoleBinaryAdmissionProbeTest {
         println("ZMYBATIS_592_BINARY direct_restrictions=" + restrictions.sorted() +
             " vendor_support=unverified selection_parity=unverified search_path_parity=unverified")
         assertTrue("direct native surface has a prohibited or unstable API marker: $restrictions", restrictions.isEmpty())
+
+        // The real PostgreSQL differential showed identical SDK view retention
+        // with and without the adapter. Inspect the owner/close/dispose call edges
+        // before proposing a lifecycle fix; do not invoke a discovered API.
+        val viewPackage = "com.intellij.database.console.session."
+        val lifecycleOwners = listOf(
+            JdbcConsole::class.java.name,
+            viewPackage + "DatabaseSessionViewService",
+            viewPackage + "DatabaseSessionViewServiceImpl",
+            viewPackage + "DatabaseSessionViewServiceImpl\$MyLanguageConsoleImpl",
+            viewPackage + "DatabaseSessionViewServiceImpl\$MyAutoClosableLanguageConsoleImpl",
+            viewPackage + "DatabaseClientLogViewBase",
+        )
+        val lifecycleNames = Regex("getView|getClientView|dispose|close|remove|detach|release|session|client|init", RegexOption.IGNORE_CASE)
+        for (owner in lifecycleOwners) {
+            val binary = inspector.inspect(JdbcConsole::class.java, owner, false)
+            if (binary == null) {
+                println("ZMYBATIS_592_LIFECYCLE type=$owner resource=absent")
+            } else {
+                binary.reportLifecycleEdges(owner, lifecycleNames)
+            }
+        }
+        println("ZMYBATIS_592_LIFECYCLE diagnostic_only=true owner_contract=unverified")
     }
 
     @Test

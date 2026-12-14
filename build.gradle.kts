@@ -638,7 +638,8 @@ tasks {
                     it.startsWith("ZMYBATIS_XML_SCALE ") ||
                         it.startsWith("ZMYBATIS_INPUT_SCALE ") ||
                         it.startsWith("ZMYBATIS_RESOURCE_LIFECYCLE ") ||
-                        it.startsWith("ZMYBATIS_592_BINARY ")
+                        it.startsWith("ZMYBATIS_592_BINARY ") ||
+                        it.startsWith("ZMYBATIS_592_LIFECYCLE ")
                 }
                 .forEach { logger.lifecycle(it) }
         }

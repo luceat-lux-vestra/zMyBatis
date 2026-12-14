@@ -1,0 +1,14 @@
+// Only the exact-candidate CI verifier loads this init script. Local and
+// release verification keep the original BuildPluginTask archive convention.
+gradle.beforeProject { p ->
+    p.pluginManager.withPlugin('org.jetbrains.intellij.platform') {
+        if (p.path == ':') {
+            def archive = new File(System.getenv('ZMYBATIS_VERIFIER_ARCHIVE'))
+            assert archive.isFile()
+            p.tasks.named('verifyPlugin').configure { t ->
+                t.archiveFile.set(archive)
+                t.archiveFile.disallowChanges()
+            }
+        }
+    }
+}
