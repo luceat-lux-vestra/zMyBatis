@@ -820,6 +820,14 @@ internal inline fun <T> withNativeExecutionCleanup(cleanup: () -> Unit, body: ()
         } catch (cleanupFailure: Throwable) {
             val first = primary
             if (first == null) throw cleanupFailure
+            // As with rollback, an ordinary failure must not turn cancellation
+            // or a fatal cleanup error into an ordinary acquisition refusal.
+            val exceptionalCleanup = cleanupFailure is ProcessCanceledException || cleanupFailure !is Exception
+            val primaryPropagates = first is ProcessCanceledException || first !is Exception
+            if (exceptionalCleanup && !primaryPropagates) {
+                if (first !== cleanupFailure) cleanupFailure.addSuppressed(first)
+                throw cleanupFailure
+            }
             if (first !== cleanupFailure) first.addSuppressed(cleanupFailure)
         }
     }

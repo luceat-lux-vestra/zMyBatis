@@ -146,6 +146,7 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         } finally {
             try {
                 if (started) {
+                    val stopRequestedAt = Instant.now()
                     try {
                         command(jcmd, commandLog, "JFR.stop", "name=$recordingName", diagnosticPath("filename", recording))
                         check(Files.isRegularFile(recording) && Files.size(recording) > 0) {
@@ -161,7 +162,7 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                         }
                         throw collectionFailure
                     }
-                    report(recording)
+                    report(recording, stopRequestedAt)
                 } else if (startAttempted) {
                     // The attach client may time out after the VM created the recording.
                     stopWithoutDump(jcmd, commandLog, recordingName)
@@ -337,21 +338,24 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         }
     }
 
-    private fun report(file: Path) {
+    private fun report(file: Path, stopRequestedAt: Instant) {
         val writes = mutableMapOf<String, Int>()
         val requests = mutableMapOf<String, Int>()
         val globalSaveMethods = setOf("saveAllDocuments", "saveAllDocumentsLater", "saveDocumentsInBackgroundWriteAction")
         val controlled = phases.singleOrNull { it.name == "controlled_edit" }
         val calibration = phases.singleOrNull { it.name == "explicit_save_control" }
         val defaultExecution = phases.singleOrNull { it.name == "default_execution" }
+        // Recording stops before fixture cleanup. Include the retained tail
+        // after the last editor snapshot, rather than mislabel late writes as
+        // not exercised. No events from the subsequent explicit cleanup save.
         fun inDefaultWindow(event: RecordedEvent): Boolean =
-            defaultExecution != null && !event.endTime.isBefore(defaultExecution.begin) &&
-                !event.startTime.isAfter(defaultExecution.end)
+            defaultExecution != null && !event.endTime.isBefore(defaultExecution.begin)
         var defaultPlatformSaves = 0
         var defaultUnclassifiedSaves = 0
         var defaultAmbiguousSaves = 0
         var defaultForcedSaves = 0
         var defaultExactWrites = 0
+        var defaultTailWrites = 0
         var defaultAttributedWrites = 0
         var defaultUnattributedWrites = 0
         var defaultExecutionWrites = 0
@@ -410,6 +414,9 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
                         if (inControlledWindow(event)) exactWritesBeforeCalibration++
                         if (inDefaultWindow(event)) {
                             defaultExactWrites++
+                            if (defaultExecution != null && event.startTime.isAfter(defaultExecution.end)) {
+                                defaultTailWrites++
+                            }
                             // Attribute the individual write, never the phase.
                             // Known asynchronous VFS stacks lack request origin.
                             when (saveOrigin(event)) {
@@ -434,7 +441,8 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         check(defaultExecution != null && calibration.end.isBefore(defaultExecution.begin)) {
             "default-policy observation not reached after controlled calibration"
         }
-        verifyRetainedWindow(file, controlled.begin, defaultExecution.end)
+        check(!stopRequestedAt.isBefore(defaultExecution.end)) { "invalid recording stop boundary" }
+        verifyRetainedWindow(file, controlled.begin, stopRequestedAt)
         println("ZMYBATIS_SAVE_PROBE calibration_save_all_count=$calibrationSaveAllCount")
         check(calibrationSaveAllCount > 0 && (writes[calibration.name] ?: 0) > 0) {
             "exact-path calibration unverified: fixture content change alone is insufficient; " +
@@ -447,7 +455,8 @@ internal class MapperSaveTrace(wrapperPid: String, mapper: Path, configDir: Path
         // but absence of their events is not independently calibrated.
         println("ZMYBATIS_SAVE_PROBE calibrated_preservation=verified calibrated_method=saveAllDocuments")
         println("ZMYBATIS_SAVE_PROBE default_platform_saves=$defaultPlatformSaves default_forced_saves=$defaultForcedSaves " +
-            "default_unclassified_saves=$defaultUnclassifiedSaves default_exact_writes=$defaultExactWrites")
+            "default_unclassified_saves=$defaultUnclassifiedSaves default_exact_writes=$defaultExactWrites " +
+            "default_tail_writes=$defaultTailWrites")
         check(defaultForcedSaves == 0 && defaultUnclassifiedSaves == 0 && defaultExecutionWrites == 0) {
             "execution-origin or unclassified save method, or execution-origin write, during default-policy window"
         }

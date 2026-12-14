@@ -247,6 +247,46 @@ class NativeConsoleBinaryAdmissionProbeTest {
         )
     }
 
+    /**
+     * Candidate target-drift guard discovery only. Do not invoke SDK members
+     * or treat presence of a public signature as a runtime/semantic guarantee.
+     */
+    @Test
+    fun inventoryConsoleTargetObservationSurface() = NativeConsoleBinaryDiagnostics.withInspector { inspector ->
+        val owner = JdbcConsole::class.java
+        for (name in listOf("getSession", "getSearchPath")) {
+            val candidates = owner.methods.filter {
+                it.name == name && it.parameterCount == 0 && !it.isBridge && !it.isSynthetic
+            }
+            if (candidates.size != 1) {
+                println("ZMYBATIS_592_TARGET member=$name public_candidates=" + candidates.size +
+                    " admission=unverified")
+                continue
+            }
+            val method = candidates.single()
+            val declaring = method.declaringClass
+            val signatureTypes = listOf(declaring, method.returnType, owner).distinct()
+            val restrictions = mutableSetOf<String>()
+            for (type in signatureTypes) {
+                val view = checkNotNull(inspector.inspect(type, type.name, true))
+                val pkg = inspector.inspect(type, type.packageName + ".package-info", false)
+                if (!Modifier.isPublic(type.modifiers)) restrictions.add(type.name + ":nonpublic")
+                restricted(view.classAnnotations() + pkg?.classAnnotations().orEmpty()).forEach {
+                    restrictions.add(type.name + ":" + it)
+                }
+            }
+            val view = checkNotNull(inspector.inspect(declaring, declaring.name, true))
+            val descriptor = NativeConsoleBinaryDiagnostics.methodDescriptor(method)
+            restricted(view.memberAnnotations(method.name, descriptor)).forEach {
+                restrictions.add(method.name + ":" + it)
+            }
+            println("ZMYBATIS_592_TARGET member=$name declaring=" + declaring.name +
+                " descriptor=$descriptor restrictions=" + restrictions.sorted() +
+                " equality_declaring=" + method.returnType.getMethod("equals", Any::class.java).declaringClass.name +
+                " semantics=unverified")
+        }
+    }
+
     @Test
     fun inventoryPinnedNativeDispatchBinaryMetadata() = NativeConsoleBinaryDiagnostics.withInspector { inspector ->
         val statementType = ScriptModel::class.java.declaredClasses.single { it.simpleName == "StatementIt" }

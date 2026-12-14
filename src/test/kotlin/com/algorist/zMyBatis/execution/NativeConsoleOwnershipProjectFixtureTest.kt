@@ -113,6 +113,53 @@ class NativeConsoleOwnershipProjectFixtureTest : LightJavaCodeInsightFixtureTest
         assertEquals(listOf(editorFailure, leaseFailure), cancellation.suppressed.toList())
     }
 
+    fun testExceptionalCleanupSupersedesOrdinaryFailureAndStillReleasesLease() {
+        for (exceptional in listOf(ProcessCanceledException(), AssertionError("synthetic fatal cleanup"))) {
+            val calls = mutableListOf<String>()
+            val ordinary = IllegalStateException("synthetic refusal callback failure")
+            val outer = IllegalArgumentException("synthetic lease cleanup failure")
+            val result = runCatching {
+                withNativeExecutionCleanup({
+                    calls.add("lease")
+                    throw outer
+                }) {
+                    withNativeExecutionCleanup({
+                        calls.add("editor")
+                        throw exceptional
+                    }) {
+                        withNativeExecutionCleanup({ calls.add("listener") }) {
+                            calls.add("callback")
+                            throw ordinary
+                        }
+                    }
+                }
+            }
+            assertSame(exceptional, result.exceptionOrNull())
+            assertEquals(listOf("callback", "listener", "editor", "lease"), calls)
+            assertEquals(listOf(ordinary, outer), exceptional.suppressed.toList())
+        }
+    }
+
+    fun testOrdinaryCleanupRetainsOrdinaryPrimaryAndStandaloneFailurePropagates() {
+        val primary = IllegalStateException("synthetic primary")
+        val cleanup = IllegalArgumentException("synthetic cleanup")
+        assertSame(primary, runCatching {
+            withNativeExecutionCleanup({ throw cleanup }) { throw primary }
+        }.exceptionOrNull())
+        assertEquals(listOf(cleanup), primary.suppressed.toList())
+
+        val cancellation = ProcessCanceledException()
+        assertSame(cancellation, runCatching {
+            withNativeExecutionCleanup({ throw cancellation }) { Unit }
+        }.exceptionOrNull())
+
+        val shared = IllegalStateException("synthetic same throwable")
+        assertSame(shared, runCatching {
+            withNativeExecutionCleanup({ throw shared }) { throw shared }
+        }.exceptionOrNull())
+        assertTrue(shared.suppressed.isEmpty())
+    }
+
     fun testNestedCleanupAlsoRunsAfterNormalAndEarlyReturn() {
         val calls = mutableListOf<String>()
         fun execute(refuse: Boolean) {
