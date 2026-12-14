@@ -163,8 +163,9 @@ schema A/B/A journey and complete multi-statement script execution; neither can
 be omitted merely because the Gradle task exits successfully. The restart lane additionally
 requires the real PostgreSQL console post-preflight invalidation case (six named cases total).
 The case exercises the existing authority callback after successful native preflight,
-requires no dispatch callback, restored document/editor/lease ownership, and an unchanged
-independent server sequence before and after console disposal. It does not prove an in-flight
+requires no dispatch callback, restored document and lease ownership, disposal of the exact
+invocation-owned transient editor, disposal of any SDK-created document editors at console
+close, and an unchanged independent server sequence before and after console disposal. It does not prove an in-flight
 query's terminal lifecycle or inject a schema change inside the SDK preflight.
 The restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
