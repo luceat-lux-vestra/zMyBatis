@@ -259,7 +259,7 @@ class NativeConsoleBinaryAdmissionProbeTest {
                 it.name == name && it.parameterCount == 0 && !it.isBridge && !it.isSynthetic
             }
             if (candidates.size != 1) {
-                println("ZMYBATIS_592_TARGET member=$name public_candidates=" + candidates.size +
+                println("ZMYBATIS_592_BINARY target_inventory member=$name public_candidates=" + candidates.size +
                     " admission=unverified")
                 continue
             }
@@ -286,7 +286,7 @@ class NativeConsoleBinaryAdmissionProbeTest {
             val equalityDeclarations = method.returnType.methods.filter {
                 it.name == "equals" && it.parameterTypes.toList() == listOf(Any::class.java)
             }.map { it.declaringClass.name }.distinct().sorted()
-            println("ZMYBATIS_592_TARGET member=$name declaring=" + declaring.name +
+            println("ZMYBATIS_592_BINARY target_inventory member=$name declaring=" + declaring.name +
                 " descriptor=$descriptor restrictions=" + restrictions.sorted() +
                 " return_interface=" + method.returnType.isInterface +
                 " equality_declarations=" + equalityDeclarations +

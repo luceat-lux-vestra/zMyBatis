@@ -1,0 +1,81 @@
+name: Native console diagnostic
+
+# Manual feedback only; never a producer of Merge Gate or release evidence.
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: 'Full commit SHA containing the native-console diagnostic tests'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
+  nativeConsoleDiagnostic:
+    name: Native console diagnostic (not merge evidence)
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Validate diagnostic request
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/diagnostic/* ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$CANDIDATE_SHA" = "$GITHUB_SHA"
+
+      - name: Fetch exact diagnostic source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup current Java LTS
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+
+      - name: Run exact native console diagnostic tests
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
+          test "$java_target" = "$EXPECTED_JAVA_MAJOR"
+          printf 'Diagnostic only: workflow=%s tested_commit=%s java=%s\n' "$GITHUB_SHA" "$EXPECTED_SHA" "$java_target"
+          rm -rf build/test-results/test
+          ./gradlew :test --rerun \
+            --tests 'com.algorist.zMyBatis.execution.NativeConsoleBinaryAdmissionProbeTest' \
+            --tests 'com.algorist.zMyBatis.execution.NativeConsoleSelectionDifferentialProbeTest' \
+            --console=plain 2>&1 | tee diagnostic.log
+          if grep -Eq 'AsyncLog\.log|Worker exited due to exception|TestLoggerAssertionError|IllegalStateException: Check failed' diagnostic.log; then
+            echo "::error::Hidden IntelliJ test-harness failure detected"
+            exit 1
+          fi
+
+      - name: Require actual diagnostic test evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/workflow-policy/verify_runtime_test_results.py diagnostic
