@@ -49,7 +49,20 @@ internal fun Driver.executeSchemaJourney(data: SchemaJourneyData) {
     val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(singleProject())
     val source = facade.getDataSources().single()
     val sourceId = checkNotNull(cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class).getUniqueId())
-    val schemas = utility(FixtureDasUtil::class).getSchemas(source).toList().map { it.getName() }
+    // Schema DDL belongs to this claim only. Refresh the existing datasource
+    // with the same native introspection API used by ordinary fixture setup.
+    val delegate = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
+    val loader = utility(FixtureLoaderContextUtility::class).selectGeneralTask(singleProject(), delegate)
+    checkNotNull(utility(FixtureDataSourceIntrospection::class).performAutoIntrospection(loader, true)) {
+        "schema journey introspection must return its SyncResult"
+    }
+    val schemas = waitFor("schema journey live model exposes both owned schemas", timeout = 3.minutes,
+        getter = {
+            val current = facade.getDataSources().single()
+            assertEquals(sourceId, cast(checkNotNull(current.getDelegateDataSource()), FixtureLocalDataSource::class).getUniqueId())
+            utility(FixtureDasUtil::class).getSchemas(current).toList().map { it.getName() }
+        },
+        checker = { names -> names.count { it == data.schemaA } == 1 && names.count { it == data.schemaB } == 1 })
     assertEquals(1, schemas.count { it == data.schemaA }, "fixture schema A not exposed by live Database Tools model")
     assertEquals(1, schemas.count { it == data.schemaB }, "fixture schema B not exposed by live Database Tools model")
     println("ZMYBATIS_592_SCHEMA live_schemas=verified datasource=single")
@@ -74,9 +87,9 @@ internal fun Driver.executeSchemaJourney(data: SchemaJourneyData) {
         list.setFocus()
         list.keyboard { right() }
         waitFor("schema journey explicit schema $phase", timeout = 3.minutes) {
-            ui.popups().list().lastOrNull()?.hasText(expectedSchema) == true
+            ui.popups().list().any { it.hasText(expectedSchema) }
         }
-        ui.popups().list().last().waitOneText(expectedSchema).click()
+        ui.popups().list().single { it.hasText(expectedSchema) }.waitOneText(expectedSchema).click()
         ui.dialog(title = "zMyBatis — SQL Preview") {
             assertEquals(schemaSql(phase), textArea().text.trim(), "approved SQL differs")
             button("Execute").click()

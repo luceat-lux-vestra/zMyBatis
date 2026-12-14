@@ -36,6 +36,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.testFramework.LightVirtualFile
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal sealed interface DatabaseToolsConsoleAcquisitionFailure {
@@ -77,8 +78,8 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
 
     // #592 SCHEMA EXPERIMENT ONLY. Witness exact reference identity at the
     // dispatch boundary for the three synthetic fixture queries. Never ship.
-    private var schemaProbeConsole: JdbcConsole? = null
-    private var schemaProbeSession: Any? = null
+    private var schemaProbeConsole: WeakReference<JdbcConsole>? = null
+    private var schemaProbeSession: WeakReference<Any>? = null
 
     private fun observeSchemaProbe(sql: String, console: JdbcConsole) {
         val phase = when {
@@ -89,11 +90,11 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         }
         val session = console.session
         if (phase == "a1") {
-            schemaProbeConsole = console
-            schemaProbeSession = session
+            schemaProbeConsole = WeakReference(console)
+            schemaProbeSession = session?.let { WeakReference<Any>(it) }
         }
-        val sameConsole = schemaProbeConsole === console
-        val sameSession = session != null && schemaProbeSession === session
+        val sameConsole = schemaProbeConsole?.get() === console
+        val sameSession = session != null && schemaProbeSession?.get() === session
         LOG.info("ZMYBATIS_592_SCHEMA_DISPATCH phase=$phase same_console=$sameConsole same_session=$sameSession")
         if (phase == "a2") {
             schemaProbeConsole = null

@@ -493,7 +493,6 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private lateinit var largeZeroProbe: PostgreSqlExecutionProbe
     private lateinit var largeBoundProbe: PostgreSqlExecutionProbe
     private var generatedMapperCount = 0
-    private lateinit var schemaJourney: SchemaJourneyData
 
     @BeforeAll
     fun startSharedFixture(@TempDir tempDir: Path) {
@@ -505,7 +504,6 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         fixture.start(tempDir, largeProjectDir) { projectDir ->
             writeDirectJavaProviderMapper(projectDir)
             writeCustomerJourneyMapper(projectDir)
-            schemaJourney = fixture.createSchemaData()
             writeSchemaJourneyMappers(projectDir)
             popupZeroProbe = fixture.probe()
             popupBoundProbe = fixture.probe()
@@ -1131,7 +1129,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         fixture.claim("schema_session_switch", preview = true, afterClose = {
             assertSchemaJourneyDispatchIdentity(fixture.configDir)
         }) {
-            executeSchemaJourney(schemaJourney)
+            executeSchemaJourney(fixture.createSchemaData())
         }
     }
 

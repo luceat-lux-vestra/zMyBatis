@@ -305,8 +305,10 @@ internal class SchemaJourneyData private constructor(val schemaA: String, val sc
         )
 
         fun create(): SchemaJourneyData {
-            val stem = "zmb592_" + UUID.randomUUID().toString().replace("-", "")
-            val result = SchemaJourneyData(stem + "_a", stem + "_b")
+            // Action-group presentation treats underscores as mnemonic markers.
+            // Use alphanumeric fixture identifiers so display and server names agree.
+            val stem = "zmb592" + UUID.randomUUID().toString().replace("-", "")
+            val result = SchemaJourneyData(stem + "a", stem + "b")
             connect().use { connection ->
                 connection.autoCommit = false
                 connection.createStatement().use { statement ->

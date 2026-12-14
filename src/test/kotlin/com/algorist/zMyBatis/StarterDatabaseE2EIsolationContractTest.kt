@@ -332,10 +332,10 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         val build = source("build.gradle.kts")
         assertTrue(
-            "one ordinary cohort retains eleven independent JUnit claims over one lifecycle",
+            "one ordinary cohort retains twelve independent JUnit claims over one lifecycle",
             shared.contains("@TestInstance(TestInstance.Lifecycle.PER_CLASS)") &&
                 shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
-                countTestAnnotations(shared) == 11 &&
+                countTestAnnotations(shared) == 12 &&
                 !shared.contains("class ZMyBatisSharedApprovalE2ETest") &&
                 shared.split("fixture.start(tempDir, largeProjectDir)").size - 1 == 1 &&
                 shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 1 &&
@@ -373,7 +373,8 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("@Order(4)\n    fun registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql()") &&
                 shared.contains("@Order(9)\n    fun editorPopupMenuPreservesMapperContextForZeroAndBoundExecution()") &&
                 shared.contains("@Order(10)\n    fun savedCustomerMapperExecutesRepeatedlyWithoutChangingEditor()") &&
-                shared.contains("@Order(11)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
+                shared.contains("@Order(11)\n    fun registeredActionSwitchesSchemasOnSameNativeSession()") &&
+                shared.contains("@Order(12)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
                 shared.contains("check(dataSourceId == null)") &&
                 shared.contains("no-datasource claim must observe the real default setting") &&
                 shared.contains("fresh project must not inherit any datasource") &&
@@ -424,7 +425,10 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("check(preview != null || requiredProbes.isEmpty())") &&
                 shared.contains("requiredProbes.forEach { it.provision() }") &&
                 shared.indexOf("failedClaim?.let { previous ->") in 0 until shared.indexOf("requiredProbes.forEach { it.provision() }") &&
-                probeFixture.contains("if (!provisioned) return"),
+                probeFixture.contains("if (!provisioned) return") &&
+                !shared.substringAfter("fun startSharedFixture(").substringBefore("@Test").contains("createSchemaData()") &&
+                shared.substringAfter("fun registeredActionSwitchesSchemasOnSameNativeSession()").substringBefore("@Test")
+                    .contains("executeSchemaJourney(fixture.createSchemaData())"),
         )
         assertTrue(
             "shared popup and large project require separate actual DB witnesses for both positive executions",
@@ -443,6 +447,7 @@ class StarterDatabaseE2EIsolationContractTest {
             "registeredActionReachesProductionFailClosedPath",
             "registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject",
             "registeredActionSelectsTargetDatabaseIdVariant",
+            "registeredActionSwitchesSchemasOnSameNativeSession",
             "registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql",
             "registeredMutationDeclarationForcesPreviewWhenSettingDisabled",
             "registeredRawInterpolationForcesPreviewWhenSettingDisabled",
