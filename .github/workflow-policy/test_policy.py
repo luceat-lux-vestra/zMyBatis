@@ -950,8 +950,8 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
                "required_tasks=(postgresMaterializationRuntimeTest integrationTest)",
                "for task in \"${required_tasks[@]}\"; do",
                "grep -Eq \"^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$\" e2e.log",
-               "root.get(\"name\") != name or not cases",
-               "(\"failures\", \"errors\", \"skipped\")",
+               "python3 .github/workflow-policy/verify_runtime_test_results.py \"$IDEA_LANE\"",
+               "rm -rf build/test-results/integrationTest build/test-results/postgresMaterializationRuntimeTest",
                "name: e2e-artifact-identity-${{ matrix.lane }}",
                "name: e2e-failure-diagnostics-${{ matrix.lane }}",
                "echo \"idea_lane=$IDEA_LANE\"",
@@ -1017,6 +1017,9 @@ def main() -> int:
     failures: list[str] = []
     check_local_policy(failures)
     check_main_e2e_cache_seed(failures)
+    expect("runtime result verifier rejects incomplete or failed proof",
+           run(["python3", str(POLICY_DIR / "verify_runtime_test_results.py"), "--self-test"]) == 0,
+           failures)
     check_dependency_submission_main_scope(failures)
     qualify_scanners = "--qualify-scanners" in sys.argv[1:]
     check_actionlint(failures, qualify_scanners)

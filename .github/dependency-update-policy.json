@@ -12,6 +12,7 @@
         ".github/workflows/codeql.yml",
         ".github/workflows/dependency-submission.yml",
         ".github/workflows/e2e.yml",
+        ".github/workflows/native-console-diagnostic.yml",
         ".github/workflows/qodana-full.yml"
       ],
       "strategy": "UPDATE_PR",
@@ -31,6 +32,7 @@
         ".github/workflows/codeql.yml",
         ".github/workflows/dependency-submission.yml",
         ".github/workflows/e2e.yml",
+        ".github/workflows/native-console-diagnostic.yml",
         ".github/workflows/e2e-main.yml",
         ".github/workflows/qodana-full.yml",
         ".github/workflows/release.yml",

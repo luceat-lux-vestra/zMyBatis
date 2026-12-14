@@ -221,49 +221,15 @@ jobs:
               ;;
             *) echo "::error::Unknown IDEA lane"; exit 1 ;;
           esac
+          rm -rf build/test-results/integrationTest build/test-results/postgresMaterializationRuntimeTest
           ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true --console=plain \
             "${tasks[@]}" --stacktrace \
             2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
           for task in "${required_tasks[@]}"; do
             grep -Eq "^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$" e2e.log
           done
-          # A successful task alone must not hide an empty or skipped class.
-          python3 - "$test_class" <<'PY'
-          from pathlib import Path
-          import sys
-          import xml.etree.ElementTree as ET
-
-          name = sys.argv[1]
-          reports = list(Path("build/test-results/integrationTest").glob("TEST-*.xml"))
-          if len(reports) != 1:
-              raise SystemExit("Expected exactly one selected IDEA class report")
-          root = ET.parse(reports[0]).getroot()
-          cases = root.findall("testcase")
-          if (root.tag != "testsuite" or root.get("name") != name or not cases
-                  or int(root.get("tests", "0")) != len(cases)
-                  or any(int(root.get(key, "0")) for key in ("failures", "errors", "skipped"))
-                  or any(case.get("classname") != name
-                         or any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
-                         for case in cases)):
-              raise SystemExit("Selected IDEA class did not fully pass")
-          print(f"IDEA_LANE_PASS class={name} cases={len(cases)}")
-          PY
-
-      - name: Surface real-database IDE diagnostics
-        if: ${{ failure() && github.event_name != 'push' }}
-        shell: bash
-        run: |
-          set -uo pipefail
-          mapfile -t logs < <(find out/ide-tests/tests -type f \( -path '*/sharedPostgreSqlOrdinary/log/idea.log' \) -print 2>/dev/null)
-          if [[ ${#logs[@]} -eq 0 ]]; then
-            echo "::warning::No real-database/PostgreSQL idea.log found"
-            exit 0
-          fi
-
-          for log in "${logs[@]}"; do
-            echo "===== $log ====="
-            grep -E -i 'zMyBatis|com[.]algorist[.]zMyBatis|org[.]h2|jdbc:h2|org[.]postgresql|jdbc:postgresql|SQLException|SQLState|JDBC|JdbcConsole|DatabaseDriver|DataSource|connection|driver|Query History' "$log" | tail -n 900 || true
-          done
+          # Check the named required scenarios, not merely a nonempty report.
+          python3 .github/workflow-policy/verify_runtime_test_results.py "$IDEA_LANE"
 
       - name: Upload E2E artifact identity
         if: ${{ always() && github.event_name != 'push' }}
@@ -297,6 +263,22 @@ jobs:
                       if value in data:
                           path.write_bytes(data.replace(value, b"*" * len(value)))
           PY
+
+      - name: Surface real-database IDE diagnostics
+        if: ${{ failure() && github.event_name != 'push' && steps.redact-restart-diagnostics.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          mapfile -t logs < <(find out/ide-tests/tests -type f \( -path '*/log/idea.log' \) -print 2>/dev/null)
+          if [[ ${#logs[@]} -eq 0 ]]; then
+            echo "::warning::No IDE log produced by this isolated lane"
+            exit 0
+          fi
+
+          for log in "${logs[@]}"; do
+            echo "===== $log ====="
+            grep -E -i 'zMyBatis|com[.]algorist[.]zMyBatis|org[.]h2|jdbc:h2|org[.]postgresql|jdbc:postgresql|SQLException|SQLState|JDBC|JdbcConsole|DatabaseDriver|DataSource|connection|driver|Query History' "$log" | tail -n 900 || true
+          done
 
       - name: Upload E2E failure diagnostics
         if: ${{ failure() && github.event_name != 'push' && steps.redact-restart-diagnostics.outcome == 'success' }}

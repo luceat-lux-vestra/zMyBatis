@@ -162,8 +162,9 @@ the restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
 class retains both deliberate launches and the strict theme reporter. Never
 split the ordered ordinary methods across processes. Both lanes use task-local
-`--rerun`, require actual successful task timing and a nonempty passing JUnit
-report for the selected complete class. Each PR lane downloads the same exact
+`--rerun`, require actual successful task timing and every named baseline
+case exactly once in passing JUnit reports, including native materialization.
+Additional passing cases in the selected classes are allowed. Each PR lane downloads the same exact
 Build ZIP and validates its manifest and hash; both lanes and DataGrip must
 succeed for the reusable workflow to succeed. The restart lane uses its own
 disposable PostgreSQL service, config and activation seed; no state is shared
@@ -213,9 +214,10 @@ For interim #592 SDK binary/selection diagnostics, use the manual-only
 workflow and tests, with the full branch-head SHA. Keep this branch without an
 open PR for intermediate runs; preserve existing frozen experiment PRs.
 The workflow requires the dispatched branch SHA to equal the requested SHA,
-checks out that exact commit, resolves current Java LTS,
+checks out the event SHA directly (not the input), resolves current Java LTS,
 uses a read-only Gradle cache, runs both named headless test classes, and requires
-the five baseline cases to actually pass. It never launches Starter, publishes a
+the five baseline cases to actually pass, including checking captured test output
+for hidden harness failures. It never launches Starter, publishes a
 plugin, or emits Merge Gate. It is not an alternate path to merge or release.
 
 After the workflow is adopted on main, dispatch with:

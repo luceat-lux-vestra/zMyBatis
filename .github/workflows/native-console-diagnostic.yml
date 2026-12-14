@@ -25,7 +25,6 @@ jobs:
       contents: read
     steps:
       - name: Validate diagnostic request
-        id: request
         env:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         shell: bash
@@ -34,12 +33,11 @@ jobs:
           [[ "$GITHUB_REF" == refs/heads/diagnostic/* ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$CANDIDATE_SHA" = "$GITHUB_SHA"
-          printf 'sha=%s\n' "$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Fetch exact diagnostic source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ steps.request.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Setup current Java LTS
@@ -56,7 +54,7 @@ jobs:
 
       - name: Run exact native console diagnostic tests
         env:
-          EXPECTED_SHA: ${{ steps.request.outputs.sha }}
+          EXPECTED_SHA: ${{ github.sha }}
           EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
         shell: bash
         run: |
@@ -80,38 +78,4 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-
-          package = "com.algorist.zMyBatis.execution."
-          expected = {
-              package + "NativeConsoleBinaryAdmissionProbeTest": {
-                  "inventoryPinnedNativeDispatchBinaryMetadata",
-                  "wrapperControlFlowRejectsUnrecognizedPrologue",
-                  "detectsIndependentSignatureAttributesAndExcludesCodeAnnotations",
-              },
-              package + "NativeConsoleSelectionDifferentialProbeTest": {
-                  "testExplicitSingleStatementSelectionMatchesWrapperConsumer",
-                  "testSameRangeDifferentModelIsRejected",
-              },
-          }
-          seen = {name: set() for name in expected}
-          for report in Path("build/test-results/test").glob("TEST-*.xml"):
-              root = ET.parse(report).getroot()
-              if root.tag != "testsuite":
-                  raise SystemExit("Unexpected diagnostic report format")
-              for key in ("failures", "errors", "skipped"):
-                  if int(root.attrib.get(key, "0")) != 0:
-                      raise SystemExit("Diagnostic report contains non-passing tests")
-              for case in root.findall("testcase"):
-                  name = case.attrib.get("classname")
-                  method = case.attrib["name"].removesuffix("()")
-                  if (name not in seen or method in seen[name]
-                          or any(child.tag not in {"system-out", "system-err"} for child in case)):
-                      raise SystemExit("Unexpected, duplicate, or non-passing diagnostic case")
-                  seen[name].add(method)
-          if any(not methods <= seen[name] for name, methods in expected.items()):
-              raise SystemExit("Required diagnostic test evidence missing")
-          print("DIAGNOSTIC_ONLY PASS: all required native-console cases executed")
-          PY
+          python3 .github/workflow-policy/verify_runtime_test_results.py diagnostic
