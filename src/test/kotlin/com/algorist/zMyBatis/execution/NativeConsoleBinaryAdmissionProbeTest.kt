@@ -5,6 +5,7 @@ import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.JdbcConsoleProvider
 import com.intellij.database.script.ScriptModel
 import com.intellij.database.settings.DatabaseSettings
+import com.intellij.database.util.SearchPath
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiDocumentManager
@@ -297,7 +298,13 @@ class NativeConsoleBinaryAdmissionProbeTest {
     @Test
     fun inventoryPinnedNativeDispatchBinaryMetadata() = NativeConsoleBinaryDiagnostics.withInspector { inspector ->
         val statementType = ScriptModel::class.java.declaredClasses.single { it.simpleName == "StatementIt" }
-        val direct = listOf(
+        val targetGetters = listOf("getSession", "getSearchPath").map { name ->
+            JdbcConsole::class.java.methods.single {
+                it.name == name && it.parameterCount == 0 && !it.isBridge && !it.isSynthetic
+            }
+        }
+        val direct = targetGetters + listOf(
+            NativeConsoleBinaryDiagnostics.exactMethod(SearchPath::class.java, "equals", "java.lang.Object"),
             NativeConsoleBinaryDiagnostics.exactMethod(ScriptModel::class.java, "getTextRange"),
             NativeConsoleBinaryDiagnostics.exactMethod(ScriptModel::class.java, "statements"),
             NativeConsoleBinaryDiagnostics.exactMethod(statementType, "rangeOffset"),

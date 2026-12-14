@@ -444,6 +444,31 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             throw fatal
         }
 
+    /**
+     * Capture the selected native client after acquisition. Re-read the SDK
+     * target at every delivery boundary, including after native preflight.
+     * This fences IDE-side session/path drift, not remote connection state.
+     */
+    fun approvedTargetCheck(
+        console: JdbcConsole,
+        schema: DasNamespace,
+        approvedName: String,
+    ): () -> Boolean {
+        val approvedSession = if (console.isValid) console.session else null
+        val approvedKind = DasUtil.getKind(schema)
+        return {
+            val matches = console.isValid && approvedSession != null &&
+                nativeTargetMatches(
+                    approvedSession,
+                    SearchPath.of(ObjectPath.create(approvedName, approvedKind)),
+                    console.session,
+                    console.searchPath,
+                )
+            if (!matches) LOG.warn("zMyBatis: native delivery revalidation refused (reason=console-target-drift)")
+            matches
+        }
+    }
+
     fun executeSql(
         console: JdbcConsole,
         sql: String,
@@ -701,7 +726,8 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                     restoreAfterMutation()
                     return refuse(DatabaseToolsSqlExecutionFailure.NativeScriptUnsupported)
                 }
-                // The selected schema was applied by console acquisition.
+                // Post-preflight delivery revalidation includes the approved
+                // native target, before the final model and ownership checks.
                 LOG.info("zMyBatis: dispatching approved native script")
                 // Once native invocation begins, the SDK may own an asynchronous
                 // request even if it throws. Do not rewrite its input document.
@@ -728,6 +754,17 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         }
     }
 }
+
+/**
+ * Native session identity is referential, never an equals() comparison.
+ * The expected path is built independently from the approved schema.
+ */
+internal fun <P : Any> nativeTargetMatches(
+    approvedSession: Any,
+    approvedPath: P,
+    currentSession: Any?,
+    currentPath: P?,
+): Boolean = currentSession === approvedSession && currentPath == approvedPath
 
 /** Admit only the complete approved native model; never choose a partial script. */
 internal fun isApprovedNativeScript(

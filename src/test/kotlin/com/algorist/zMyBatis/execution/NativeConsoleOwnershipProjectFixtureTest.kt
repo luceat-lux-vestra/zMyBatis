@@ -10,6 +10,21 @@ import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
 class NativeConsoleOwnershipProjectFixtureTest : LightJavaCodeInsightFixtureTestCase() {
     private fun document() = requireNotNull(myFixture.configureByText("OwnershipProbe.sql", "SELECT 0").viewProvider.document)
 
+    fun testNativeTargetFenceRequiresReferenceIdentityAndExactPathValue() {
+        // Synthetic boundary values exercise the shipping comparison, not a
+        // claim about real Database Tools SearchPath or remote schema semantics.
+        data class Session(val id: Int)
+        data class Path(val names: List<String>)
+        val approved = Session(1)
+        val approvedPath = Path(listOf("a", "b"))
+        assertTrue(nativeTargetMatches(approved, approvedPath, approved, Path(listOf("a", "b"))))
+        assertFalse(nativeTargetMatches(approved, approvedPath, Session(1), approvedPath))
+        assertFalse(nativeTargetMatches(approved, approvedPath, approved, Path(listOf("b", "a"))))
+        assertFalse(nativeTargetMatches(approved, approvedPath, approved, Path(listOf("b"))))
+        assertFalse(nativeTargetMatches(approved, approvedPath, null, approvedPath))
+        assertFalse(nativeTargetMatches(approved, approvedPath, approved, null))
+    }
+
     fun testOwnedMutationCanBeRestored() {
         val doc = document()
         WriteCommandAction.runWriteCommandAction(project) { doc.setText("SELECT 1") }
