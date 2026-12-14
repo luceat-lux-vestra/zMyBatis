@@ -1,0 +1,102 @@
+name: Research - combined integration compile cache prime (596)
+on:
+  push:
+    branches: ['exp/596-combined-integration-prime']
+    paths: ['.github/workflows/research-596-combined-integration-prime.yml']
+permissions:
+  contents: read
+env:
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+jobs:
+  compile:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [separate, combined]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f778f66ea16cd60b03b6694eb43e649409a30244
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: zulu
+          java-version: '25'
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          cache-read-only: true
+      - name: Prime existing tasks and integration Kotlin compilation
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = f778f66ea16cd60b03b6694eb43e649409a30244
+          java -version
+          ./gradlew --version
+          dir="$RUNNER_TEMP/596-compile-proof"
+          mkdir "$dir"
+          common=(--no-daemon -Dorg.gradle.java.installations.fromEnv=JAVA_HOME --console=plain)
+          begin="$(date +%s%N)"
+          case "$VARIANT" in
+            separate)
+              ./gradlew "${common[@]}" buildPlugin :mybatis-engine:compileKotlin 2>&1 | tee "$dir/prime.log"
+              echo "EXISTING_PRIME_MS=$((($(date +%s%N)-begin)/1000000))"
+              extra="$(date +%s%N)"
+              ./gradlew "${common[@]}" compileIntegrationTestKotlin 2>&1 | tee "$dir/seed.log"
+              echo "ADDITIONAL_SEED_MS=$((($(date +%s%N)-extra)/1000000))"
+              ;;
+            combined)
+              ./gradlew "${common[@]}" buildPlugin :mybatis-engine:compileKotlin compileIntegrationTestKotlin 2>&1 | tee "$dir/seed.log"
+              ;;
+            *) exit 1 ;;
+          esac
+          echo "TOTAL_PRIME_MS=$((($(date +%s%N)-begin)/1000000))"
+      - name: Verify clean-project replay and class manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/596-compile-proof"
+          test -d "$dir"
+          classes=build/classes/kotlin/integrationTest
+          manifest() {
+            local out="$1"
+            test -d "$classes"
+            (
+              cd "$classes"
+              find . -type f -print0 | sort -z | xargs -0 -r sha256sum
+            ) > "$out"
+            test -s "$out"
+            grep -q '\.class$' "$out"
+            echo "CLASS_FILES=$(grep -c '\.class$' "$out")"
+          }
+          grep -E '^> Task :compileIntegrationTestKotlin( FROM-CACHE| UP-TO-DATE)?$' "$dir/seed.log"
+          manifest "$dir/seed.sha256"
+          # Simulate a clean project on a runner with the local Gradle User Home
+          # retained. No remote cache write or research artifact promotion.
+          rm -rf build core/build mybatis-engine/build .gradle .kotlin
+          test ! -e "$classes"
+          begin="$(date +%s%N)"
+          ./gradlew --no-daemon -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -PzmybatisE2eTaskTiming=true --console=plain compileIntegrationTestKotlin \
+            2>&1 | tee "$dir/replay.log"
+          echo "CLEAN_REPLAY_MS=$((($(date +%s%N)-begin)/1000000))"
+          grep -E '^ZMYBATIS_E2E_TASK task=:compileIntegrationTestKotlin outcome=[A-Z_]+ duration_ms=[0-9]+$' "$dir/replay.log"
+          manifest "$dir/replay.sha256"
+          cmp "$dir/seed.sha256" "$dir/replay.sha256"
+          grep -Eq '^> Task :compileIntegrationTestKotlin FROM-CACHE$' "$dir/replay.log"
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:compileIntegrationTestKotlin outcome=FROM_CACHE duration_ms=[0-9]+$' "$dir/replay.log"
+          test -z "$(git status --porcelain)"
+          echo "LOCAL_COMPILE_CACHE_REPLAY_PASS"
+      - name: Retain compile research logs and byte-level evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: integration-compile-prime-${{ matrix.variant }}
+          path: ${{ runner.temp }}/596-compile-proof
+          if-no-files-found: error
+          retention-days: 7
