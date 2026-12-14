@@ -84,6 +84,7 @@ internal object IdeaStarterFixture {
     fun starterContext(
         testName: String,
         projectDir: Path,
+        restoreActivationSeed: Boolean = true,
     ): IDETestContext {
         val context =
             Starter.newContext(
@@ -95,6 +96,8 @@ internal object IdeaStarterFixture {
                     ?.let { setLicense(it) }
                 PluginConfigurator(this).installPluginFromPath(pluginArchive)
             }
+
+        if (!restoreActivationSeed) return context
 
         val restoreStartedAtNanos = System.nanoTime()
         val seedKey = activationSeedConfigDir().resolve("idea.key")
@@ -154,18 +157,7 @@ internal object IdeaStarterFixture {
         // On 2026.2.3 activation dynamically reloads schemes; overlapping project startup races them.
         context.runIdeWithDriver(commandLine = ::startIdeWithoutProject, launchName = "activation")
             .useDriverAndCloseIde {
-                waitFor("application plugins initialized", timeout = 2.minutes) { arePluginsInitialized() }
-                if (!isPluginLoaded("com.intellij.modules.ultimate")) {
-                    waitFor("native trial action available", timeout = 2.minutes) {
-                        service(TrialStateServiceRemote::class).getTrialAvailable().getValue() == true
-                    }
-                    // The release's native action starts its normal trial without a project.
-                    // Register opens subscription management, which has no trial tab in 2026.2.3.
-                    invokeAction("StartTrial", now = false)
-                }
-                waitFor("Ultimate activation complete before project startup", timeout = 2.minutes) {
-                    isPluginLoaded("com.intellij.modules.ultimate") && arePluginsInitialized()
-                }
+                completeNativeActivation()
             }
         assertTrue(
             Files.isRegularFile(context.paths.configDir.resolve("idea.key")),
@@ -175,6 +167,21 @@ internal object IdeaStarterFixture {
         println(
             "ZMYBATIS_E2E_ACTIVATION config=${context.paths.configDir.fileName} duration_ms=$durationMs",
         )
+    }
+
+    fun Driver.completeNativeActivation() {
+        waitFor("application plugins initialized", timeout = 2.minutes) { arePluginsInitialized() }
+        if (!isPluginLoaded("com.intellij.modules.ultimate")) {
+            waitFor("native trial action available", timeout = 2.minutes) {
+                service(TrialStateServiceRemote::class).getTrialAvailable().getValue() == true
+            }
+            // The release's native action starts its normal trial without a project.
+            // Register opens subscription management, which has no trial tab in 2026.2.3.
+            invokeAction("StartTrial", now = false)
+        }
+        waitFor("Ultimate activation complete before project startup", timeout = 2.minutes) {
+            isPluginLoaded("com.intellij.modules.ultimate") && arePluginsInitialized()
+        }
     }
 
     fun Driver.assertLoadedZMyBatisCandidate() {

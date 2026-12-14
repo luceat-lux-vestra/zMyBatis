@@ -2,6 +2,7 @@ package com.algorist.zMyBatis.e2e
 
 import com.algorist.zMyBatis.e2e.IdeaStarterFixture.assertLoadedZMyBatisCandidate
 import com.algorist.zMyBatis.e2e.IdeaStarterFixture.copySampleProject
+import com.algorist.zMyBatis.e2e.IdeaStarterFixture.completeNativeActivation
 import com.algorist.zMyBatis.e2e.IdeaStarterFixture.starterContext
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
@@ -34,6 +35,7 @@ import com.intellij.ide.starter.junit5.TestCleanupListener
 import com.intellij.ide.starter.runner.IDECommandLine
 import com.intellij.ide.starter.runner.IDERunContext
 import com.intellij.ide.starter.runner.openTestCaseProject
+import com.intellij.ide.starter.runner.startIdeWithoutProject
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -113,7 +115,13 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
             }
             trustedProjects = setOf(projectDir, large)
             prepare(projectDir)
-            val context = starterContext(scenario, projectDir)
+            val singleProcess = when (System.getenv("ZMYBATIS_RESEARCH_ACTIVATION_MODE")) {
+                null, "baseline" -> false
+                "single" -> true
+                else -> error("Unknown activation research mode")
+            }
+            println("ZMYBATIS_E2E_ACTIVATION_RESEARCH mode=${if (singleProcess) "single" else "baseline"}")
+            val context = starterContext(scenario, projectDir, restoreActivationSeed = !singleProcess)
             configDir = context.paths.configDir
             val postgresJar = Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
             writePostgreSqlDatabaseToolsDriverFixture(configDir, postgresJar)
@@ -123,6 +131,22 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
             processId = started.process.id
             started.driver.withContext {
                 phase("driver_connected")
+                if (singleProcess) {
+                    val manager = service(ProjectManager::class)
+                    assertTrue(manager.getOpenProjects().isEmpty(), "activation must start without a project")
+                    completeNativeActivation()
+                    assertTrue(manager.getOpenProjects().isEmpty(), "activation must complete before opening the fixture")
+                    assertTrustedFixturePaths()
+                    phase("activation_complete")
+                    openProjectWithDeadline {
+                        checkNotNull(utility(SharedProjectUtilRemote::class).openOrImport(projectDir.toString(), null, false))
+                    }
+                    phase("initial_project_open_returned")
+                    waitFor("initial fixture is the sole open project", timeout = 2.minutes) {
+                        manager.getOpenProjects().map { Path.of(it.getBasePath()).toAbsolutePath().normalize() } == listOf(projectDir)
+                    }
+                    assertEquals(processId, started.process.id)
+                }
                 waitForIndicators(5.minutes)
                 phase("indicators_ready")
                 assertLoadedZMyBatisCandidate()
@@ -138,7 +162,11 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     private fun openTrustedFixtureProject(runContext: IDERunContext): IDECommandLine {
         // Starter initially trusts only its LocalProjectInfo path. Write at the
         // command-line boundary, after context initialization, just for this sandbox.
-        val command = openTestCaseProject(runContext)
+        val command = if (System.getenv("ZMYBATIS_RESEARCH_ACTIVATION_MODE") == "single") {
+            startIdeWithoutProject(runContext)
+        } else {
+            openTestCaseProject(runContext)
+        }
         check(runContext.testContext.paths.configDir.toAbsolutePath().normalize() == configDir.toAbsolutePath().normalize())
         val file = configDir.resolve("options/trusted-paths.xml")
         Files.createDirectories(file.parent)
