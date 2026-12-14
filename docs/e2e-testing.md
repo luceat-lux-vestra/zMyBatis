@@ -168,9 +168,13 @@ invocation-owned transient editor, and an unchanged independent server sequence 
 after console disposal. The pinned SDK creates its own client-view editors during preflight;
 the test compares their document-editor creation and retention counts at console disposal with
 a matched SDK-only preflight control on a distinct cold console. It rejects additional
-adapter retention and reports SDK retention explicitly, not as proof of project-close cleanup.
-It does not prove an in-flight query's terminal lifecycle or inject a schema change inside
-the SDK preflight.
+adapter retention and reports SDK retention explicitly. A dedicated heavy-project fixture
+owns this case, with the framework's unmodified editor-leak checks after actual fixture project
+disposal, instead of a light-project fixture that checks before project disposal. The body marker
+does not constitute a successful test: the required JUnit result must also pass teardown.
+The three existing materialization cases retain their light fixture and the restart inventory
+remains six. This does not prove packaged-host in-flight query termination or inject a schema
+change inside the SDK preflight.
 The restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
 class retains both deliberate launches and the strict theme reporter. Never

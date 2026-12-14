@@ -36,8 +36,10 @@ NATIVE = {
         "testNativeMaterializedCommonScalarEnvelopeThroughDatabaseToolsOwnedSession",
         "testUncastBigintBindingMatchesStockMyBatisJdbcType",
         "testUncastScalarBindingsMatchStockMyBatisJdbcSemantics",
+    },
+    EXECUTION + "NativePostgreSqlPreflightProjectLifecycleTest": {
         "testNativePreflightInvalidationRestoresConsoleWithoutDispatch",
-    }
+    },
 }
 DIAGNOSTIC = {
     EXECUTION + "NativeConsoleBinaryAdmissionProbeTest": {
