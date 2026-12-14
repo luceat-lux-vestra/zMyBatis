@@ -289,6 +289,11 @@ private object LeapActionFailurePresenter {
                             message = "zMyBatis could not create a Database Tools console for the selected datasource. " +
                                 "Check the datasource/session state and run the mapper again.",
                         )
+                    consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch ->
+                        FailurePresentation(
+                            title = "zMyBatis: Execution Refused",
+                            message = "The selected console no longer belongs to the approved datasource or schema. No SQL was dispatched.",
+                        )
                     consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleSurfaceUnavailable ->
                         FailurePresentation(
                             title = "zMyBatis: Database Console Unavailable",

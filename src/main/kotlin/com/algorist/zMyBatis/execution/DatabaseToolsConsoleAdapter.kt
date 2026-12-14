@@ -5,7 +5,9 @@ import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.services.ConsoleCacheService
 import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.JdbcConsoleProvider
+import com.intellij.database.console.session.DatabaseSession
 import com.intellij.database.console.session.DatabaseSessionManager
+import com.intellij.database.dataSource.LocalDataSource
 import com.intellij.database.model.DasNamespace
 import com.intellij.database.psi.DbDataSource
 import com.intellij.database.settings.DatabaseSettings
@@ -46,6 +48,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal sealed interface DatabaseToolsConsoleAcquisitionFailure {
     data object ReuseBusy : DatabaseToolsConsoleAcquisitionFailure
     data object SchemaSwitchFailed : DatabaseToolsConsoleAcquisitionFailure
+    data object ConsoleTargetMismatch : DatabaseToolsConsoleAcquisitionFailure
     data object ConsoleCreationFailed : DatabaseToolsConsoleAcquisitionFailure
     data object ConsoleSelectionUnavailable : DatabaseToolsConsoleAcquisitionFailure
     data object ConsoleSurfaceUnavailable : DatabaseToolsConsoleAcquisitionFailure
@@ -98,7 +101,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         protectedSourceIds: Set<SourceFileId>,
         dataContext: DataContext? = null,
         onCancelled: () -> Unit = {},
-        onConsoleReady: (JdbcConsole, () -> Unit) -> Unit,
+        onConsoleReady: (JdbcConsole, () -> Boolean, () -> Unit) -> Unit,
         onFailure: (DatabaseToolsConsoleAcquisitionFailure) -> Unit,
     ) {
         if (isProjectUnavailable()) return
@@ -164,39 +167,56 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 }
             }
 
-            if (schema != null && !switchSchemaOnConsole(console, schema)) {
+            var registered = false
+            fun reject(failure: DatabaseToolsConsoleAcquisitionFailure) {
                 releaseAll()
-                if (createdByZMyBatis && console.isValid) {
-                    Disposer.dispose(console)
-                }
-                if (!isProjectUnavailable()) {
-                    onFailure(DatabaseToolsConsoleAcquisitionFailure.SchemaSwitchFailed)
-                }
-                return
-            }
-
-            if (createdByZMyBatis) {
-                val ownershipKey = "created-console:" + consoleLeaseKey(console)
-                if (!cache.putEphemeral(ownershipKey, console, targetId)) {
-                    releaseAll()
-                    if (console.isValid) {
-                        Disposer.dispose(console)
-                    }
-                    if (!isProjectUnavailable()) {
-                        onFailure(DatabaseToolsConsoleAcquisitionFailure.ConsoleCreationFailed)
-                    }
-                    return
-                }
-            }
-
-            if (remember && targetId != null) {
-                cache.rememberConsole(resourceKey, targetId, console)
+                if (createdByZMyBatis && console.isValid) Disposer.dispose(console)
+                if (!isProjectUnavailable()) onFailure(failure)
             }
             try {
-                onConsoleReady(console, releaseAll)
+                // Remembered and chooser candidates are hints, not target authority.
+                // Verify the live datasource/session association before any schema mutation.
+                val local = DbImplUtil.getMaybeLocalDataSource(dataSource)
+                val approvedSession = if (console.isValid) console.session else null
+                if (local == null || approvedSession == null ||
+                    !belongsToApprovedDataSource(console, dataSource, local, approvedSession, targetId)) {
+                    LOG.warn("zMyBatis: selected console does not belong to the approved datasource")
+                    reject(DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch)
+                    return
+                }
+                val approvedTargetCheck = approvedTargetCheck(
+                    console, dataSource, local, approvedSession, schema, targetId,
+                )
+                if (schema != null && !switchSchemaOnConsole(console, schema)) {
+                    reject(DatabaseToolsConsoleAcquisitionFailure.SchemaSwitchFailed)
+                    return
+                }
+                if (!approvedTargetCheck()) {
+                    reject(DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch)
+                    return
+                }
+
+                if (createdByZMyBatis) {
+                    val ownershipKey = "created-console:" + consoleLeaseKey(console)
+                    if (!cache.putEphemeral(ownershipKey, console, targetId)) {
+                        reject(DatabaseToolsConsoleAcquisitionFailure.ConsoleCreationFailed)
+                        return
+                    }
+                    registered = true
+                }
+
+                if (remember && targetId != null) {
+                    cache.rememberConsole(resourceKey, targetId, console)
+                }
+                onConsoleReady(console, approvedTargetCheck, releaseAll)
             } catch (failure: Throwable) {
-                releaseAll()
-                throw failure
+                withNativeExecutionCleanup(releaseAll) {
+                    withNativeExecutionCleanup({
+                        if (createdByZMyBatis && !registered && console.isValid) Disposer.dispose(console)
+                    }) {
+                        throw failure
+                    }
+                }
             }
         }
 
@@ -444,26 +464,44 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             throw fatal
         }
 
-    /**
-     * Capture the selected native client after acquisition. Re-read the SDK
-     * target at every delivery boundary, including after native preflight.
-     * This fences IDE-side session/path drift, not remote connection state.
-     */
-    fun approvedTargetCheck(
+    private fun belongsToApprovedDataSource(
         console: JdbcConsole,
-        schema: DasNamespace,
-        approvedName: String,
+        dataSource: DbDataSource,
+        local: LocalDataSource,
+        approvedSession: DatabaseSession,
+        targetId: ExecutionTargetId?,
+    ): Boolean = !isProjectUnavailable() && console.isValid &&
+        DbImplUtil.getMaybeLocalDataSource(dataSource) === local &&
+        (targetId == null || local.uniqueId.trim() == targetId.dataSourceId.value) &&
+        console.session === approvedSession &&
+        DatabaseSessionManager.getSessions(project, local).any { session ->
+            session === approvedSession && session.clients.any { client -> client === console }
+        }
+
+    /**
+     * Retain the session proven before schema switching. Revalidate its live
+     * datasource membership and the approved path at every delivery boundary.
+     * This fences IDE-side target drift, not remote connection state.
+     */
+    private fun approvedTargetCheck(
+        console: JdbcConsole,
+        dataSource: DbDataSource,
+        local: LocalDataSource,
+        approvedSession: DatabaseSession,
+        schema: DasNamespace?,
+        targetId: ExecutionTargetId?,
     ): () -> Boolean {
-        val approvedSession = if (console.isValid) console.session else null
-        val approvedKind = DasUtil.getKind(schema)
+        val approvedName = targetId?.schema?.value ?: schema?.name
+        val approvedKind = schema?.let { DasUtil.getKind(it) }
         return {
-            val matches = console.isValid && approvedSession != null &&
-                nativeTargetMatches(
-                    approvedSession,
-                    SearchPath.of(ObjectPath.create(approvedName, approvedKind)),
-                    console.session,
-                    console.searchPath,
-                )
+            val matches = belongsToApprovedDataSource(console, dataSource, local, approvedSession, targetId) &&
+                (schema == null || (approvedName != null && approvedKind != null &&
+                    nativeTargetMatches(
+                        approvedSession,
+                        SearchPath.of(ObjectPath.create(approvedName, approvedKind)),
+                        console.session,
+                        console.searchPath,
+                    )))
             if (!matches) LOG.warn("zMyBatis: native delivery revalidation refused (reason=console-target-drift)")
             matches
         }

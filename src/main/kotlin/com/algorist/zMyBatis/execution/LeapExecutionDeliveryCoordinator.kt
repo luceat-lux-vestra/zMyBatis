@@ -204,10 +204,7 @@ internal class LeapExecutionDeliveryCoordinator(project: Project) {
             protectedSourceIds = authority.sourceRevisions.keys,
             dataContext = dataContext,
             onCancelled = onCancelled,
-            onConsoleReady = { console, releaseConsole ->
-                val approvedTargetCheck = consoleAdapter.approvedTargetCheck(
-                    console, deliveryTarget.schema, targetDescriptor.targetId.schema.value,
-                )
+            onConsoleReady = { console, approvedTargetCheck, releaseConsole ->
                 val preExecutionCheck = {
                     planDeliveryValid(
                         authority = authority,

@@ -110,6 +110,66 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
         }
     }
 
+    fun testWrongDatasourceRememberedConsoleIsRefusedWithoutMutationAndReleasesLease() {
+        val approved = registeredDbDataSource("Approved fixture", "jdbc:h2:mem:zmybatis_approved_ds")
+        val foreign = registeredDbDataSource("Foreign fixture", "jdbc:h2:mem:zmybatis_foreign_ds")
+        val approvedConsole = newConsole(approved, "Approved.sql")
+        val foreignConsole = newConsole(foreign, "Foreign.sql")
+        val cache = ConsoleCacheService.getInstance(project)
+        val key = "vfs:file:///tmp/zmybatis/TargetMismatch.xml"
+        val target = targetId(requireNotNull(DbImplUtil.getMaybeLocalDataSource(approved)).uniqueId, "public")
+        try {
+            val original = foreignConsole.document.text
+            val revision = foreignConsole.document.modificationStamp
+            val path = foreignConsole.searchPath
+            cache.rememberConsole(key, target, foreignConsole)
+            var delivered = false
+            var failure: DatabaseToolsConsoleAcquisitionFailure? = null
+            DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(
+                dataSource = approved,
+                schema = null,
+                targetId = target,
+                resourceKey = key,
+                protectedSourceIds = emptySet(),
+                onConsoleReady = { _, _, release -> delivered = true; release() },
+                onFailure = { failure = it },
+            )
+            assertFalse(delivered)
+            assertEquals(DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch, failure)
+            assertTrue(foreignConsole.isValid)
+            assertEquals(original, foreignConsole.document.text)
+            assertEquals(revision, foreignConsole.document.modificationStamp)
+            assertEquals(path, foreignConsole.searchPath)
+            assertTrue(cache.beginReuseLease(key))
+            cache.endReuseLease(key)
+            // A valid remembered console on the approved datasource remains usable.
+            cache.rememberConsole(key, target, approvedConsole)
+            failure = null
+            DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(
+                dataSource = approved,
+                schema = null,
+                targetId = target,
+                resourceKey = key,
+                protectedSourceIds = emptySet(),
+                onConsoleReady = { console, check, release ->
+                    try {
+                        assertSame(approvedConsole, console)
+                        assertTrue(check())
+                        delivered = true
+                    } finally {
+                        release()
+                    }
+                },
+                onFailure = { failure = it },
+            )
+            assertTrue(delivered)
+            assertNull(failure)
+        } finally {
+            if (approvedConsole.isValid) Disposer.dispose(approvedConsole)
+            if (foreignConsole.isValid) Disposer.dispose(foreignConsole)
+        }
+    }
+
     fun testAdapterBorrowsExistingConsoleAndRejectsOverlapUntilRelease() {
         val cache = ConsoleCacheService.getInstance(project)
         val dataSource = registeredDbDataSource(
@@ -131,7 +191,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     first = console
                     firstRelease = release
                 },
@@ -149,7 +209,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     overlapping = console
                     release()
                 },
@@ -168,7 +228,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     reused = console
                     release()
                 },
@@ -203,7 +263,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = firstKey,
                 protectedSourceIds = setOf(SourceFileId(firstKey)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     assertSame(existing, console)
                     firstRelease = release
                 },
@@ -217,7 +277,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = secondKey,
                 protectedSourceIds = setOf(SourceFileId(secondKey)),
-                onConsoleReady = { _, release ->
+                onConsoleReady = { _, _, release ->
                     secondDelivered = true
                     release()
                 },
@@ -236,7 +296,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = secondKey,
                 protectedSourceIds = setOf(SourceFileId(secondKey)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     assertSame(existing, console)
                     release()
                 },
@@ -266,7 +326,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             schema = null,
             resourceKey = key,
             protectedSourceIds = setOf(SourceFileId(key)),
-            onConsoleReady = { console, release ->
+            onConsoleReady = { console, _, release ->
                 delivered = console
                 release()
             },
@@ -360,7 +420,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = key,
                 protectedSourceIds = protectedIds,
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     created = console
                     release()
                 },
@@ -397,7 +457,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
                 dataContext = null,
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     delivered = console
                     release()
                 },
@@ -431,7 +491,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
                 dataContext = null,
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     delivered = console
                     release()
                 },

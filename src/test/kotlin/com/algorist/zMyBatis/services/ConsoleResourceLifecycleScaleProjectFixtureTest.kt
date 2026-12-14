@@ -50,7 +50,7 @@ class ConsoleResourceLifecycleScaleProjectFixtureTest : BasePlatformTestCase() {
                     schema = null,
                     resourceKey = key,
                     protectedSourceIds = setOf(SourceFileId(key)),
-                    onConsoleReady = { borrowed, release ->
+                    onConsoleReady = { borrowed, _, release ->
                         delivered = true
                         assertSame(console, borrowed)
                         identities += System.identityHashCode(borrowed)
@@ -100,7 +100,7 @@ class ConsoleResourceLifecycleScaleProjectFixtureTest : BasePlatformTestCase() {
                     schema = null,
                     resourceKey = key,
                     protectedSourceIds = setOf(SourceFileId(key)),
-                    onConsoleReady = { borrowed, release ->
+                    onConsoleReady = { borrowed, _, release ->
                         assertSame(console, borrowed)
                         val exactSql = "SELECT ${iteration + 1} AS resource_probe"
                         var initialExecutionCheckPassed = false
@@ -177,7 +177,7 @@ class ConsoleResourceLifecycleScaleProjectFixtureTest : BasePlatformTestCase() {
                     schema = null,
                     resourceKey = cancellationKey,
                     protectedSourceIds = setOf(SourceFileId(cancellationKey)),
-                    onConsoleReady = { _, _ -> throw ProcessCanceledException() },
+                    onConsoleReady = { _, _, _ -> throw ProcessCanceledException() },
                     onFailure = { fail("cancellation must not become an acquisition failure") },
                 )
                 fail("ProcessCanceledException must propagate")
@@ -200,7 +200,7 @@ class ConsoleResourceLifecycleScaleProjectFixtureTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = missingKey,
                 protectedSourceIds = setOf(SourceFileId(missingKey)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     created = console
                     release()
                 },

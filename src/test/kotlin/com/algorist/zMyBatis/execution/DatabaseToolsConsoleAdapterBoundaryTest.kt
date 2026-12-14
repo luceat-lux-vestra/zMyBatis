@@ -105,8 +105,8 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
 
         assertTrue(adapter.contains("cache.beginReuseLease(resourceKey)"))
         assertTrue(adapter.contains("cache.endReuseLease(resourceKey)"))
-        assertTrue(adapter.contains("onConsoleReady: (JdbcConsole, () -> Unit) -> Unit"))
-        assertTrue(delivery.contains("onConsoleReady = { console, releaseConsole ->"))
+        assertTrue(adapter.contains("onConsoleReady: (JdbcConsole, () -> Boolean, () -> Unit) -> Unit"))
+        assertTrue(delivery.contains("onConsoleReady = { console, approvedTargetCheck, releaseConsole ->"))
         assertTrue(delivery.contains("onFinished = releaseConsole"))
         assertFalse(adapter.contains("beginSelection("))
         assertFalse(adapter.contains("endSelection("))
