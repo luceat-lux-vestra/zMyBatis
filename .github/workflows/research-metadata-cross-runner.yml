@@ -1,6 +1,6 @@
 # lifecycle-owner: zMyBatis #596 / engineering-governance #52
 # lifecycle-retire: remove after cross-runner metadata disposition
-name: Research resolution-only metadata seed
+name: Research resolution-only seed remaining hosts
 on:
   push:
     branches: [exp/596-metadata-cross-runner]
@@ -13,7 +13,7 @@ jobs:
   seed:
     needs: javaLts
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -46,6 +46,9 @@ jobs:
           echo "RESEARCH_PRIME_BASELINE elapsed_ms=$(($(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')-prime_start))"
           mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
           test "${#archives[@]}" -eq 1
+          cp "${archives[0]}" "$bundle/candidate.zip"
+          sha256sum "$bundle/candidate.zip" | cut -d' ' -f1 > "$bundle/candidate.sha256"
+          printf '%s\n' "$version" > "$bundle/version"
           # Resolve native classpaths without compiling or sandbox preparation; inventory hashes are included in the measured cost.
           cat > "$out/inventory.init.gradle" <<'GROOVY'
           import java.security.MessageDigest
@@ -144,9 +147,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [baseline, restored]
+        lane: [restart, datagrip]
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -168,7 +171,7 @@ jobs:
           path: ${{ runner.temp }}/cross-bundle
       - name: Compare independent fresh runner preparation
         env:
-          ARM: ${{ matrix.arm }}
+          IDEA_LANE: ${{ matrix.lane }}
         shell: bash
         run: |
           set -euo pipefail
@@ -183,7 +186,8 @@ jobs:
           cmp "$out/java" "$bundle/java"
           test -z "$(find "$bundle" -type l -print -quit)"
           (cd "$bundle" && sha256sum -c files.sha256 >/dev/null)
-          if [ "$ARM" = restored ]; then
+          ARM="$IDEA_LANE"
+          if [[ "$ARM" == restart || "$ARM" == datagrip ]]; then
             ./gradlew --stop
             start=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
             home="${GRADLE_USER_HOME:-$HOME/.gradle}"
@@ -196,15 +200,18 @@ jobs:
             end=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
             echo "RESEARCH_CROSS_RESTORE elapsed_ms=$((end-start))"
           else
-            test "$ARM" = baseline
+            exit 1
           fi
           version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
           args=(-Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain)
           start=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
-          ./gradlew "${args[@]}" --info integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest 2>&1 | tee "$out/prep.log"
+          sandbox=prepareSandbox_integrationTest
+          extra=()
+          if [ "$ARM" = restart ]; then extra+=(:testClasses); else sandbox=prepareSandbox_dataGripIntegrationTest; fi
+          ./gradlew "${args[@]}" --info integrationTestClasses verifyStarterSecurityGraph koverFindJar "$sandbox" "${extra[@]}" 2>&1 | tee "$out/prep.log"
           end=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
           grep -Eq '^ZMYBATIS_E2E_TASK task=:verifyStarterSecurityGraph outcome=SUCCESS duration_ms=[0-9]+$' "$out/prep.log"
-          for task in compileIntegrationTestKotlin prepareSandbox_integrationTest; do
+          for task in compileIntegrationTestKotlin "$sandbox"; do
             grep -Eq "^ZMYBATIS_E2E_TASK task=:$task outcome=(SUCCESS|FROM_CACHE|UP_TO_DATE) duration_ms=[0-9]+$" "$out/prep.log"
           done
           if grep -Eq '^ZMYBATIS_E2E_TASK task=:(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' "$out/prep.log"; then exit 1; fi
@@ -270,11 +277,202 @@ jobs:
           cmp "$out/classes.sha256" "$bundle/classes.sha256"
           cmp "$out/resolved.tsv" "$bundle/resolved.tsv"
           echo "RESEARCH_CROSS_PARITY arm=$ARM PASS"
+      - name: Prepare exact candidate and canonical mount policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/cross-bundle"
+          version="$(cat "$bundle/version")"
+          test "$version" = "0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          digest="$(cat "$bundle/candidate.sha256")"
+          test "$(sha256sum "$bundle/candidate.zip" | awk '{print $1}')" = "$digest"
+          {
+            echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$bundle/candidate.zip"
+            echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$digest"
+            echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$version"
+          } >> "$GITHUB_ENV"
+          policy="$RUNNER_TEMP/zmybatis-e2e-policy"
+          mkdir -p "$policy/scripts" "$policy/workflow-policy"
+          cp .github/workflow-policy/validate_local_ide.py .github/workflow-policy/verify_runtime_test_results.py "$policy/workflow-policy/"
+          cp .github/scripts/e2e-candidate-archive.init.gradle "$policy/scripts/"
+          python3 - "$policy/scripts/mount-e2e-ide.sh" <<'PY'
+          import pathlib
+          import sys
+          p = pathlib.Path(".github/scripts/mount-e2e-ide.sh").read_text()
+          old = 'test "$GITHUB_EVENT_NAME" = pull_request || return 1'
+          new = 'test "$GITHUB_EVENT_NAME" = push && test "$GITHUB_REF" = refs/heads/exp/596-metadata-cross-runner || return 1'
+          assert p.count(old) == 1
+          pathlib.Path(sys.argv[1]).write_text(p.replace(old, new))
+          PY
+      - name: Start pinned PostgreSQL E2E service
+        if: ${{ matrix.lane == 'restart' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --rm \
+            --name zmybatis-postgres-e2e \
+            -e POSTGRES_USER=zmybatis \
+            -e POSTGRES_DB=zmybatis \
+            -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -p 5432:5432 \
+            postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa
+          # The official image starts a temporary Unix-socket-only server during
+          # initdb and then shuts it down before launching the final TCP server. Waiting
+          # without -h can therefore produce a false-ready race. Require the final TCP
+          # listener and a real query through that listener.
+          for attempt in $(seq 1 60); do
+            if docker exec zmybatis-postgres-e2e               pg_isready -h 127.0.0.1 -U zmybatis -d zmybatis >/dev/null &&
+              docker exec zmybatis-postgres-e2e                 psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx '1'; then
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              docker logs zmybatis-postgres-e2e
+              exit 1
+            fi
+            sleep 1
+          done
+          docker exec zmybatis-postgres-e2e             psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select version()'
+          # Require a password only for the disposable restart role. Ordinary
+          # fixtures and the native materialization proof retain their trust path.
+          docker exec --user postgres zmybatis-postgres-e2e sh -eu -c '
+            hba=$(psql -U zmybatis -d zmybatis -Atc "SHOW hba_file")
+            { printf "%s\n" "host zmybatis zmybatis_restart all scram-sha-256"; cat "$hba"; } > "$hba.restart-fixture"
+            mv "$hba.restart-fixture" "$hba"
+            psql -U zmybatis -d zmybatis -Atc "SELECT pg_reload_conf()" | grep -qx t
+          '
+          restart_password=$(openssl rand -hex 16)
+          echo "::add-mask::$restart_password"
+          printf 'ZMYBATIS_RESTART_FIXTURE_PASSWORD=%s\n' "$restart_password" >> "$GITHUB_ENV"
+
+      - name: Run Starter / Driver E2E
+        if: ${{ matrix.lane == 'restart' }}
+        env:
+          MOUNT_REQUIRED: 'true'
+          IDEA_LANE: restart
+          ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep each class intact: ordinary claims share ordered fixture state;
+          # restart owns its two launches and an independent native PG proof.
+          case "$IDEA_LANE" in
+            ordinary)
+              test_class=com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest
+              tasks=(integrationTest --rerun --tests "$test_class")
+              required_tasks=(integrationTest)
+              ;;
+            restart)
+              test_class=com.algorist.zMyBatis.e2e.ZMyBatisStarterDriverE2ETest
+              tasks=(postgresMaterializationRuntimeTest --rerun integrationTest --rerun --tests "$test_class")
+              required_tasks=(postgresMaterializationRuntimeTest integrationTest)
+              ;;
+            *) echo "::error::Unknown IDEA lane"; exit 1 ;;
+          esac
+          rm -rf build/test-results/integrationTest build/test-results/postgresMaterializationRuntimeTest
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
+          archive_args=()
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
+          fi
+          # Only a proven pre-adoption HEAD/merge-base may use the stock path.
+          # Required mount failure is fatal, not a fallback.
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if [ "$MOUNT_REQUIRED" = true ]; then
+              source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
+              mount_e2e_distribution integrationTest
+            else
+              echo "E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained"
+            fi
+          fi
+          ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain \
+            "${tasks[@]}" --stacktrace \
+            2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$MOUNT_REQUIRED" = true ]; then
+            test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
+            python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records e2e.log IU "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 2
+            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' e2e.log; then
+            echo "::error::Exact candidate consumer unexpectedly ran a producer packaging task"
+            exit 1
+          fi
+          for task in "${required_tasks[@]}"; do
+            grep -Eq "^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$" e2e.log
+          done
+          # Check the named required scenarios, not merely a nonempty report.
+          python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/verify_runtime_test_results.py" "$IDEA_LANE"
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
+
+      - name: Start pinned PostgreSQL E2E service for DataGrip
+        if: ${{ matrix.lane == 'datagrip' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --rm \
+            --name zmybatis-postgres-datagrip-e2e \
+            -e POSTGRES_USER=zmybatis \
+            -e POSTGRES_DB=zmybatis \
+            -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -p 5432:5432 \
+            postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa
+          for attempt in $(seq 1 60); do
+            if docker exec zmybatis-postgres-datagrip-e2e \
+                pg_isready -h 127.0.0.1 -U zmybatis -d zmybatis >/dev/null &&
+              docker exec zmybatis-postgres-datagrip-e2e \
+                psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx '1'; then
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              docker logs zmybatis-postgres-datagrip-e2e
+              exit 1
+            fi
+            sleep 1
+          done
+          docker exec zmybatis-postgres-datagrip-e2e \
+            psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select version()'
+
+      - name: Run DataGrip Starter / Driver E2E
+        if: ${{ matrix.lane == 'datagrip' }}
+        env:
+          MOUNT_REQUIRED: 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
+          rm -rf build/test-results/dataGripIntegrationTest
+          archive_args=()
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
+          fi
+          # Only a proven pre-adoption HEAD/merge-base may use the stock path.
+          # Required mount failure is fatal, not a fallback.
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if [ "$MOUNT_REQUIRED" = true ]; then
+              source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
+              mount_e2e_distribution dataGripIntegrationTest
+            else
+              echo "E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained"
+            fi
+          fi
+          ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain dataGripIntegrationTest --rerun --stacktrace 2>&1 | tee datagrip-e2e.log
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$MOUNT_REQUIRED" = true ]; then
+            test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
+            python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records datagrip-e2e.log DB "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 3
+            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' datagrip-e2e.log; then
+            echo "::error::Exact candidate consumer unexpectedly ran a producer packaging task"
+            exit 1
+          fi
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:dataGripIntegrationTest outcome=SUCCESS duration_ms=[0-9]+$' datagrip-e2e.log
+          python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/verify_runtime_test_results.py" datagrip
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
+
       - name: Retain diagnostic proof
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: metadata-proof-${{ matrix.arm }}
+          name: metadata-proof-${{ matrix.lane }}
           path: |
             ${{ runner.temp }}/cross-proof/prep.log
             ${{ runner.temp }}/cross-proof/classes.sha256
