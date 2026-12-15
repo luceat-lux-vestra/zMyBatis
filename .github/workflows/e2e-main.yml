@@ -39,8 +39,4 @@ jobs:
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     with:
       java_lts: ${{ needs.javaLts.outputs.major }}
-      candidate_artifact_name: ''
-      candidate_sha: ''
-      candidate_version: ''
-      candidate_sha256: ''
       idea_only: ${{ github.event_name == 'workflow_dispatch' && inputs.idea_only }}

@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  actions: read # E2E and Verifier download the exact candidate produced by Build.
+  actions: read # E2E, Verifier and Merge Gate read same-run candidate evidence.
   contents: read
   pull-requests: read # Read the exact PR changed-file set for the bounded docs-only fast path.
 
@@ -80,7 +80,7 @@ jobs:
                 while IFS= read -r -d '' file; do
                   case "$file" in
                     README.md|CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
-                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh|.github/scripts/verify-candidate-archive.init.gradle|.github/workflow-policy/verify_candidate_archive.py)
+                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh|.github/scripts/verify-candidate-archive.init.gradle|.github/workflow-policy/verify_candidate_archive.py|.github/scripts/resolve-e2e-candidate.sh|.github/workflow-policy/verify_e2e_overlap_identity.py|.github/workflow-policy/test_verify_e2e_overlap_identity.py|.github/workflow-policy/test_resolve_e2e_candidate.py|.github/workflow-policy/verify_runtime_test_results.py)
                       docs_only=false; extended_required=true ;;
                     .github/*) docs_only=false ;;
                     *) docs_only=false; extended_required=true ;;
@@ -101,6 +101,8 @@ jobs:
       candidate_sha: ${{ steps.artifact.outputs.candidate_sha }}
       candidate_version: ${{ steps.artifact.outputs.candidate_version }}
       candidate_sha256: ${{ steps.artifact.outputs.candidate_sha256 }}
+      candidate_artifact_id: ${{ steps.upload-candidate.outputs.artifact-id }}
+      candidate_java_target: ${{ steps.artifact.outputs.java_target }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     steps:
@@ -189,6 +191,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload exact validation candidate
+        id: upload-candidate
         if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -608,6 +611,8 @@ jobs:
           python3 .github/workflow-policy/test_release_provenance.py
           python3 .github/workflow-policy/test_governance_contract.py
           python3 .github/workflow-policy/test_verify_candidate_archive.py
+          python3 .github/workflow-policy/test_verify_e2e_overlap_identity.py
+          python3 .github/workflow-policy/test_resolve_e2e_candidate.py
 
   dependencyReview:
     name: Dependency Review
@@ -626,15 +631,11 @@ jobs:
 
   starterDriver:
     name: Starter / Driver E2E
-    needs: [ prScope, build, javaLts ]
+    needs: [ prScope, javaLts ]
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.prScope.outputs.extended_required == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     with:
       java_lts: ${{ needs.javaLts.outputs.major }}
-      candidate_artifact_name: ${{ needs.build.outputs.candidate_artifact_name }}
-      candidate_sha: ${{ needs.build.outputs.candidate_sha }}
-      candidate_version: ${{ needs.build.outputs.candidate_version }}
-      candidate_sha256: ${{ needs.build.outputs.candidate_sha256 }}
 
   mergeGate:
     name: Merge Gate
@@ -701,3 +702,32 @@ jobs:
           fi
 
           exit "$failed"
+
+      - name: Fetch exact workflow policy for early E2E identity verification
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.prScope.outputs.extended_required == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Require all three E2E lanes to match the successful Build artifact
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.prScope.outputs.extended_required == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_CANDIDATE_SHA: ${{ needs.build.outputs.candidate_sha }}
+          EXPECTED_CANDIDATE_VERSION: ${{ needs.build.outputs.candidate_version }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.build.outputs.candidate_artifact_name }}
+          EXPECTED_CANDIDATE_SHA256: ${{ needs.build.outputs.candidate_sha256 }}
+          EXPECTED_CANDIDATE_ARTIFACT_ID: ${{ needs.build.outputs.candidate_artifact_id }}
+          EXPECTED_JAVA_MAJOR: ${{ needs.build.outputs.candidate_java_target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          dir="$RUNNER_TEMP/e2e-identity"
+          mkdir "$dir"
+          for name in e2e-artifact-identity-ordinary e2e-artifact-identity-restart datagrip-e2e-artifact-identity; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$dir/$name"
+          done
+          python3 .github/workflow-policy/verify_e2e_overlap_identity.py gate "$dir"
