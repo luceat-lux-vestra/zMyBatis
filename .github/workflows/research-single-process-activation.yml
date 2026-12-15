@@ -53,6 +53,12 @@ jobs:
       - name: Install ARM64 EGL runtime
         shell: bash
         run: bash .github/scripts/install-arm64-egl.sh
+      - name: Prepare integration test classes once for both arms
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-configuration-cache --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true integrationTestClasses
       - name: Compare complete ordinary E2E on one runner
         shell: bash
         env:
@@ -61,9 +67,9 @@ jobs:
           set -euo pipefail
           cleanup() { docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          for mode in single baseline; do
+          for mode in baseline single; do
             cleanup
-            # Reverse-order paired feasibility run; one exact artifact and runner.
+            # Re-evaluation of the initial failed ordering with corrected fixture.
             # Fresh installer, config, system and database state in both arms.
             rm -rf out/ide-tests build/test-results/integrationTest
             docker run --detach --rm --name zmybatis-postgres-e2e \
@@ -80,8 +86,8 @@ jobs:
             done
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
             start=$(date +%s%N)
-            ZMYBATIS_RESEARCH_ACTIVATION_MODE="$mode" ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
-              -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun \
+            ZMYBATIS_RESEARCH_ACTIVATION_MODE="$mode" ./gradlew --no-configuration-cache -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+              -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun \
               --tests com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest --stacktrace \
               2>&1 | tee "$mode.log"
             elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
