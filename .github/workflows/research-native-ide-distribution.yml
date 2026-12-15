@@ -1,4 +1,4 @@
-name: Research read-only Gradle IDE distribution mount
+name: Research read-only mount reverse and restart qualification
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
   runtime:
     needs: javaLts
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - name: Fetch exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -143,7 +143,7 @@ jobs:
           set -euo pipefail
           ./gradlew --no-configuration-cache --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
             -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest
-      - name: Compare read-only mount and stock Starter on one runner
+      - name: Qualify reverse ordinary pair and restart pair on one runner
         shell: bash
         env:
           ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: '0'
@@ -163,13 +163,15 @@ jobs:
           }
           trap 'status=$?; cleanup || status=1; exit "$status"' EXIT
           arm=0
-          for mode in baseline local; do
+          for variant in ordinary:local ordinary:baseline restart:baseline restart:local; do
+            lane="${variant%%:*}"
+            mode="${variant#*:}"
             arm=$((arm + 1))
-            echo "RESEARCH_ARM_BEGIN arm=$arm mode=$mode"
+            echo "RESEARCH_ARM_BEGIN arm=$arm lane=$lane mode=$mode"
             cleanup
             # Both arms: fresh Starter config/system and PostgreSQL, stock activation seed.
             # The read-only mount is prepared only after the local arm begins.
-            rm -rf out/ide-tests build/test-results/integrationTest
+            rm -rf out/ide-tests build/test-results/integrationTest build/test-results/postgresMaterializationRuntimeTest
             docker run --detach --rm --name zmybatis-postgres-e2e \
               -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
               -e POSTGRES_HOST_AUTH_METHOD=trust -p 5432:5432 \
@@ -183,6 +185,23 @@ jobs:
               sleep 1
             done
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
+            # Fresh scoped SCRAM rule, matching production restart isolation.
+            docker exec --user postgres zmybatis-postgres-e2e sh -eu -c '
+              hba=$(psql -U zmybatis -d zmybatis -Atc "SHOW hba_file")
+              { printf "%s\n" "host zmybatis zmybatis_restart all scram-sha-256"; cat "$hba"; } > "$hba.restart-fixture"
+              mv "$hba.restart-fixture" "$hba"
+              psql -U zmybatis -d zmybatis -Atc "SELECT pg_reload_conf()" | grep -qx t
+            '
+            restart_password=$(openssl rand -hex 16)
+            echo "::add-mask::$restart_password"
+            export ZMYBATIS_RESTART_FIXTURE_PASSWORD="$restart_password"
+            if [ "$lane" = restart ]; then
+              export ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME=1
+              tasks=(postgresMaterializationRuntimeTest --rerun integrationTest --rerun --tests com.algorist.zMyBatis.e2e.ZMyBatisStarterDriverE2ETest)
+            else
+              export ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME=0
+              tasks=(integrationTest --rerun --tests com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest)
+            fi
             prep=0
             if [ "$mode" = local ]; then
               test ! -e "$mount_dest"
@@ -195,15 +214,22 @@ jobs:
             fi
             start=$(date +%s%N)
             "${mode_env[@]}" ./gradlew --no-configuration-cache -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
-              -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun \
-              --tests com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest --stacktrace \
-              2>&1 | tee "$arm-$mode.log"
+              -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain "${tasks[@]}" --stacktrace \
+              2>&1 | sed "s/$restart_password/[REDACTED]/g" | tee "$arm-$mode.log"
             elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
-            python3 .github/workflow-policy/verify_runtime_test_results.py ordinary
+            python3 .github/workflow-policy/verify_runtime_test_results.py "$lane"
             grep -Eq '^ZMYBATIS_E2E_TASK task=:integrationTest outcome=SUCCESS duration_ms=[0-9]+$' "$arm-$mode.log"
-            test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=.*result=PASS deferred_proof=VERIFIED' "$arm-$mode.log")" -eq 10
-            test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=no_datasource_refusal .*result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE' "$arm-$mode.log")" -eq 1
-            test "$(grep -c 'ZMYBATIS_E2E_PHASE scenario=sharedPostgreSqlOrdinary .*phase=scenario_end' "$arm-$mode.log")" -eq 1
+            if [ "$lane" = ordinary ]; then
+              test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=.*result=PASS deferred_proof=VERIFIED' "$arm-$mode.log")" -eq 10
+              test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=no_datasource_refusal .*result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE' "$arm-$mode.log")" -eq 1
+              test "$(grep -c 'ZMYBATIS_E2E_PHASE scenario=sharedPostgreSqlOrdinary .*phase=scenario_end' "$arm-$mode.log")" -eq 1
+            else
+              grep -Eq '^ZMYBATIS_E2E_TASK task=:postgresMaterializationRuntimeTest outcome=SUCCESS duration_ms=[0-9]+$' "$arm-$mode.log"
+              for launch in 1 2; do
+                grep -F "scenario=restartedIdeReusesSameStarterConfigAndExactCandidateForPersistedExecution launch=$launch phase=ide_closed" "$arm-$mode.log"
+              done
+              grep -F 'scenario=restartedIdeReusesSameStarterConfigAndExactCandidateForPersistedExecution launch=2 phase=scenario_end' "$arm-$mode.log"
+            fi
             grep -F 'ZMYBATIS_E2E_ACTIVATION_SEED_READY' "$arm-$mode.log"
             if [ "$mode" = local ]; then
               test "$(grep -c 'ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU build=263.7307.353' "$arm-$mode.log")" -eq 2
@@ -213,10 +239,14 @@ jobs:
               grep -F 'Downloading https://download.jetbrains.com/idea/' "$arm-$mode.log"
             fi
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
+            cleanup_ms=0
             if [ "$mode" = local ]; then
+              cleanup_start=$(date +%s%N)
               findmnt -n -o OPTIONS --mountpoint "$mount_dest" | tr ',' '\n' | grep -qx ro
               unmount_distribution
+              cleanup_ms=$(( ($(date +%s%N) - cleanup_start) / 1000000 ))
               echo "RESEARCH_MOUNT_CLEANUP_PASS"
             fi
-            echo "RESEARCH_ARM_PASS arm=$arm mode=$mode invocation_ms=$elapsed incremental_prep_ms=$prep accounted_ms=$((elapsed + prep)) digest=$RESEARCH_CANDIDATE_DIGEST"
+            unset ZMYBATIS_RESTART_FIXTURE_PASSWORD
+            echo "RESEARCH_ARM_PASS arm=$arm lane=$lane mode=$mode invocation_ms=$elapsed incremental_prep_ms=$prep cleanup_ms=$cleanup_ms accounted_ms=$((elapsed + prep + cleanup_ms)) digest=$RESEARCH_CANDIDATE_DIGEST"
           done
