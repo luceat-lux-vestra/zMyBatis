@@ -45,6 +45,8 @@ jobs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       extended_required: ${{ steps.scope.outputs.extended_required }}
       mount_required: ${{ steps.scope.outputs.mount_required }}
+      verifier_colocated: ${{ steps.scope.outputs.verifier_colocated }}
+      verifier_merge_tree: ${{ steps.scope.outputs.verifier_merge_tree }}
     steps:
       - name: Fetch PR change range
         id: scope-checkout
@@ -63,12 +65,15 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_SHA: ${{ github.sha }}
           CHECKOUT_OUTCOME: ${{ steps.scope-checkout.outcome }}
+          PR_READY: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false }}
         shell: bash
         run: |
           set -euo pipefail
           docs_only=false
           extended_required=true
           mount_required=true
+          verifier_colocated=false
+          verifier_merge_tree=''
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$CHECKOUT_OUTCOME" = "success" ]; then
             if [ "$(git rev-parse HEAD)" = "$MERGE_SHA" ] &&
                [ "$(git show -s --format=%P HEAD)" = "$BASE_SHA $HEAD_SHA" ] &&
@@ -96,9 +101,19 @@ jobs:
                   esac
                 done < "$changed"
               fi
+              if [ "$PR_READY" = true ] && [ "$extended_required" = true ]; then
+                merge_tree="$(git rev-parse 'HEAD^{tree}')"
+                head_tree="$(git rev-parse "$HEAD_SHA^{tree}")"
+                if [[ "$merge_tree" =~ ^[0-9a-f]{40}$ ]] && [ "$merge_tree" = "$head_tree" ]; then
+                  verifier_colocated=true
+                  verifier_merge_tree="$merge_tree"
+                fi
+              fi
             fi
           fi
           {
+            echo "verifier_colocated=$verifier_colocated"
+            echo "verifier_merge_tree=$verifier_merge_tree"
             echo "mount_required=$mount_required"
             echo "docs_only=$docs_only"
             echo "extended_required=$extended_required"
@@ -115,8 +130,12 @@ jobs:
       candidate_sha256: ${{ steps.artifact.outputs.candidate_sha256 }}
       candidate_artifact_id: ${{ steps.upload-candidate.outputs.artifact-id }}
       candidate_java_target: ${{ steps.artifact.outputs.java_target }}
+      colocated_verified_sha: ${{ steps.colocated-verifier.outputs.verified_sha }}
+      colocated_verified_tree: ${{ steps.colocated-verifier.outputs.verified_tree }}
+      colocated_verified_digest: ${{ steps.colocated-verifier.outputs.verified_digest }}
+      colocated_verified_artifact_id: ${{ steps.colocated-verifier.outputs.verified_artifact_id }}
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 45
+    timeout-minutes: ${{ needs.prScope.outputs.verifier_colocated == 'true' && 135 || 45 }}
     steps:
       - name: Documentation-only fast path
         if: ${{ needs.prScope.outputs.docs_only == 'true' }}
@@ -145,11 +164,28 @@ jobs:
           # Main manual Build also runs Qodana; Gradle cache writes belong to E2E seed.
           cache-read-only: true
 
+      - name: Reject candidate republishing on retry
+        if: ${{ needs.prScope.outputs.docs_only != 'true' && github.run_attempt != '1' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="zmybatis-validation-candidate-$CANDIDATE_SHA"
+          count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+            jq -sc --arg name "$name" '[.[].artifacts[] | select(.name == $name)] | length')"
+          if [ "$count" -ne 0 ]; then
+            echo "::error::Candidate already published in this run; start a new workflow run rather than rerunning the producer."
+            exit 1
+          fi
+
       - name: Compile maintained Maven acceptance sample
         if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         run: mvn --batch-mode --no-transfer-progress -f samples/manual-release-validation/pom.xml compile
 
       - name: Build exact validation candidate
+        timeout-minutes: 45
         if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         id: artifact
         env:
@@ -213,6 +249,104 @@ jobs:
             ./build/validation-candidate-manifest.txt
           if-no-files-found: error
           retention-days: 90
+
+      - name: Verify published exact candidate on Build runner
+        timeout-minutes: 60
+        id: colocated-verifier
+        if: ${{ needs.prScope.outputs.verifier_colocated == 'true' }}
+        env:
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_MERGE_TREE: ${{ needs.prScope.outputs.verifier_merge_tree }}
+          EXPECTED_CANDIDATE_SHA: ${{ steps.artifact.outputs.candidate_sha }}
+          EXPECTED_CANDIDATE_VERSION: ${{ steps.artifact.outputs.candidate_version }}
+          EXPECTED_CANDIDATE_SHA256: ${{ steps.artifact.outputs.candidate_sha256 }}
+          EXPECTED_ARTIFACT_NAME: ${{ steps.artifact.outputs.artifact_name }}
+          EXPECTED_ARTIFACT_ID: ${{ steps.upload-candidate.outputs.artifact-id }}
+          EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = pull_request
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          test "$EXPECTED_CANDIDATE_SHA" = "$EXPECTED_HEAD_SHA"
+          [[ "$EXPECTED_MERGE_TREE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_MERGE_TREE"
+          [[ "$EXPECTED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
+          test "${#archives[@]}" -eq 1
+          original="$(realpath "${archives[0]}")"
+          dir="$(mktemp -d "$RUNNER_TEMP/zmybatis-colocated-verifier.XXXXXX")"
+          cp -- "$original" build/validation-candidate-manifest.txt "$dir/"
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          # Product packaging must not silently change committed verifier inputs.
+          git diff --quiet HEAD --
+          cleanliness="$(git status --porcelain --untracked-files=all)"
+          test -z "$cleanliness"
+          verify_source="$RUNNER_TEMP/zmybatis-colocated-verifier-source"
+          git worktree add --detach "$verify_source" "$EXPECTED_HEAD_SHA"
+          cd "$verify_source"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_MERGE_TREE"
+          git diff --quiet HEAD --
+          cleanliness="$(git status --porcelain --untracked-files=all)"
+          test -z "$cleanliness"
+          export ZMYBATIS_VERIFIER_ARCHIVE
+          ZMYBATIS_VERIFIER_ARCHIVE="$(python3 .github/workflow-policy/verify_candidate_archive.py archive "$dir" "$java_target")"
+          test "$(sha256sum "$original" | awk '{print $1}')" = "$EXPECTED_CANDIDATE_SHA256"
+          test ! -d build/distributions
+          rm -rf build/reports/pluginVerifier
+          log="$RUNNER_TEMP/zmybatis-colocated-verifier.log"
+          ./gradlew --init-script .github/scripts/verify-candidate-archive.init.gradle \
+            -PpluginVersion="$EXPECTED_CANDIDATE_VERSION" verifyPlugin --console=plain --info \
+            2>&1 | tee "$log"
+          grep -Fx '> Task :verifyPlugin' "$log"
+          grep -F -- "Reading plugin to check from $ZMYBATIS_VERIFIER_ARCHIVE" "$log"
+          if grep -E '^> Task :([^ ]+:)?(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox[^ ]*|compileKotlin|instrumentCode)( |$)' "$log"; then
+            echo "::error::Exact-candidate verification unexpectedly rebuilt the plugin."
+            exit 1
+          fi
+          for product in IU DB; do
+            report_paths="$(find build/reports/pluginVerifier -maxdepth 1 -type d -name "$product-*" -print)"
+            test -n "$report_paths"
+            mapfile -t reports <<< "$report_paths"
+            test "${#reports[@]}" -eq 1
+            verdict_paths="$(find "${reports[0]}" -type f -name verification-verdict.txt -print)"
+            test -n "$verdict_paths"
+            mapfile -t verdicts <<< "$verdict_paths"
+            test "${#verdicts[@]}" -eq 1
+            test -s "${verdicts[0]}"
+          done
+          test "$(python3 .github/workflow-policy/verify_candidate_archive.py archive "$dir" "$java_target")" = "$ZMYBATIS_VERIFIER_ARCHIVE"
+          test "$(sha256sum "$original" | awk '{print $1}')" = "$EXPECTED_CANDIDATE_SHA256"
+          test ! -d build/distributions
+          git diff --quiet HEAD --
+          cleanliness="$(git status --porcelain --untracked-files=all)"
+          test -z "$cleanliness"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE_SHA"
+          {
+            echo "mode=reuse"
+            echo "verified_source_sha=$(git rev-parse HEAD)"
+            echo "verified_source_tree=$(git rev-parse 'HEAD^{tree}')"
+            echo "workflow_sha=$GITHUB_SHA"
+            echo "candidate_sha=$EXPECTED_CANDIDATE_SHA"
+            echo "candidate_version=$EXPECTED_CANDIDATE_VERSION"
+            echo "candidate_sha256=$EXPECTED_CANDIDATE_SHA256"
+            echo "candidate_artifact_id=$EXPECTED_ARTIFACT_ID"
+          } | tee build/reports/pluginVerifier/validation-identity.txt
+          {
+            echo "verified_sha=$(git rev-parse HEAD)"
+            echo "verified_tree=$EXPECTED_MERGE_TREE"
+            echo "verified_digest=$EXPECTED_CANDIDATE_SHA256"
+            echo "verified_artifact_id=$EXPECTED_ARTIFACT_ID"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Collect colocated Plugin Verifier Result
+        if: ${{ always() && needs.prScope.outputs.verifier_colocated == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pluginVerifier-result
+          path: ${{ runner.temp }}/zmybatis-colocated-verifier-source/build/reports/pluginVerifier
+          if-no-files-found: error
 
   test:
     needs: [ prScope, javaLts ]
@@ -363,6 +497,7 @@ jobs:
 
   verify:
     needs: [ prScope, javaLts, build ]
+    if: ${{ needs.prScope.outputs.verifier_colocated != 'true' }}
     name: Verify plugin
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60
@@ -441,6 +576,7 @@ jobs:
         run: |
           set -euo pipefail
           mode="$VERIFIER_MODE"
+          rm -rf build/reports/pluginVerifier
           case "$mode" in
             synthetic)
               echo "Verifier uses original synthetic-merge build: candidate tree differs."
@@ -468,7 +604,17 @@ jobs:
               ;;
             *) echo "::error::Unknown verifier mode: $mode"; exit 1 ;;
           esac
-          test -n "$(find build/reports/pluginVerifier -type f -print -quit)"
+          for product in IU DB; do
+            report_paths="$(find build/reports/pluginVerifier -maxdepth 1 -type d -name "$product-*" -print)"
+            test -n "$report_paths"
+            mapfile -t reports <<< "$report_paths"
+            test "${#reports[@]}" -eq 1
+            verdict_paths="$(find "${reports[0]}" -type f -name verification-verdict.txt -print)"
+            test -n "$verdict_paths"
+            mapfile -t verdicts <<< "$verdict_paths"
+            test "${#verdicts[@]}" -eq 1
+            test -s "${verdicts[0]}"
+          done
           {
             echo "mode=$mode"
             echo "verified_source_sha=$(git rev-parse HEAD)"
@@ -669,6 +815,15 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           DEPENDENCY_SUBMISSION_VALIDATION_RESULT: ${{ needs.dependencySubmissionValidation.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
+          VERIFIER_COLOCATED: ${{ needs.prScope.outputs.verifier_colocated }}
+          VERIFIER_MERGE_TREE: ${{ needs.prScope.outputs.verifier_merge_tree }}
+          VERIFIED_SHA: ${{ needs.build.outputs.colocated_verified_sha }}
+          VERIFIED_TREE: ${{ needs.build.outputs.colocated_verified_tree }}
+          VERIFIED_DIGEST: ${{ needs.build.outputs.colocated_verified_digest }}
+          VERIFIED_ARTIFACT_ID: ${{ needs.build.outputs.colocated_verified_artifact_id }}
+          EXPECTED_BUILD_SHA: ${{ needs.build.outputs.candidate_sha }}
+          EXPECTED_BUILD_DIGEST: ${{ needs.build.outputs.candidate_sha256 }}
+          EXPECTED_BUILD_ARTIFACT_ID: ${{ needs.build.outputs.candidate_artifact_id }}
           LINT_RESULT: ${{ needs.lint.result }}
           DEPENDENCY_REVIEW_RESULT: ${{ needs.dependencyReview.result }}
         shell: bash
@@ -680,7 +835,6 @@ jobs:
             "Build=$BUILD_RESULT" \
             "Test=$TEST_RESULT" \
             "Dependency submission PR validation=$DEPENDENCY_SUBMISSION_VALIDATION_RESULT" \
-            "Verify plugin=$VERIFY_RESULT" \
             "Lint workflows=$LINT_RESULT" \
             "Dependency Review=$DEPENDENCY_REVIEW_RESULT"
           do
@@ -715,6 +869,30 @@ jobs:
             failed=1
           fi
 
+          case "$VERIFIER_COLOCATED" in
+            true)
+              if [ "$E2E_REQUIRED" != true ] || [ "$VERIFY_RESULT" != skipped ] ||
+                 ! [[ "$VERIFIER_MERGE_TREE" =~ ^[0-9a-f]{40}$ && "$VERIFIED_SHA" =~ ^[0-9a-f]{40}$ &&
+                      "$VERIFIED_DIGEST" =~ ^[0-9a-f]{64}$ && "$VERIFIED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] ||
+                 [ "$VERIFIED_TREE" != "$VERIFIER_MERGE_TREE" ] ||
+                 [ "$VERIFIED_SHA" != "$EXPECTED_BUILD_SHA" ] ||
+                 [ "$VERIFIED_DIGEST" != "$EXPECTED_BUILD_DIGEST" ] ||
+                 [ "$VERIFIED_ARTIFACT_ID" != "$EXPECTED_BUILD_ARTIFACT_ID" ]; then
+                echo "::error::Colocated Plugin Verifier proof missing or inconsistent."
+                failed=1
+              fi
+              ;;
+            false)
+              if [ "$VERIFY_RESULT" != success ]; then
+                echo "::error::Independent Plugin Verifier did not succeed."
+                failed=1
+              fi
+              ;;
+            *)
+              echo "::error::Invalid Plugin Verifier route."
+              failed=1
+              ;;
+          esac
           exit "$failed"
 
       - name: Fetch exact workflow policy for early E2E identity verification
@@ -722,6 +900,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Require all three E2E lanes to match the successful Build artifact
@@ -735,10 +914,17 @@ jobs:
           EXPECTED_CANDIDATE_SHA256: ${{ needs.build.outputs.candidate_sha256 }}
           EXPECTED_CANDIDATE_ARTIFACT_ID: ${{ needs.build.outputs.candidate_artifact_id }}
           EXPECTED_JAVA_MAJOR: ${{ needs.build.outputs.candidate_java_target }}
+          VERIFIER_COLOCATED: ${{ needs.prScope.outputs.verifier_colocated }}
+          VERIFIED_MERGE_TREE: ${{ needs.build.outputs.colocated_verified_tree }}
+          EXPECTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ "$VERIFIER_COLOCATED" = true ]; then
+            test "$(git show -s --format=%P HEAD)" = "$EXPECTED_BASE_SHA $EXPECTED_HEAD_SHA"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$VERIFIED_MERGE_TREE"
+          fi
           dir="$RUNNER_TEMP/e2e-identity"
           mkdir "$dir"
           for name in e2e-artifact-identity-ordinary e2e-artifact-identity-restart datagrip-e2e-artifact-identity; do

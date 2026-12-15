@@ -234,7 +234,7 @@ remain necessary. A green automated gate is not a release authorization.
 
 ## Other gates
 
-Full Qodana (weekly/manual/release) and extended `Verify plugin` remain separate evidence for static analysis and JetBrains compatibility. They do not substitute for the product assertions in `Test`.
+Full Qodana (weekly/manual/release) and full Plugin Verifier remain distinct evidence for static analysis and JetBrains compatibility. Merge Gate requires compatibility evidence from `Build` for the tree-equivalent colocated route or from `Verify plugin` otherwise. They do not substitute for the product assertions in `Test`.
 
 ## P2 caller-authority and dynamic-SQL parity evidence
 
