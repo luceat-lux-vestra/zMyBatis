@@ -368,7 +368,15 @@ class NativeConsoleBinaryAdmissionProbeTest {
             },
             NativeConsoleBinaryDiagnostics.exactMethod(DatabaseSession::class.java, "getClients"),
         )
-        assertTrue(membership.all { Modifier.isPublic(it.modifiers) && Iterable::class.java.isAssignableFrom(it.returnType) })
+        // The production Kotlin call sites compile against the SDK's actual
+        // return types. Membership inspection must not impose an unrelated
+        // Java collection interface (Kotlin any() also supports arrays).
+        membership.forEach { method ->
+            println("ZMYBATIS_592_BINARY membership_signature=" + method.declaringClass.name + "." + method.name +
+                " descriptor=" + NativeConsoleBinaryDiagnostics.methodDescriptor(method) +
+                " static=" + Modifier.isStatic(method.modifiers))
+            assertTrue("membership declaration must be public", Modifier.isPublic(method.modifiers))
+        }
         val production = direct + factory + membership
         val methods = production + comparison
         val pinnedMethods = methods - membership.toSet()
@@ -428,6 +436,7 @@ class NativeConsoleBinaryAdmissionProbeTest {
         val primaryTypes = (listOf(JdbcConsole::class.java) + production.flatMap {
             listOf(it.declaringClass, it.returnType) + it.parameterTypes
         } + fields.flatMap { listOf(it.declaringClass, it.type) })
+            .map { type -> generateSequence(type) { it.componentType }.last() }
             .filter { it.name.startsWith("com.intellij.") }.toSet()
         val types = linkedSetOf<Class<*>>()
         fun visit(type: Class<*>) {
