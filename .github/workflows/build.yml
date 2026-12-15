@@ -249,7 +249,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ./gradlew check :core:check :mybatis-engine:check 2>&1 | tee gradle-check.log
+          # Keep both large Kotlin test compilations within a bounded compiler budget.
+          # Retain every check; serialize workers only in this Test job.
+          free -m
+          ./gradlew --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx2g check :core:check :mybatis-engine:check 2>&1 | tee gradle-check.log
 
       - name: Reject hidden IntelliJ test-harness failures
         if: ${{ needs.prScope.outputs.docs_only != 'true' && always() }}
