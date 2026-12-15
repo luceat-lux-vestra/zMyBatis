@@ -901,7 +901,8 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
     expect("DataGrip host evidence has a separately visible job",
            "  dataGripStarterDriver:" in workflow
            and "    name: Starter / Driver E2E (DataGrip)" in workflow
-           and "dataGripIntegrationTest --stacktrace" in workflow
+           and "dataGripIntegrationTest --rerun --stacktrace" in workflow
+           and "verify_runtime_test_results.py datagrip" in workflow
            and 'echo "host=DATAGRIP"' in workflow,
            failures)
     expect("DataGrip host evidence never becomes a second protected-main cache writer",
