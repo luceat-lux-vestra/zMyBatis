@@ -44,6 +44,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       extended_required: ${{ steps.scope.outputs.extended_required }}
+      mount_required: ${{ steps.scope.outputs.mount_required }}
     steps:
       - name: Fetch PR change range
         id: scope-checkout
@@ -67,11 +68,19 @@ jobs:
           set -euo pipefail
           docs_only=false
           extended_required=true
+          mount_required=true
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$CHECKOUT_OUTCOME" = "success" ]; then
             if [ "$(git rev-parse HEAD)" = "$MERGE_SHA" ] &&
                [ "$(git show -s --format=%P HEAD)" = "$BASE_SHA $HEAD_SHA" ] &&
                merge_base="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA")" &&
                [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]]; then
+              # A proven pre-adoption merge base AND head without the marker
+              # retain stock Starter. Unknown composition is never legacy.
+              base_marker="$(git ls-tree "$merge_base" -- .github/e2e-local-ide-v1)"
+              head_marker="$(git ls-tree "$HEAD_SHA" -- .github/e2e-local-ide-v1)"
+              if [ -z "$base_marker" ] && [ -z "$head_marker" ]; then
+                mount_required=false
+              fi
               changed="$RUNNER_TEMP/pr-changed-files"
               if git diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA" > "$changed" &&
                  [ -s "$changed" ]; then
@@ -80,7 +89,7 @@ jobs:
                 while IFS= read -r -d '' file; do
                   case "$file" in
                     README.md|CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
-                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh|.github/scripts/verify-candidate-archive.init.gradle|.github/workflow-policy/verify_candidate_archive.py|.github/scripts/resolve-e2e-candidate.sh|.github/scripts/e2e-candidate-archive.init.gradle|.github/workflow-policy/verify_e2e_overlap_identity.py|.github/workflow-policy/test_verify_e2e_overlap_identity.py|.github/workflow-policy/test_resolve_e2e_candidate.py|.github/workflow-policy/verify_runtime_test_results.py)
+                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh|.github/scripts/verify-candidate-archive.init.gradle|.github/workflow-policy/verify_candidate_archive.py|.github/scripts/resolve-e2e-candidate.sh|.github/scripts/e2e-candidate-archive.init.gradle|.github/e2e-local-ide-v1|.github/scripts/mount-e2e-ide.sh|.github/workflow-policy/validate_local_ide.py|.github/workflow-policy/test_validate_local_ide.py|.github/workflow-policy/verify_e2e_overlap_identity.py|.github/workflow-policy/test_verify_e2e_overlap_identity.py|.github/workflow-policy/test_resolve_e2e_candidate.py|.github/workflow-policy/verify_runtime_test_results.py)
                       docs_only=false; extended_required=true ;;
                     .github/*) docs_only=false ;;
                     *) docs_only=false; extended_required=true ;;
@@ -89,8 +98,11 @@ jobs:
               fi
             fi
           fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "extended_required=$extended_required" >> "$GITHUB_OUTPUT"
+          {
+            echo "mount_required=$mount_required"
+            echo "docs_only=$docs_only"
+            echo "extended_required=$extended_required"
+          } >> "$GITHUB_OUTPUT"
           echo "docs-only=$docs_only extended=$extended_required"
 
   build:
@@ -613,6 +625,7 @@ jobs:
           python3 .github/workflow-policy/test_verify_candidate_archive.py
           python3 .github/workflow-policy/test_verify_e2e_overlap_identity.py
           python3 .github/workflow-policy/test_resolve_e2e_candidate.py
+          python3 .github/workflow-policy/test_validate_local_ide.py
 
   dependencyReview:
     name: Dependency Review
@@ -636,6 +649,7 @@ jobs:
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     with:
       java_lts: ${{ needs.javaLts.outputs.major }}
+      mount_required: ${{ needs.prScope.outputs.mount_required != 'false' }}
 
   mergeGate:
     name: Merge Gate
