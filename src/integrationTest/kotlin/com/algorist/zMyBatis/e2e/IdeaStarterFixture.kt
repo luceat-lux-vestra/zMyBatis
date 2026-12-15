@@ -16,6 +16,9 @@ import com.intellij.ide.starter.project.LocalProjectInfo
 import com.intellij.ide.starter.runner.Starter
 import com.intellij.ide.starter.runner.startIdeWithoutProject
 import com.intellij.ide.starter.ide.IDETestContext
+import com.intellij.ide.starter.ide.DefaultIdeDistributionFactory
+import com.intellij.ide.starter.ide.IdeInstaller
+import com.intellij.ide.starter.ide.InstalledIde
 import com.intellij.platform.testFramework.teamCity.TeamCityReporter.SyntheticTestKind
 import com.intellij.platform.testFramework.teamCity.TeamCityReporter.TestMetadata
 import com.intellij.tools.ide.starter.product.idea.ultimate.IdeaUltimate
@@ -81,6 +84,33 @@ internal object IdeaStarterFixture {
             }
         }
 
+    // Research-only: one disposable physical installation, fresh InstalledIde
+    // and VMOptions per context. Never run against the Gradle cache itself.
+    private fun releaseCase(projectDir: Path): TestCase<LocalProjectInfo> {
+        val release = TestCase(IdeInfo.IdeaUltimate, LocalProjectInfo(projectDir)).useRelease(IDE_RELEASE)
+        val raw = System.getenv("ZMYBATIS_RESEARCH_LOCAL_IDE") ?: return release
+        val app = Path.of(raw).toRealPath()
+        val isolated = Path.of(requireNotNull(System.getenv("RUNNER_TEMP")))
+            .toRealPath().resolve("native-ide-research")
+        check(app == isolated.resolve("ide") && app.parent == isolated)
+        check(IDE_RELEASE == "2026.3.0.1")
+        val expectedBuild = "263.7307.353"
+        return release.copy(ideInfo = release.ideInfo.copy(getInstaller = {
+            object : IdeInstaller {
+                override fun install(ideInfo: IdeInfo): Pair<String, InstalledIde> {
+                    val started = System.nanoTime()
+                    check(ideInfo.productCode == "IU" && ideInfo.version == IDE_RELEASE)
+                    check(Files.readString(app.resolve("build.txt")).trim() == "IU-$expectedBuild")
+                    val ide = DefaultIdeDistributionFactory.installIDE(isolated, ideInfo.executableFileName)
+                    check(ide.installationPath.toRealPath() == app)
+                    check(ide.productCode == "IU" && ide.build == expectedBuild && !ide.isFromSources)
+                    println("ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU build=$expectedBuild elapsed_ms=${(System.nanoTime() - started) / 1_000_000}")
+                    return expectedBuild to ide
+                }
+            }
+        }))
+    }
+
     fun starterContext(
         testName: String,
         projectDir: Path,
@@ -88,7 +118,7 @@ internal object IdeaStarterFixture {
         val context =
             Starter.newContext(
                 testName,
-                TestCase(IdeInfo.IdeaUltimate, LocalProjectInfo(projectDir)).useRelease(IDE_RELEASE),
+                releaseCase(projectDir),
             ).apply {
                 System.getenv("LICENSE_KEY")
                     ?.takeIf { it.isNotBlank() }
@@ -127,7 +157,7 @@ internal object IdeaStarterFixture {
         val seedContext =
             Starter.newContext(
                 "activation-seed",
-                TestCase(IdeInfo.IdeaUltimate, LocalProjectInfo(sampleProject)).useRelease(IDE_RELEASE),
+                releaseCase(sampleProject),
             ).apply {
                 System.getenv("LICENSE_KEY")
                     ?.takeIf { it.isNotBlank() }
