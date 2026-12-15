@@ -220,7 +220,10 @@ exact selected SQL with the default Execute shortcut (Ctrl+Enter on the pinned
 Linux host). All four queries use the same SQL shape with per-arm identifiers
 and live interval/public-schema guards. All four must be blocked simultaneously
 before the same normal switch; collect both plugin and stock states within the
-same bounded window. Stock outcomes are diagnostic: only after recording them
+same bounded window, starting immediately after the old project is confirmed
+closed (before replacement-project indexing, readiness or datasource registration).
+This bounds observation from confirmed close, not the unobserved instant of
+SDK disposal during the open RPC. Stock outcomes are diagnostic: only after recording them
 may the harness cancel an exact still-blocked stock backend for cleanup. No
 explicit cancel of either plugin arm, and both plugin arms must still terminate
 for the strict gate to pass. All four untouched sequences and exact JDBC positive

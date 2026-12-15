@@ -267,9 +267,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
                 assertTrue(ui.popups().list().isEmpty())
                 check(aroundSwitch == null || (switchTo != null && preview != null))
                 if (switchTo != null) {
-                    if (aroundSwitch == null) {
-                        switchProject(switchTo)
-                    } else {
+                    if (aroundSwitch != null) {
                         // The old project's live datasource is needed even if
                         // this independently selectable claim runs alone.
                         ensureDataSource()
@@ -278,9 +276,17 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
                             setSqlPreview(true)
                         }
                         assertSharedBoundary(true)
+                    }
+                    val previousId = dataSourceId
+                    if (aroundSwitch == null) {
+                        switchProject(switchTo)
+                    } else {
                         aroundSwitch.invoke(this) { switchProject(switchTo) }
                         assertEquals(switchTo.toRealPath(), projectDir)
                     }
+                    // No readiness/introspection wait is allowed between
+                    // confirmed old-project close and the comparison callback.
+                    finishProjectSwitch(previousId)
                 }
                 if (preview == null) {
                     check(dataSourceId == null) { "no-datasource claim must precede fixture registration" }
@@ -331,7 +337,6 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     }
 
     private fun Driver.switchProject(destination: Path) {
-        val previousId = dataSourceId
         val target = destination.toRealPath()
         check(target != projectDir.toAbsolutePath().normalize() && target in trustedProjects)
         assertTrustedFixturePaths()
@@ -350,9 +355,13 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
             getter = { manager.getOpenProjects().map { Path.of(it.getBasePath()).toAbsolutePath().normalize() } },
             checker = { it == listOf(target) },
         )
-        waitForIndicators(5.minutes)
         projectDir = target
         dataSourceId = null
+        phase("old_project_close_confirmed")
+    }
+
+    private fun Driver.finishProjectSwitch(previousId: String?) {
+        waitForIndicators(5.minutes)
         assertLoadedZMyBatisCandidate()
         assertFreshProject()
         ensureDataSource()

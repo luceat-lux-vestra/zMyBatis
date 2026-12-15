@@ -398,7 +398,15 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("target in trustedProjects") &&
                 !shared.contains("idea.trust.all.projects"),
         )
-        val switch = shared.substringAfter("private fun Driver.switchProject(").substringBefore("private fun Driver.assertSharedBoundary")
+        val switch = shared.substringAfter("private fun Driver.switchProject(").substringBefore("private fun Driver.finishProjectSwitch(")
+        val claim = shared.substringAfter("fun claim(").substringBefore("private fun Driver.assertFreshProject")
+        assertTrue(
+            "post-close observation must precede replacement-project readiness and datasource provisioning",
+            switch.contains("phase(\"old_project_close_confirmed\")") &&
+                !switch.contains("waitForIndicators(") && !switch.contains("ensureDataSource(") &&
+                !switch.contains("assertFreshProject()") &&
+                claim.indexOf("aroundSwitch.invoke(this)") in 0 until claim.indexOf("finishProjectSwitch(previousId)"),
+        )
         assertTrue(
             "the synchronous open RPC must be inside a separately scheduled deadline before the readiness wait",
             switch.indexOf("assertTrustedFixturePaths()") in 0 until switch.indexOf("openProjectWithDeadline {") &&
