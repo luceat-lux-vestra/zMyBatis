@@ -926,10 +926,12 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
     )
     expected = {
         "build.gradle.kts", "settings.gradle.kts", "gradle.properties",
-        "gradle/**", "**/build.gradle.kts",
+        "gradle/**", "gradlew", "gradlew.bat", "buildSrc/**", "build-logic/**",
+        "**/*.lockfile", "**/build.gradle", "**/settings.gradle", "**/build.gradle.kts",
         "**/settings.gradle.kts", "**/gradle.properties",
         ".github/workflows/e2e.yml", ".github/workflows/e2e-main.yml",
         ".github/workflows/build.yml", ".github/workflows/java-lts.yml",
+        ".github/scripts/e2e-metadata.init.gradle", ".github/workflow-policy/e2e_metadata_cache.py",
     }
     actual = (
         set(re.findall(r"(?m)^      - '([^']+)'$", trigger["items"]))
@@ -975,8 +977,10 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
     expect("seed never gates on all-source, docs, or every push", not (
         {"src/**", "**", "docs/**", "**/*.kt", "**/*.java"} & actual
     ), failures)
-    expect("launcher-only gradlew never triggers protected-main cache prime",
-           "gradlew" not in actual, failures)
+    # The optional metadata fingerprint now includes the launchers. Keep the
+    # producer trigger aligned without admitting broad product-source pushes.
+    expect("launcher changes refresh the exact metadata seed",
+           {"gradlew", "gradlew.bat"} <= actual, failures)
     expect("IDEA lanes are independent; protected-main prime runs only the ordinary lane",
            "  starterDriver:" in workflow
            and "    name: Starter / Driver E2E (${{ matrix.lane }})" in workflow
