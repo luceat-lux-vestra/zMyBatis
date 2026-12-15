@@ -433,7 +433,7 @@ internal class PostgreSqlExecutionProbe private constructor(
                 setProperty("socketTimeout", "20")
                 if (intervalMs != null) setProperty("options", "-c client_connection_check_interval=$intervalMs")
             }
-            checkNotNull(PostgreSqlDriver().connect(POSTGRES_E2E_URL, properties)).use { client ->
+            connect(properties).use { client ->
                 val (pid, observedInterval) = client.createStatement().use { statement ->
                     statement.queryTimeout = 5
                     statement.executeQuery("SELECT pg_backend_pid(), setting::integer FROM pg_settings " +
@@ -619,9 +619,8 @@ internal class PostgreSqlExecutionProbe private constructor(
     }
 
     companion object {
-        private fun connect(): Connection = checkNotNull(
-            PostgreSqlDriver().connect(POSTGRES_E2E_URL, Properties().apply { setProperty("user", "zmybatis") }),
-        )
+        private fun connect(properties: Properties = Properties().apply { setProperty("user", "zmybatis") }): Connection =
+            checkNotNull(PostgreSqlDriver().connect(POSTGRES_E2E_URL, properties))
 
         fun calibrateClientDisconnect() {
             val defaultStopped = reserve().use { probe ->
