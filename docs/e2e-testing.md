@@ -197,8 +197,22 @@ two separately provisioned JDBC-only controls now measure transport abort at the
 actual default setting and at 1000 ms, with live server readback, independent lock,
 bounded polling and unchanged sequences. Any control cancellation is explicitly
 fixture cleanup after the observation; it is not a native cancellation result.
-No server-wide or native datasource setting change, no waiver of the original
-native deadline, and no inference of legacy-wrapper equivalence from JDBC controls.
+CI49445668867 reproduced lingering backend at interval 0 and termination at
+1000 ms in the independent JDBC controls; its original default native backend
+remained blocked after real project switch. The next paired experiment registers
+a second, separately named test-only datasource with a startup connection-check
+interval of 1000 ms at the final project switch. The checked SQL can wait on its
+unique advisory lock only if its own session reports the expected setting.
+Both registered-action queries must be independently blocked on distinct holders
+immediately before the same normal switch, and both locks stay held through the
+original 30-second post-switch deadline. Record both actual backend states even
+if either fails. The default datasource is unchanged; both must stop for the
+existing strict gate to pass, with unchanged sentinels and deferred positive
+controls after normal IDE shutdown. No global setting change, harness cancel
+of either native backend, waiver of the default gate, or claim of stock wrapper
+equivalence. The restart lane also has independent borrowed-editor refusal
+diagnostics for same-text original/independent position and replaced-text
+original position. These are test candidates, not qualified runtime results.
 The restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
 class retains both deliberate launches and the strict theme reporter. Never

@@ -27,6 +27,7 @@ import kotlin.time.Duration.Companion.seconds
 internal const val POSTGRES_E2E_DRIVER_ID = "zmybatis-postgresql-fixture"
 internal const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis PostgreSQL fixture"
 internal const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
+internal const val POSTGRES_CHECKED_DATA_SOURCE_NAME = "zMyBatis disconnect-check fixture"
 internal const val POSTGRES_RESTART_USER = "zmybatis_restart"
 private const val POSTGRES_E2E_URL = "jdbc:postgresql://127.0.0.1:5432/zmybatis"
 
@@ -359,6 +360,14 @@ internal class PostgreSqlExecutionProbe private constructor(
     val blockedExecutionSql: String
         get() = "SELECT $nextValue AS RESULT_VALUE FROM pg_advisory_xact_lock(CAST('$barrierKey' AS BIGINT))"
 
+    // Only the requested session setting can acquire this exact held lock.
+    // An incorrect setting either returns without waiting or errors; neither
+    // satisfies the actual blocked-backend and untouched-sequence assertions.
+    fun blockedExecutionSqlForInterval(intervalMs: Int): String =
+        "SELECT $nextValue AS RESULT_VALUE FROM pg_advisory_xact_lock(CASE WHEN " +
+            "(SELECT setting::integer FROM pg_settings WHERE name = 'client_connection_check_interval') = $intervalMs " +
+            "THEN CAST('$barrierKey' AS BIGINT) ELSE NULL END)"
+
     class ExecutionBarrier internal constructor(
         private val connection: Connection,
         private val sequence: String,
@@ -576,8 +585,12 @@ internal class PostgreSqlExecutionProbe private constructor(
 
     // Independent JDBC positive control runs the exact synthetic SQL only after
     // the cancellation assertion at IDE shutdown. Not a product execution claim.
-    fun proveJdbcPositiveControl(sql: String, expectedResult: Long) {
-        connect().use { connection ->
+    fun proveJdbcPositiveControl(sql: String, expectedResult: Long, intervalMs: Int? = null) {
+        val properties = Properties().apply {
+            setProperty("user", "zmybatis")
+            if (intervalMs != null) setProperty("options", "-c client_connection_check_interval=$intervalMs")
+        }
+        connect(properties).use { connection ->
             check(connection.autoCommit) { "JDBC control must commit its disposable mutation" }
             connection.createStatement().use { statement ->
                 statement.executeQuery(sql).use { rows ->
@@ -681,7 +694,10 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     driverId: String = POSTGRES_E2E_DRIVER_ID,
     dataSourceName: String = POSTGRES_E2E_DATA_SOURCE_NAME,
     credential: RestartPostgreSqlCredential? = null,
+    clientConnectionCheckIntervalMs: Int? = null,
 ): String = withContext {
+    check(clientConnectionCheckIntervalMs == null ||
+        (credential == null && dataSourceName == POSTGRES_CHECKED_DATA_SOURCE_NAME && clientConnectionCheckIntervalMs == 1000))
     val project = singleProject()
     val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
     val manager = utility(FixtureLocalDataSourceManagerUtility::class).getInstance(project)
@@ -706,7 +722,10 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
             setDatabaseDriver(configuredDriver)
             check(getDatabaseDriver().getId() == driverId)
             setDriverClass("org.postgresql.Driver")
-            setUrlSmart(if (credential == null) "$POSTGRES_E2E_URL?user=zmybatis" else POSTGRES_E2E_URL)
+            val url = if (credential == null) "$POSTGRES_E2E_URL?user=zmybatis" else POSTGRES_E2E_URL
+            val checkedUrl = if (clientConnectionCheckIntervalMs == null) url else
+                "$url&options=-c%20client_connection_check_interval%3D$clientConnectionCheckIntervalMs"
+            setUrlSmart(checkedUrl)
             setUsername(if (credential == null) "zmybatis" else POSTGRES_RESTART_USER)
             setAuthProviderId(if (credential == null) "no-auth" else "user-pass")
             if (credential != null) {

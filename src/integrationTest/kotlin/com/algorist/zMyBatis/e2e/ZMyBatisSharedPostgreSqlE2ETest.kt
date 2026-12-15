@@ -513,6 +513,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private lateinit var largeZeroProbe: PostgreSqlExecutionProbe
     private lateinit var largeBoundProbe: PostgreSqlExecutionProbe
     private lateinit var projectCloseProbe: PostgreSqlExecutionProbe
+    private lateinit var checkedCloseProbe: PostgreSqlExecutionProbe
     private var generatedMapperCount = 0
 
     @BeforeAll
@@ -531,6 +532,13 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
                 <mapper namespace="fixture.ProjectCloseMapper">
                 <select id="ping">${projectCloseProbe.blockedExecutionSql}</select>
+                </mapper>
+            """.trimIndent())
+            checkedCloseProbe = fixture.probe()
+            Files.writeString(projectDir.resolve("PostgreSqlCheckedCloseQuery.xml"), """
+                <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+                <mapper namespace="fixture.CheckedCloseMapper">
+                <select id="ping">${checkedCloseProbe.blockedExecutionSqlForInterval(1000)}</select>
                 </mapper>
             """.trimIndent())
             scriptFirstProbe = fixture.probe()
@@ -1225,67 +1233,104 @@ class ZMyBatisSharedPostgreSqlE2ETest {
      * invalidation fixture and does not identify disposed SDK editor objects.
      */
     private fun Driver.switchWithNativeQueryInFlight(switch: () -> Unit) {
-        // Distinguish server-side transport-loss behavior from IDE lifecycle.
-        // These independent probes do not change the native datasource or gate.
         PostgreSqlExecutionProbe.calibrateClientDisconnect()
-        projectCloseProbe.withExecutionBarrier { barrier ->
-            projectCloseProbe.assertNotExecuted()
-            check(barrier.activeBackendPids().isEmpty()) { "fixture query must not already be active" }
-            openFile("PostgreSqlProjectCloseQuery.xml")
-            ui.codeEditorForFile("PostgreSqlProjectCloseQuery.xml").clickOnPosition(3, 20)
-            ideFrame { invokeAction("zMyBatis.Execute", now = false) }
-
-            waitFor("in-flight close datasource chooser or refusal", timeout = 30.seconds) {
-                ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
-                    openZMyBatisExecutionFailureTitle() != null
-            }
-            assertNoZMyBatisExecutionFailure("in-flight close target selection")
-            val dataSourceList = ui.popup().list()
-            dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
-            dataSourceList.setFocus()
-            dataSourceList.keyboard { right() }
-            waitFor("in-flight close explicit public schema submenu", timeout = 3.minutes) {
-                ui.popups().list().last().hasText("public")
-            }
-            ui.popups().list().last().waitOneText("public").click()
-            ui.dialog(title = "zMyBatis — SQL Preview") {
-                assertEquals(projectCloseProbe.blockedExecutionSql, textArea().text.trim())
+        // Register the isolated checked datasource only at the final switch.
+        // The ordinary datasource remains unchanged throughout the cohort.
+        val checkedId = preparePostgreSqlFixtureThroughDatabaseToolsApi(
+            fixture.projectDir, dataSourceName = POSTGRES_CHECKED_DATA_SOURCE_NAME,
+            clientConnectionCheckIntervalMs = 1000,
+        )
+        assertFalse(checkedId == readPostgreSqlDataSourceId(fixture.projectDir))
+        projectCloseProbe.withExecutionBarrier { defaultBarrier ->
+            checkedCloseProbe.withExecutionBarrier { checkedBarrier ->
+                val defaultPid = startBlockedNativeQuery(
+                    projectCloseProbe, defaultBarrier, "PostgreSqlProjectCloseQuery.xml",
+                    POSTGRES_E2E_DATA_SOURCE_NAME, projectCloseProbe.blockedExecutionSql,
+                )
+                val checkedPid = startBlockedNativeQuery(
+                    checkedCloseProbe, checkedBarrier, "PostgreSqlCheckedCloseQuery.xml",
+                    POSTGRES_CHECKED_DATA_SOURCE_NAME, checkedCloseProbe.blockedExecutionSqlForInterval(1000),
+                )
+                assertFalse(defaultPid == checkedPid)
+                assertEquals(listOf(defaultPid), defaultBarrier.blockedBackendPids())
+                assertEquals(listOf(checkedPid), checkedBarrier.blockedBackendPids())
                 projectCloseProbe.assertNotExecuted()
-                button("Execute").click()
-            }
+                checkedCloseProbe.assertNotExecuted()
+                println("ZMYBATIS_592_PROJECT_CLOSE paired_native_queries=blocked checked_interval_ms=1000 server_sentinels=unchanged")
 
-            val blocked = waitFor(
-                message = "native backend is blocked by this exact independent advisory-lock holder",
-                timeout = 2.minutes,
-                getter = { barrier.blockedBackendPids() },
-                checker = { it.size == 1 },
-            ).single()
-            assertEquals(listOf(blocked), barrier.activeBackendPids(), "exactly one fixture backend must be active")
-            projectCloseProbe.assertNotExecuted()
-            println("ZMYBATIS_592_PROJECT_CLOSE native_query=blocked server_sentinel=unchanged")
-
-            // Keep the lock held throughout normal same-window project close.
-            // A forced IDE exit, timeout or merely closing the result grid is
-            // insufficient: the fixture must reach the new live project.
-            switch()
-            try {
-                waitFor("old native query no longer active while independent lock remains held", timeout = 30.seconds) {
-                    barrier.activeBackendPids().isEmpty()
-                }
-            } catch (failure: Throwable) {
-                runCatching {
-                    val active = barrier.activeBackendPids()
-                    val waiting = barrier.blockedBackendPids()
-                    println("ZMYBATIS_592_PROJECT_CLOSE timeout_observation=true " +
-                        "original_backend_active=${blocked in active} original_backend_still_blocked=${blocked in waiting} " +
-                        "active_count=${active.size} blocked_count=${waiting.size}")
+                // Both real native queries experience the same normal project
+                // switch. Both locks remain held and neither backend is canceled
+                // by the harness. Preserve the strict default deadline.
+                switch()
+                fun recordObservation() {
+                    val defaultActive = defaultBarrier.activeBackendPids()
+                    val checkedActive = checkedBarrier.activeBackendPids()
+                    val defaultWaiting = defaultBarrier.blockedBackendPids()
+                    val checkedWaiting = checkedBarrier.blockedBackendPids()
+                    println("ZMYBATIS_592_PROJECT_CLOSE paired_observation=true " +
+                        "default_original_active=${defaultPid in defaultActive} default_original_blocked=${defaultPid in defaultWaiting} " +
+                        "checked_original_active=${checkedPid in checkedActive} checked_original_blocked=${checkedPid in checkedWaiting} " +
+                        "default_active_count=${defaultActive.size} checked_active_count=${checkedActive.size} " +
+                        "sdk_editor_disposal=unverified")
                     projectCloseProbe.assertNotExecuted()
-                }.exceptionOrNull()?.let { if (it !== failure) failure.addSuppressed(it) }
-                throw failure
+                    checkedCloseProbe.assertNotExecuted()
+                }
+                try {
+                    waitFor("both old native queries no longer active while independent locks remain held", timeout = 30.seconds) {
+                        defaultBarrier.activeBackendPids().isEmpty() && checkedBarrier.activeBackendPids().isEmpty()
+                    }
+                } catch (failure: Throwable) {
+                    runCatching { recordObservation() }.exceptionOrNull()?.let {
+                        if (it !== failure) failure.addSuppressed(it)
+                    }
+                    throw failure
+                }
+                recordObservation()
+                println("ZMYBATIS_592_PROJECT_CLOSE old_project_closed=true native_queries_active=false server_sentinels=unchanged sdk_editor_disposal=unverified")
             }
-            projectCloseProbe.assertNotExecuted()
-            println("ZMYBATIS_592_PROJECT_CLOSE old_project_closed=true native_query_active=false server_sentinel=unchanged sdk_editor_disposal=unverified")
         }
+    }
+
+    private fun Driver.startBlockedNativeQuery(
+        probe: PostgreSqlExecutionProbe,
+        barrier: PostgreSqlExecutionProbe.ExecutionBarrier,
+        mapper: String,
+        dataSource: String,
+        expectedSql: String,
+    ): Int {
+        probe.assertNotExecuted()
+        check(barrier.activeBackendPids().isEmpty()) { "fixture query must not already be active" }
+        openFile(mapper)
+        ui.codeEditorForFile(mapper).clickOnPosition(3, 20)
+        ideFrame { invokeAction("zMyBatis.Execute", now = false) }
+
+        waitFor("in-flight close datasource chooser or refusal", timeout = 30.seconds) {
+            ui.popups().list().any { it.hasText(dataSource) } ||
+                openZMyBatisExecutionFailureTitle() != null
+        }
+        assertNoZMyBatisExecutionFailure("in-flight close target selection")
+        val dataSourceList = ui.popup().list()
+        dataSourceList.clickItem(dataSource, fullMatch = false)
+        dataSourceList.setFocus()
+        dataSourceList.keyboard { right() }
+        waitFor("in-flight close explicit public schema submenu", timeout = 3.minutes) {
+            ui.popups().list().last().hasText("public")
+        }
+        ui.popups().list().last().waitOneText("public").click()
+        ui.dialog(title = "zMyBatis — SQL Preview") {
+            assertEquals(expectedSql, textArea().text.trim())
+            probe.assertNotExecuted()
+            button("Execute").click()
+        }
+        val blocked = waitFor(
+            message = "native backend is blocked by this exact independent advisory-lock holder",
+            timeout = 2.minutes,
+            getter = { barrier.blockedBackendPids() },
+            checker = { it.size == 1 },
+        ).single()
+        assertEquals(listOf(blocked), barrier.activeBackendPids(), "exactly one fixture backend must be active")
+        probe.assertNotExecuted()
+        return blocked
     }
 
     @Test
@@ -1293,12 +1338,14 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject() {
         println("ZMYBATIS_E2E_REAL_PROJECT_SCALE generated_mapper_xml_count=$generatedMapperCount noise_mapper_count=256 cross_document_include=true")
         fixture.claim("large_project", preview = false, switchTo = largeProjectDir,
-            requiredProbes = listOf(largeZeroProbe, largeBoundProbe, projectCloseProbe), afterClose = {
+            requiredProbes = listOf(largeZeroProbe, largeBoundProbe, projectCloseProbe, checkedCloseProbe), afterClose = {
                 largeZeroProbe.assertExecutedOnce()
                 largeBoundProbe.assertExecutedOnce()
-                // Detect late or retried execution after the lock is released.
+                // Detect late or retried execution after the locks are released.
                 projectCloseProbe.assertNotExecuted()
+                checkedCloseProbe.assertNotExecuted()
                 projectCloseProbe.proveJdbcPositiveControl(projectCloseProbe.blockedExecutionSql, 1L)
+                checkedCloseProbe.proveJdbcPositiveControl(checkedCloseProbe.blockedExecutionSqlForInterval(1000), 1L, intervalMs = 1000)
             }, aroundSwitch = { switch -> switchWithNativeQueryInFlight(switch) }) {
             largeZeroProbe.assertNotExecuted()
             largeBoundProbe.assertNotExecuted()

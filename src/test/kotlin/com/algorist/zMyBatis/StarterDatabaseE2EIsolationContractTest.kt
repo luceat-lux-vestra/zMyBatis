@@ -435,7 +435,8 @@ class StarterDatabaseE2EIsolationContractTest {
         assertTrue(
             "shared popup and large project require separate actual DB witnesses for both positive executions",
             shared.contains("requiredProbes = listOf(popupZeroProbe, popupBoundProbe), afterClose = {") &&
-                shared.contains("requiredProbes = listOf(largeZeroProbe, largeBoundProbe, projectCloseProbe), afterClose = {") &&
+                shared.contains("requiredProbes = listOf(largeZeroProbe, largeBoundProbe, projectCloseProbe, checkedCloseProbe), afterClose = {") &&
+                shared.contains("checkedCloseProbe.proveJdbcPositiveControl(checkedCloseProbe.blockedExecutionSqlForInterval(1000), 1L, intervalMs = 1000)") &&
                 shared.contains("aroundSwitch = { switch -> switchWithNativeQueryInFlight(switch) }") &&
                 shared.contains("projectCloseProbe.proveJdbcPositiveControl(projectCloseProbe.blockedExecutionSql, 1L)") &&
                 listOf("popupZeroProbe", "popupBoundProbe", "largeZeroProbe", "largeBoundProbe").all { probe ->
