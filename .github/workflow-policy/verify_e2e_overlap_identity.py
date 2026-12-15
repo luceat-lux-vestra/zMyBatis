@@ -44,7 +44,9 @@ def consume(root: Path, java_target: str, env: dict[str, str]) -> dict[str, str]
     expected = candidate_env(env)
     require(positive_id(env["OBSERVED_CANDIDATE_ARTIFACT_ID"]), "invalid observed artifact ID")
     require(root.is_dir() and not root.is_symlink(), "invalid artifact directory")
-    manifests = list(root.rglob("validation-candidate-manifest.txt"))
+    entries = list(root.rglob("*"))
+    require(not any(p.is_symlink() for p in entries), "symlink in artifact")
+    manifests = [p for p in entries if p.name == "validation-candidate-manifest.txt"]
     require(len(manifests) == 1, "expected one candidate manifest")
     expected["EXPECTED_CANDIDATE_SHA256"] = read_fields(manifests[0])["plugin_sha256"]
     archive = verified_archive(root, java_target, expected)
