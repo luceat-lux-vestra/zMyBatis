@@ -108,6 +108,19 @@ def validate(bundle, key, head):
 
 
 def pack(root, home, bundle, key, head):
+    total = count = 0
+
+    def bounded_copy(src, dst):
+        nonlocal total, count
+        size = Path(src).stat().st_size
+        if total + size > LIMIT or count >= MAX_FILES:
+            raise BundleTooLarge("oversized bundle")
+        total += size
+        count += 1
+        return shutil.copy2(src, dst)
+
+    # copytree wraps OSError, not BundleTooLarge (ValueError); budget excess
+    # remains a distinct optional skip. Final inventory independently validates.
     bundle.mkdir()
     (bundle / "metadata").mkdir()
     for p in sorted((home / "caches/modules-2").iterdir()):
@@ -115,8 +128,10 @@ def pack(root, home, bundle, key, head):
             if p.is_symlink() or not p.is_dir():
                 raise ValueError("invalid source metadata")
             shutil.copytree(p, bundle / "metadata" / p.name,
-                            symlinks=True, ignore=shutil.ignore_patterns("*.lock", "gc.properties"))
-    shutil.copytree(root / ".intellijPlatform/ides/layoutIndex", bundle / "layoutIndex", symlinks=True)
+                            symlinks=True, copy_function=bounded_copy,
+                            ignore=shutil.ignore_patterns("*.lock", "gc.properties"))
+    shutil.copytree(root / ".intellijPlatform/ides/layoutIndex", bundle / "layoutIndex",
+                    symlinks=True, copy_function=bounded_copy)
     (bundle / "manifest.json").write_text(json.dumps({"key": key, "head": head, "files": files(bundle)}, sort_keys=True))
     validate(bundle, key, head)
 
@@ -124,7 +139,7 @@ def pack(root, home, bundle, key, head):
 def eligible(run):
     return (run.get("event") == "push" and run.get("head_branch") == "main"
             and run.get("status") == "completed" and run.get("conclusion") == "success"
-            and run.get("path") == WORKFLOW
+            and run.get("path") in (WORKFLOW, WORKFLOW + "@main", WORKFLOW + "@refs/heads/main")
             and (run.get("head_repository") or {}).get("full_name") == REPO
             and (run.get("repository") or {}).get("full_name") == REPO
             and isinstance(run.get("id"), int) and run["id"] > 0
@@ -165,14 +180,16 @@ def install(root, home, bundle):
     layout = root / ".intellijPlatform/ides/layoutIndex"
     if layout.exists() or any(p.is_symlink() for p in (layout, layout.parent, layout.parent.parent)):
         return False
-    if modules.is_symlink() or not modules.is_dir():
+    if any(p.is_symlink() or (p.exists() and not p.is_dir())
+           for p in (home, modules.parent, modules)):
         return False
-    existing = [p for p in modules.iterdir() if METADATA.fullmatch(p.name)]
+    existing = [p for p in modules.iterdir() if METADATA.fullmatch(p.name)] if modules.exists() else []
     if any(p.is_symlink() or not p.is_dir() for p in existing):
         return False
     # No Gradle invocation/daemon before this step. Copy only validated metadata,
     # never downloaded jars, transforms, init scripts or IDE system state.
     # An install I/O failure is fatal, not a partial-cache fallback.
+    modules.mkdir(parents=True, exist_ok=True)
     for p in existing:
         shutil.rmtree(p)
     for p in (bundle / "metadata").iterdir():
@@ -223,6 +240,21 @@ def self_test():
                "conclusion": "success", "path": WORKFLOW, "head_sha": head,
                "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
         assert eligible(run)
+        assert eligible(dict(run, path=WORKFLOW + "@main"))
+        assert eligible(dict(run, path=WORKFLOW + "@refs/heads/main"))
+        for suffix in ("@other", "@refs/tags/main", "@refs/heads/other"):
+            assert not eligible(dict(run, path=WORKFLOW + suffix))
+        cold_root, cold_home = t / "cold-root", t / "cold-home"
+        cold_root.mkdir()
+        assert install(cold_root, cold_home, bundle)
+        assert (cold_home / "caches/modules-2/metadata-2.107/test.bin").read_bytes() == b"metadata"
+        blocked_home = t / "blocked-home"
+        blocked_home.mkdir()
+        (blocked_home / "caches").symlink_to(cold_home / "caches", target_is_directory=True)
+        blocked_root = t / "blocked-root"
+        blocked_root.mkdir()
+        assert not install(blocked_root, blocked_home, bundle)
+        assert not (blocked_root / ".intellijPlatform").exists()
         from unittest.mock import patch
         # A miss never invokes install. Only the exact eligible run and name may download.
         import sys
