@@ -207,6 +207,17 @@ owns packaged-plugin/service loading, typed XML refusal, and one XML materialize
 PostgreSQL result case. Java-source parity, broad history/lifecycle parity, every DBMS/dialect,
 and IDEA-only UX are not inferred from that host.
 
+### Optional trusted-main E2E metadata reuse (#596)
+
+The existing protected-main dependency prime may publish a small, fingerprinted
+metadata/layout-index artifact for compatible PR E2E jobs. It expires after
+seven days. A quiet period with no qualifying main push, changed inputs, an
+unavailable artifact, or incompatible destination is an expected online
+preparation path, not a skipped runtime check. Manual E2E runs do not refresh
+the seed; do not add periodic producers or PR cache writers to avoid a miss.
+Reassess retention or refresh only with observed hit frequency, freshness and
+marginal producer cost. A cold miss retains the normal online Gradle path.
+
 ### Native-console investigation feedback (#596)
 
 For interim #592 SDK binary/selection diagnostics, use the manual-only

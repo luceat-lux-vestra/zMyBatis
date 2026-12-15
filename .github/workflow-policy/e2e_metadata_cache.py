@@ -178,7 +178,12 @@ def find_bundle(key, temp):
 def install(root, home, bundle):
     modules = home / "caches/modules-2"
     layout = root / ".intellijPlatform/ides/layoutIndex"
-    if layout.exists() or any(p.is_symlink() for p in (layout, layout.parent, layout.parent.parent)):
+    if layout.exists() or layout.is_symlink():
+        return False
+    if any(p.is_symlink() or (p.exists() and not p.is_dir())
+           for p in (layout.parent, layout.parent.parent)):
+        return False
+    if home.resolve() != home:
         return False
     if any(p.is_symlink() or (p.exists() and not p.is_dir())
            for p in (home, modules.parent, modules)):
@@ -255,6 +260,18 @@ def self_test():
         blocked_root.mkdir()
         assert not install(blocked_root, blocked_home, bundle)
         assert not (blocked_root / ".intellijPlatform").exists()
+        linked_home = t / "linked-home"
+        linked_home.symlink_to(cold_home, target_is_directory=True)
+        assert not install(blocked_root, linked_home, bundle)
+        for parent in (Path(".intellijPlatform"), Path(".intellijPlatform/ides")):
+            bad_root = t / ("bad-layout-" + parent.name)
+            bad_root.mkdir()
+            bad = bad_root / parent
+            bad.parent.mkdir(parents=True, exist_ok=True)
+            bad.write_text("not a directory")
+            unused_home = t / ("unused-home-" + parent.name)
+            assert not install(bad_root, unused_home, bundle)
+            assert not unused_home.exists()
         from unittest.mock import patch
         # A miss never invokes install. Only the exact eligible run and name may download.
         import sys
@@ -296,7 +313,9 @@ def main():
         self_test()
         return
     root = Path.cwd().resolve()
-    home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle"))).resolve()
+    # Keep the lexical path until destination validation; resolving here would
+    # hide a symlink before install can reject it.
+    home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle"))).absolute()
     if mode == "pack":
         if os.environ["GITHUB_REPOSITORY"] != REPO or os.environ["GITHUB_REF"] != "refs/heads/main" or os.environ["GITHUB_EVENT_NAME"] != "push":
             raise ValueError("untrusted producer")
