@@ -1,0 +1,201 @@
+# Isolated feasibility study. Not a required check or a replacement for canonical Build/E2E.
+name: Research Build and E2E preparation overlap
+on:
+  push:
+    branches: [exp/596-build-e2e-overlap]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+  producer:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 25
+    outputs:
+      archive_sha256: ${{ steps.build.outputs.archive_sha256 }}
+      candidate_sha: ${{ steps.build.outputs.candidate_sha }}
+      artifact_name: ${{ steps.build.outputs.artifact_name }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Compile maintained Maven acceptance sample
+        run: mvn --batch-mode --no-transfer-progress -f samples/manual-release-validation/pom.xml compile
+      - name: Build exact research candidate
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          name="research-overlap-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT"
+          echo "RESEARCH_PHASE phase=producer_build_start epoch_ms=$(date +%s%3N)"
+          ./gradlew buildPlugin -PpluginVersion="$version"
+          mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
+          test "${#archives[@]}" -eq 1
+          artifact="${archives[0]}"
+          base="$(basename "$artifact")"
+          [[ "$base" == *-"$version".zip ]]
+          digest="$(sha256sum "$artifact" | awk '{print $1}')"
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          printf 'candidate_sha=%s\ncandidate_version=%s\njava_target=%s\nplugin_artifact=%s\nplugin_sha256=%s\nworkflow_run_id=%s\nworkflow_run_attempt=%s\n' "$GITHUB_SHA" "$version" "$java_target" "$base" "$digest" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > build/research-candidate-manifest.txt
+          printf 'candidate_sha=%s\narchive_sha256=%s\nartifact_name=%s\n' "$GITHUB_SHA" "$digest" "$name" >> "$GITHUB_OUTPUT"
+          echo "RESEARCH_PHASE phase=producer_build_end epoch_ms=$(date +%s%3N)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: |
+            build/distributions/*.zip
+            build/research-candidate-manifest.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Record artifact publication
+        run: echo "RESEARCH_PHASE phase=producer_uploaded epoch_ms=$(date +%s%3N)"
+  consumer:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 35
+    outputs:
+      archive_sha256: ${{ steps.candidate.outputs.archive_sha256 }}
+      candidate_sha: ${{ steps.candidate.outputs.candidate_sha }}
+      artifact_name: ${{ steps.candidate.outputs.artifact_name }}
+      artifact_id: ${{ steps.candidate.outputs.artifact_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Install ARM64 EGL
+        run: bash .github/scripts/install-arm64-egl.sh
+      - name: Prepare independent E2E tasks before candidate exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          echo "RESEARCH_PHASE phase=preflight_start epoch_ms=$(date +%s%3N)"
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest
+          echo "RESEARCH_PHASE phase=preflight_end epoch_ms=$(date +%s%3N)"
+      - name: Resolve published exact-run candidate
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          name="research-overlap-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT"
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          echo "RESEARCH_PHASE phase=rendezvous_start epoch_ms=$(date +%s%3N)"
+          # Only this run, this attempt, this exact source. Bounded wait, no local ZIP fallback.
+          deadline=$((SECONDS + 180))
+          while :; do
+            matches="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" | jq -sc --arg name "$name" '[.[].artifacts[] | select(.name == $name and .expired == false)]')"
+            count="$(jq 'length' <<< "$matches")"
+            test "$count" -le 1
+            if [ "$count" -eq 1 ]; then break; fi
+            test "$SECONDS" -lt "$deadline"
+            sleep 3
+          done
+          artifact_id="$(jq -r '.[0].id' <<< "$matches")"
+          [[ "$artifact_id" =~ ^[1-9][0-9]*$ ]]
+          echo "RESEARCH_PHASE phase=artifact_visible epoch_ms=$(date +%s%3N)"
+          dir="$RUNNER_TEMP/research-overlap-candidate"
+          mkdir "$dir"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$dir"
+          mapfile -t manifests < <(find "$dir" -type f -name research-candidate-manifest.txt -print)
+          mapfile -t archives < <(find "$dir" -type f -name '*.zip' -print)
+          test "${#manifests[@]}" -eq 1
+          test "${#archives[@]}" -eq 1
+          manifest="${manifests[0]}"
+          archive="$(realpath "${archives[0]}")"
+          value() { sed -n "s/^$1=//p" "$manifest"; }
+          test "$(value candidate_sha)" = "$GITHUB_SHA"
+          test "$(value candidate_version)" = "$version"
+          test "$(value workflow_run_id)" = "$GITHUB_RUN_ID"
+          test "$(value workflow_run_attempt)" = "$GITHUB_RUN_ATTEMPT"
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          test "$java_target" = "$EXPECTED_JAVA_MAJOR"
+          test "$(value java_target)" = "$java_target"
+          test "$(value plugin_artifact)" = "$(basename "$archive")"
+          digest="$(sha256sum "$archive" | awk '{print $1}')"
+          test "$(value plugin_sha256)" = "$digest"
+          printf 'ZMYBATIS_E2E_PLUGIN_ARCHIVE=%s\nZMYBATIS_E2E_CANDIDATE_VERSION=%s\nRESEARCH_CANDIDATE_DIGEST=%s\n' "$archive" "$version" "$digest" >> "$GITHUB_ENV"
+          printf 'candidate_sha=%s\narchive_sha256=%s\nartifact_name=%s\nartifact_id=%s\n' "$GITHUB_SHA" "$digest" "$name" "$artifact_id" >> "$GITHUB_OUTPUT"
+          echo "RESEARCH_PHASE phase=candidate_verified epoch_ms=$(date +%s%3N)"
+      - name: Execute complete ordinary E2E
+        shell: bash
+        env:
+          ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: '0'
+        run: |
+          set -euo pipefail
+          cleanup() { docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run --detach --rm --name zmybatis-postgres-e2e -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis -e POSTGRES_HOST_AUTH_METHOD=trust -p 5432:5432 postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa
+          for attempt in $(seq 1 60); do
+            if docker exec zmybatis-postgres-e2e pg_isready -h 127.0.0.1 -U zmybatis -d zmybatis >/dev/null &&
+               docker exec zmybatis-postgres-e2e psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx '1'; then
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then exit 1; fi
+            sleep 1
+          done
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
+          echo "RESEARCH_PHASE phase=runtime_start epoch_ms=$(date +%s%3N)"
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun --tests com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest --stacktrace 2>&1 | tee research-overlap.log
+          python3 .github/workflow-policy/verify_runtime_test_results.py ordinary
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:integrationTest outcome=SUCCESS duration_ms=[0-9]+$' research-overlap.log
+          test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=.*result=PASS deferred_proof=VERIFIED' research-overlap.log)" -eq 10
+          test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=no_datasource_refusal .*result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE' research-overlap.log)" -eq 1
+          test "$(grep -c 'ZMYBATIS_E2E_PHASE scenario=sharedPostgreSqlOrdinary .*phase=scenario_end' research-overlap.log)" -eq 1
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
+          echo "RESEARCH_PHASE phase=runtime_end epoch_ms=$(date +%s%3N)"
+  identity:
+    needs: [producer, consumer]
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require independent producer and consumer identity agreement
+        env:
+          PRODUCER_SHA: ${{ needs.producer.outputs.candidate_sha }}
+          CONSUMER_SHA: ${{ needs.consumer.outputs.candidate_sha }}
+          PRODUCER_DIGEST: ${{ needs.producer.outputs.archive_sha256 }}
+          CONSUMER_DIGEST: ${{ needs.consumer.outputs.archive_sha256 }}
+          PRODUCER_NAME: ${{ needs.producer.outputs.artifact_name }}
+          CONSUMER_NAME: ${{ needs.consumer.outputs.artifact_name }}
+          PRODUCER_ID: ${{ needs.producer.outputs.artifact_id }}
+          CONSUMER_ID: ${{ needs.consumer.outputs.artifact_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_SHA" = "$GITHUB_SHA"
+          test "$CONSUMER_SHA" = "$GITHUB_SHA"
+          [[ "$PRODUCER_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          test "$PRODUCER_DIGEST" = "$CONSUMER_DIGEST"
+          test "$PRODUCER_NAME" = "research-overlap-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT"
+          test "$PRODUCER_NAME" = "$CONSUMER_NAME"
+          [[ "$PRODUCER_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$PRODUCER_ID" = "$CONSUMER_ID"
+          echo "RESEARCH_OVERLAP_IDENTITY_PASS sha=$GITHUB_SHA digest=$PRODUCER_DIGEST artifact_id=$PRODUCER_ID"
