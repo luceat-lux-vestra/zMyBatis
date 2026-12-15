@@ -1,6 +1,6 @@
 # lifecycle-owner: zMyBatis #596 / engineering-governance #52
 # lifecycle-retire: remove after cross-runner metadata disposition
-name: Research metadata prime and ordinary runtime
+name: Research resolution-only metadata seed
 on:
   push:
     branches: [exp/596-metadata-cross-runner]
@@ -40,50 +40,13 @@ jobs:
           mkdir -p "$out" "$bundle/metadata"
           version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
           args=(-Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain)
-          # Model the existing protected-main prime; exact validation version for runtime ZIP.
+          # Model existing main prime; measure only dependency resolution increment.
           prime_start=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
           ./gradlew --no-daemon -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" buildPlugin :mybatis-engine:compileKotlin
           echo "RESEARCH_PRIME_BASELINE elapsed_ms=$(($(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')-prime_start))"
           mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
           test "${#archives[@]}" -eq 1
-          cp "${archives[0]}" "$bundle/candidate.zip"
-          sha256sum "$bundle/candidate.zip" | cut -d' ' -f1 > "$bundle/candidate.sha256"
-          printf '%s\n' "$version" > "$bundle/version"
-          start=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
-          ./gradlew "${args[@]}" --info integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest 2>&1 | tee "$out/prep.log"
-          end=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
-          grep -Eq '^ZMYBATIS_E2E_TASK task=:verifyStarterSecurityGraph outcome=SUCCESS duration_ms=[0-9]+$' "$out/prep.log"
-          for task in compileIntegrationTestKotlin prepareSandbox_integrationTest; do
-            grep -Eq "^ZMYBATIS_E2E_TASK task=:$task outcome=(SUCCESS|FROM_CACHE|UP_TO_DATE) duration_ms=[0-9]+$" "$out/prep.log"
-          done
-          if grep -Eq '^ZMYBATIS_E2E_TASK task=:(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' "$out/prep.log"; then exit 1; fi
-          test -f "$bundle/candidate.zip"
-          (cd build/classes/kotlin/integrationTest && find . -type f -name '*.class' -print0 | sort -z | xargs -0 -r sha256sum) > "$out/classes.sha256"
-          test -s "$out/classes.sha256"
-          echo "RESEARCH_CROSS_PREP arm=$ARM elapsed_ms=$((end-start)) class_count=$(wc -l < "$out/classes.sha256") class_manifest=$(sha256sum "$out/classes.sha256" | cut -d' ' -f1)"
-          python3 - "$out/prep.log" <<'PY'
-          import pathlib
-          import sys
-          lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
-          print("RESEARCH_CROSS_REQUESTS " + " ".join(f"{label}={sum(needle in x for x in lines)}" for label, needle in (
-              ("missing", "Resource missing."), ("download", "Downloading https:"),
-              ("metadata", "maven-metadata.xml"), ("evictions", "Cache entries evicted"))))
-          PY
-          ./gradlew --stop
-          home="${GRADLE_USER_HOME:-$HOME/.gradle}"
-          start=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
-          find "$home/caches/modules-2" -mindepth 1 -maxdepth 1 -type d -name 'metadata-*' -exec cp -a -t "$bundle/metadata" -- {} +
-          find "$bundle/metadata" -type f \( -name '*.lock' -o -name gc.properties \) -delete
-          test -n "$(find "$bundle/metadata" -type f -print -quit)"
-          cp -a .intellijPlatform/ides/layoutIndex "$bundle/layoutIndex"
-          test -n "$(find "$bundle/layoutIndex" -type f -name '*.json' -print -quit)"
-          test -z "$(find "$bundle" -type l -print -quit)"
-          printf '%s\n' "$GITHUB_SHA" > "$bundle/head"
-          java -version 2> "$bundle/java"
-          cp "$out/classes.sha256" "$bundle/classes.sha256"
-          end=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
-          echo "RESEARCH_CROSS_PACK elapsed_ms=$((end-start))"
-          # Outside the timed arm, record selected components and external file bytes.
+          # Resolve native classpaths without compiling or sandbox preparation; inventory hashes are included in the measured cost.
           cat > "$out/inventory.init.gradle" <<'GROOVY'
           import java.security.MessageDigest
           import org.gradle.api.artifacts.component.ModuleComponentIdentifier
@@ -126,10 +89,46 @@ jobs:
               }
           }
           GROOVY
+          seed_start=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
           RESEARCH_INVENTORY="$out/resolved.tsv" ./gradlew "${args[@]}" --no-configuration-cache --init-script "$out/inventory.init.gradle" researchResolvedInventory
+          echo "RESEARCH_RESOLUTION_ONLY_SEED elapsed_ms=$(($(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')-seed_start))"
           test -s "$out/resolved.tsv"
           grep -q '^ARTIFACT' "$out/resolved.tsv"
           echo "RESEARCH_CROSS_INVENTORY arm=$ARM rows=$(wc -l < "$out/resolved.tsv") digest=$(sha256sum "$out/resolved.tsv" | cut -d' ' -f1)"
+          ./gradlew --stop
+          home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          start=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
+          find "$home/caches/modules-2" -mindepth 1 -maxdepth 1 -type d -name 'metadata-*' -exec cp -a -t "$bundle/metadata" -- {} +
+          find "$bundle/metadata" -type f \( -name '*.lock' -o -name gc.properties \) -delete
+          test -n "$(find "$bundle/metadata" -type f -print -quit)"
+          cp -a .intellijPlatform/ides/layoutIndex "$bundle/layoutIndex"
+          test -n "$(find "$bundle/layoutIndex" -type f -name '*.json' -print -quit)"
+          test -z "$(find "$bundle" -type l -print -quit)"
+          printf '%s\n' "$GITHUB_SHA" > "$bundle/head"
+          java -version 2> "$bundle/java"
+          end=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
+          echo "RESEARCH_CROSS_PACK elapsed_ms=$((end-start))"
+          start=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
+          ./gradlew "${args[@]}" --info integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest 2>&1 | tee "$out/prep.log"
+          end=$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:verifyStarterSecurityGraph outcome=SUCCESS duration_ms=[0-9]+$' "$out/prep.log"
+          for task in compileIntegrationTestKotlin prepareSandbox_integrationTest; do
+            grep -Eq "^ZMYBATIS_E2E_TASK task=:$task outcome=(SUCCESS|FROM_CACHE|UP_TO_DATE) duration_ms=[0-9]+$" "$out/prep.log"
+          done
+          if grep -Eq '^ZMYBATIS_E2E_TASK task=:(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' "$out/prep.log"; then exit 1; fi
+          test -f "${archives[0]}"
+          (cd build/classes/kotlin/integrationTest && find . -type f -name '*.class' -print0 | sort -z | xargs -0 -r sha256sum) > "$out/classes.sha256"
+          test -s "$out/classes.sha256"
+          echo "RESEARCH_CROSS_PREP arm=$ARM elapsed_ms=$((end-start)) class_count=$(wc -l < "$out/classes.sha256") class_manifest=$(sha256sum "$out/classes.sha256" | cut -d' ' -f1)"
+          python3 - "$out/prep.log" <<'PY'
+          import pathlib
+          import sys
+          lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+          print("RESEARCH_CROSS_REQUESTS " + " ".join(f"{label}={sum(needle in x for x in lines)}" for label, needle in (
+              ("missing", "Resource missing."), ("download", "Downloading https:"),
+              ("metadata", "maven-metadata.xml"), ("evictions", "Cache entries evicted"))))
+          PY
+          cp "$out/classes.sha256" "$bundle/classes.sha256"
           cp "$out/resolved.tsv" "$bundle/resolved.tsv"
           (cd "$bundle" && find . -type f ! -name files.sha256 -print0 | sort -z | xargs -0 -r sha256sum > files.sha256)
           du -sb "$bundle"
@@ -271,122 +270,6 @@ jobs:
           cmp "$out/classes.sha256" "$bundle/classes.sha256"
           cmp "$out/resolved.tsv" "$bundle/resolved.tsv"
           echo "RESEARCH_CROSS_PARITY arm=$ARM PASS"
-      - name: Start pinned PostgreSQL E2E service
-        if: ${{ matrix.arm == 'restored' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker run --detach --rm \
-            --name zmybatis-postgres-e2e \
-            -e POSTGRES_USER=zmybatis \
-            -e POSTGRES_DB=zmybatis \
-            -e POSTGRES_HOST_AUTH_METHOD=trust \
-            -p 5432:5432 \
-            postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa
-          # The official image starts a temporary Unix-socket-only server during
-          # initdb and then shuts it down before launching the final TCP server. Waiting
-          # without -h can therefore produce a false-ready race. Require the final TCP
-          # listener and a real query through that listener.
-          for attempt in $(seq 1 60); do
-            if docker exec zmybatis-postgres-e2e               pg_isready -h 127.0.0.1 -U zmybatis -d zmybatis >/dev/null &&
-              docker exec zmybatis-postgres-e2e                 psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx '1'; then
-              break
-            fi
-            if [ "$attempt" -eq 60 ]; then
-              docker logs zmybatis-postgres-e2e
-              exit 1
-            fi
-            sleep 1
-          done
-          docker exec zmybatis-postgres-e2e             psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select version()'
-          # Require a password only for the disposable restart role. Ordinary
-          # fixtures and the native materialization proof retain their trust path.
-          docker exec --user postgres zmybatis-postgres-e2e sh -eu -c '
-            hba=$(psql -U zmybatis -d zmybatis -Atc "SHOW hba_file")
-            { printf "%s\n" "host zmybatis zmybatis_restart all scram-sha-256"; cat "$hba"; } > "$hba.restart-fixture"
-            mv "$hba.restart-fixture" "$hba"
-            psql -U zmybatis -d zmybatis -Atc "SELECT pg_reload_conf()" | grep -qx t
-          '
-          restart_password=$(openssl rand -hex 16)
-          echo "::add-mask::$restart_password"
-          printf 'ZMYBATIS_RESTART_FIXTURE_PASSWORD=%s\n' "$restart_password" >> "$GITHUB_ENV"
-
-      - name: Run exact candidate ordinary E2E with restored metadata
-        if: ${{ matrix.arm == 'restored' }}
-        env:
-          IDEA_LANE: ordinary
-          ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: '0'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bundle="$RUNNER_TEMP/cross-bundle"
-          export ZMYBATIS_E2E_PLUGIN_ARCHIVE="$bundle/candidate.zip"
-          export ZMYBATIS_E2E_CANDIDATE_SHA256="$(cat "$bundle/candidate.sha256")"
-          export ZMYBATIS_E2E_CANDIDATE_VERSION="$(cat "$bundle/version")"
-          test "$ZMYBATIS_E2E_CANDIDATE_VERSION" = "0.0.0-validation.sha${GITHUB_SHA:0:12}"
-          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
-          # Canonical mount validation; adapt ONLY the event guard for isolated push research.
-          policy="$RUNNER_TEMP/research-policy"
-          mkdir -p "$policy/scripts" "$policy/workflow-policy"
-          cp .github/workflow-policy/validate_local_ide.py "$policy/workflow-policy/"
-          python3 - "$policy/scripts/mount-e2e-ide.sh" <<'PY'
-          import pathlib
-          import sys
-          p = pathlib.Path(".github/scripts/mount-e2e-ide.sh").read_text()
-          old = 'test "$GITHUB_EVENT_NAME" = pull_request || return 1'
-          new = 'test "$GITHUB_EVENT_NAME" = push && test "$GITHUB_REF" = refs/heads/exp/596-metadata-cross-runner || return 1'
-          assert p.count(old) == 1
-          pathlib.Path(sys.argv[1]).write_text(p.replace(old, new))
-          PY
-          source "$policy/scripts/mount-e2e-ide.sh"
-          mount_e2e_distribution integrationTest
-          rm -rf build/test-results/integrationTest
-          ./gradlew --init-script .github/scripts/e2e-candidate-archive.init.gradle \
-            -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" \
-            -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun \
-            --tests com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest --stacktrace \
-            2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee "$RUNNER_TEMP/cross-proof/e2e.log"
-          python3 .github/workflow-policy/validate_local_ide.py records "$RUNNER_TEMP/cross-proof/e2e.log" IU "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 2
-          findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
-          if grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' "$RUNNER_TEMP/cross-proof/e2e.log"; then exit 1; fi
-          grep -Eq '^ZMYBATIS_E2E_TASK task=:integrationTest outcome=SUCCESS duration_ms=[0-9]+$' "$RUNNER_TEMP/cross-proof/e2e.log"
-          python3 .github/workflow-policy/verify_runtime_test_results.py ordinary
-          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
-          echo RESEARCH_METADATA_ORDINARY_RUNTIME=PASS
-      - name: Inspect native indexing diagnostics without exporting raw paths
-        if: ${{ always() && matrix.arm == 'restored' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          import json, re
-          root = Path("out/ide-tests/tests")
-          paths = [p for p in root.rglob("*.json") if "indexing-diagnostic" in str(p).lower()]
-          print("RESEARCH_INDEX_DIAGNOSTIC_COUNT", len(paths))
-          def walk(node, prefix=()):
-              if isinstance(node, dict):
-                  for k, v in node.items():
-                      if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,80}", k):
-                          yield from walk(v, prefix+(k,))
-              elif isinstance(node, (int, float)) and not isinstance(node, bool):
-                  if any(re.search(r"duration|time|millis|nanos|scanning|indexing|shared", k, re.I) for k in prefix):
-                      yield ".".join(prefix), node
-          for n, p in enumerate(sorted(paths)[:20]):
-              try:
-                  data = json.loads(p.read_text())
-              except (OSError, ValueError):
-                  print("RESEARCH_INDEX_DIAGNOSTIC_PARSE_FAILURE", n)
-                  continue
-              for key, val in list(walk(data))[:60]:
-                  print("RESEARCH_INDEX_METRIC", n, key, val)
-          logs = list(root.rglob("idea.log"))
-          print("RESEARCH_INDEX_IDE_LOG_COUNT", len(logs))
-          for n, p in enumerate(sorted(logs)):
-              lines = p.read_text(errors="replace").splitlines()
-              print("RESEARCH_INDEX_LOG_COUNTS", n, "shared_index", sum(bool(re.search(r"shared.index", x, re.I)) for x in lines),
-                    "scanning", sum(bool(re.search(r"scanning", x, re.I)) for x in lines), "indexing", sum(bool(re.search(r"indexing", x, re.I)) for x in lines))
-          PY
       - name: Retain diagnostic proof
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
