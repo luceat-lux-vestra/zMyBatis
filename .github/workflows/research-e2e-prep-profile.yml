@@ -1,0 +1,98 @@
+# lifecycle-owner: zMyBatis #596 / engineering-governance #52
+# lifecycle-retire: remove after phase attribution and measured disposition
+# Diagnostic only, never a required gate or production cache writer.
+name: Research E2E preparation phase profile
+on:
+  push:
+    branches: [exp/596-e2e-prep-profile]
+permissions:
+  contents: read
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+  profile:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Install identical ARM64 EGL dependencies
+        run: bash .github/scripts/install-arm64-egl.sh
+      - name: Measure actual ordinary preparation graph and diagnostic replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          root="$PWD"
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          output="$RUNNER_TEMP/e2e-prep-profile"
+          mkdir -p "$output"
+          tasks=(integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest)
+          args=(-Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain)
+          # The first two invocations have identical project paths and task inputs;
+          # the replay also benefits from prior task outputs and warm daemon state.
+          for arm in normal-first normal-repeat diagnostic; do
+            project="$root"
+            extra=(--info)
+            if [ "$arm" = diagnostic ]; then
+              project="$RUNNER_TEMP/e2e-prep-profile-source"
+              git worktree add --detach "$project" "$GITHUB_SHA"
+              test "$(git -C "$project" rev-parse HEAD)" = "$GITHUB_SHA"
+              # Diagnostic only: profile is incompatible with configuration cache.
+              extra+=(--no-configuration-cache --profile)
+            fi
+            log="$output/$arm.log"
+            start=$(date +%s%3N)
+            (cd "$project" && ./gradlew "${args[@]}" "${tasks[@]}" "${extra[@]}") 2>&1 | tee "$log"
+            end=$(date +%s%3N)
+            grep -Eq '^ZMYBATIS_E2E_TASK task=:verifyStarterSecurityGraph outcome=SUCCESS duration_ms=[0-9]+$' "$log"
+            for task in compileIntegrationTestKotlin prepareSandbox_integrationTest; do
+              grep -Eq "^ZMYBATIS_E2E_TASK task=:$task outcome=(SUCCESS|FROM_CACHE|UP_TO_DATE) duration_ms=[0-9]+$" "$log"
+            done
+            if grep -Eq '^ZMYBATIS_E2E_TASK task=:(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' "$log"; then
+              echo "::error::Unexpected producer packaging in ordinary prep"
+              exit 1
+            fi
+            test ! -d "$project/build/distributions"
+            find "$project/build/classes/kotlin/integrationTest" -type f -name '*.class' -print > "$output/$arm.classes"
+            test -s "$output/$arm.classes"
+            echo "RESEARCH_E2E_PREP_PASS arm=$arm elapsed_ms=$((end-start)) class_count=$(wc -l < "$output/$arm.classes") sha=$GITHUB_SHA"
+            grep -E 'Calculating task graph|Reusing configuration cache|Configuration cache entry|Starting a Gradle Daemon|ZMYBATIS_E2E_TASK' "$log" || true
+            if [ "$arm" = diagnostic ]; then
+              cp -a "$project/build/reports/profile" "$output/profile"
+              python3 - "$output/profile" <<'PY'
+          import html
+          import pathlib
+          import re
+          import sys
+          reports = sorted(pathlib.Path(sys.argv[1]).glob("profile-*.html"))
+          if not reports:
+              raise SystemExit("Missing Gradle HTML profile")
+          for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", reports[-1].read_text(encoding="utf-8"), re.S):
+              cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip()
+                       for c in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", row, re.S)]
+              if cells:
+                  print("RESEARCH_GRADLE_PROFILE_ROW " + " | ".join(cells))
+          PY
+            fi
+          done
+          git diff --quiet HEAD --
+      - name: Retain diagnostic logs and native profile
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: research-e2e-prep-profile
+          path: ${{ runner.temp }}/e2e-prep-profile
+          if-no-files-found: error
+          retention-days: 3
