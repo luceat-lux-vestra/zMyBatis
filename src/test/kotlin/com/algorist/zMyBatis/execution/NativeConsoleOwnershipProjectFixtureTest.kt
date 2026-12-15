@@ -2,6 +2,8 @@ package com.algorist.zMyBatis.execution
 
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.editor.LogicalPosition
+import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
@@ -44,6 +46,83 @@ class NativeConsoleOwnershipProjectFixtureTest : LightJavaCodeInsightFixtureTest
             assertFalse(guard.stillOwned())
             editor.caretModel.setCaretsAndSelections(prepared, false)
             assertFalse("position ABA cannot restore ownership", guard.stillOwned())
+        }
+        assertFalse(editor.isDisposed)
+    }
+
+    fun testOwnedBorrowedPositionRestoresMultipleCaretsAcrossTextRollback() {
+        val original = "SELECT 12345;\nSELECT 67890;"
+        val injected = "SELECT 1"
+        val doc = document()
+        val editor = myFixture.editor as EditorEx
+        WriteCommandAction.runWriteCommandAction(project) { doc.setText(original) }
+        val model = editor.caretModel
+        assertTrue("fixture must support multiple carets", model.supportsMultipleCarets())
+        val first = model.primaryCaret
+        first.moveToOffset(7)
+        first.setSelection(7, 10)
+        val second = requireNotNull(model.addCaret(editor.logicalToVisualPosition(LogicalPosition(1, 10))))
+        val secondOffset = doc.getLineStartOffset(1)
+        second.setSelection(secondOffset + 7, secondOffset + 10)
+
+        // Compare actual editor state, not equality of CaretState snapshot
+        // objects. Capture anchor and primary identity as well as offsets.
+        fun positions() = model.allCarets.map { caret ->
+            listOf(caret.offset, caret.selectionStart, caret.selectionEnd, caret.leadSelectionOffset,
+                if (caret === model.primaryCaret) 1 else 0)
+        }
+        val expected = positions()
+        assertEquals(2, expected.size)
+        assertTrue(expected.all { it[1] < it[2] })
+        assertEquals(1, expected.count { it.last() == 1 })
+
+        BorrowedConsolePositionGuard(editor).use { position ->
+            ConsoleDocumentChangeGuard(doc).use { changes ->
+                position.observe()
+                WriteCommandAction.runWriteCommandAction(project) {
+                    position.captureOriginal()
+                    doc.setText(injected)
+                    editor.selectionModel.setSelection(0, doc.textLength)
+                    model.moveToOffset(0)
+                    PsiDocumentManager.getInstance(project).commitDocument(doc)
+                    position.markPrepared()
+                }
+                assertTrue(position.stillOwned())
+                assertFalse(expected == positions())
+                val revision = doc.modificationStamp
+                val generation = changes.generation
+                var restorePosition = false
+                assertTrue(restoreOwnedConsoleDocument(project, doc, original, injected, revision, onRestored = {
+                    if (restorePosition && changes.generation - generation == 1L && doc.text == original) {
+                        position.restoreOriginal()
+                    }
+                }) {
+                    restorePosition = changes.unchangedSince(generation) && position.stillOwned()
+                    changes.unchangedSince(generation)
+                })
+                assertTrue(restorePosition)
+                assertEquals(original, doc.text)
+                assertEquals("restore all caret offsets, selections, anchors and primary", expected, positions())
+            }
+        }
+        assertFalse(editor.isDisposed)
+    }
+
+    fun testBorrowedPositionOwnershipRejectsIndependentSecondaryCaretRemoval() {
+        val doc = document()
+        val editor = myFixture.editor as EditorEx
+        WriteCommandAction.runWriteCommandAction(project) { doc.setText("SELECT 12345;\nSELECT 67890;") }
+        val model = editor.caretModel
+        model.moveToOffset(3)
+        val second = requireNotNull(model.addCaret(editor.logicalToVisualPosition(LogicalPosition(1, 4))))
+        BorrowedConsolePositionGuard(editor).use { guard ->
+            guard.observe()
+            guard.captureOriginal()
+            guard.markPrepared()
+            assertTrue(guard.stillOwned())
+            assertTrue(model.removeCaret(second))
+            assertFalse("independent caret removal must revoke ownership", guard.stillOwned())
+            assertEquals(1, model.allCarets.size)
         }
         assertFalse(editor.isDisposed)
     }
