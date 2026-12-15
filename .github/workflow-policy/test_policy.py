@@ -532,8 +532,10 @@ jobs:
                'source .github/scripts/resolve-e2e-candidate.sh',
                'echo "candidate_artifact_id=$candidate_artifact_id"',
                'echo "workflow_run_id=$GITHUB_RUN_ID"',
-               'echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256" >> "$GITHUB_ENV"',
-               'echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact" >> "$GITHUB_ENV"',
+               'echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256"',
+               'echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact"',
+               'echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version"',
+               '} >> "$GITHUB_ENV"',
            ))
            and all(fragment in (REPO_ROOT / ".github/scripts/resolve-e2e-candidate.sh").read_text(encoding="utf-8")
                    for fragment in (
