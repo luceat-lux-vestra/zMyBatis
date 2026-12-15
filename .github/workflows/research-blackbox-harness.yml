@@ -1,0 +1,71 @@
+# lifecycle-owner: zMyBatis #596 / engineering-governance #52
+# lifecycle-retire: remove after compile-graph feasibility verdict is recorded in #596
+name: Research independent black-box E2E harness
+on:
+  push:
+    branches: [exp/596-blackbox-harness-graph]
+permissions:
+  contents: read
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+  graph:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Compare actual task graphs and compile black-box harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          common=(--no-configuration-cache --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME "-PpluginVersion=$version" -PzmybatisE2eTaskTiming=true)
+          ./gradlew "${common[@]}" integrationTestClasses --dry-run | tee "$RUNNER_TEMP/baseline-classes.txt"
+          ./gradlew "${common[@]}" integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest --dry-run | tee "$RUNNER_TEMP/baseline-preflight.txt"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("build.gradle.kts")
+          text = p.read_text()
+          old = '    create("integrationTest") {\n        compileClasspath += sourceSets.main.get().output\n        runtimeClasspath += sourceSets.main.get().output\n    }'
+          assert text.count(old) == 1
+          p.write_text(text.replace(old, '    create("integrationTest")'))
+          PY
+          git diff --exit-code -- . ':!build.gradle.kts'
+          git diff -- build.gradle.kts
+          ./gradlew "${common[@]}" integrationTestClasses --dry-run | tee "$RUNNER_TEMP/decoupled-classes.txt"
+          ./gradlew "${common[@]}" integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest --dry-run | tee "$RUNNER_TEMP/decoupled-preflight.txt"
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          for scope in ("classes", "preflight"):
+              def tasks(mode):
+                  data = (temp / f"{mode}-{scope}.txt").read_text()
+                  return set(re.findall(r"(?m)^(:\S+) SKIPPED$", data))
+              baseline, decoupled = tasks("baseline"), tasks("decoupled")
+              assert ":compileIntegrationTestKotlin" in baseline and ":compileIntegrationTestKotlin" in decoupled
+              print(f"RESEARCH_GRAPH scope={scope} baseline={len(baseline)} decoupled={len(decoupled)}")
+              for name in sorted(baseline - decoupled):
+                  print(f"RESEARCH_REMOVED scope={scope} task={name}")
+              for name in sorted(decoupled - baseline):
+                  print(f"RESEARCH_ADDED scope={scope} task={name}")
+          PY
+          ./gradlew "${common[@]}" compileIntegrationTestKotlin --rerun integrationTestClasses verifyStarterSecurityGraph 2>&1 | tee "$RUNNER_TEMP/decoupled-compile.log"
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:compileIntegrationTestKotlin outcome=SUCCESS duration_ms=[0-9]+$' "$RUNNER_TEMP/decoupled-compile.log"
+          classes="$(find build/classes/kotlin/integrationTest -type f -name '*.class' | wc -l)"
+          test "$classes" -gt 0
+          echo "RESEARCH_BLACKBOX_COMPILE_PASS classes=$classes"
+          # Feasibility only: no E2E result, no required-check replacement, no causal timing claim.
