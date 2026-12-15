@@ -293,16 +293,29 @@ internal class CustomerJourneyData private constructor() : AutoCloseable {
  */
 internal class SchemaJourneyData private constructor(val schemaA: String, val schemaB: String) : AutoCloseable {
     override fun close() {
-        connect().use { connection ->
-            connection.autoCommit = false
-            connection.createStatement().use { statement ->
-                for (schema in listOf(schemaA, schemaB)) {
-                    statement.execute("DROP TABLE $schema.schema_probe")
-                    statement.execute("DROP SCHEMA $schema")
+        var failure: Exception? = null
+        // Each owned schema has an independent transaction. A failed drop
+        // must not roll back a successful cleanup of the other fixture.
+        for (schema in listOf(schemaA, schemaB)) {
+            try {
+                connect().use { connection ->
+                    connection.autoCommit = false
+                    connection.createStatement().use { statement ->
+                        statement.execute("DROP TABLE $schema.schema_probe")
+                        statement.execute("DROP SCHEMA $schema")
+                    }
+                    connection.commit()
+                }
+            } catch (cleanup: Exception) {
+                val previous = failure
+                if (previous == null) {
+                    failure = cleanup
+                } else if (previous !== cleanup) {
+                    previous.addSuppressed(cleanup)
                 }
             }
-            connection.commit()
         }
+        failure?.let { throw it }
     }
 
     companion object {
