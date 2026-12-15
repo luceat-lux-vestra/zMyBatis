@@ -435,13 +435,36 @@ class StarterDatabaseE2EIsolationContractTest {
         assertTrue(
             "shared popup and large project require separate actual DB witnesses for both positive executions",
             shared.contains("requiredProbes = listOf(popupZeroProbe, popupBoundProbe), afterClose = {") &&
-                shared.contains("requiredProbes = listOf(largeZeroProbe, largeBoundProbe, projectCloseProbe, checkedCloseProbe), afterClose = {") &&
+                shared.contains("requiredProbes = listOf(largeZeroProbe, largeBoundProbe, projectCloseProbe, checkedCloseProbe,\n" +
+                    "                stockDefaultCloseProbe, stockCheckedCloseProbe), afterClose = {") &&
                 shared.contains("checkedCloseProbe.proveJdbcPositiveControl(checkedCloseProbe.blockedExecutionSqlForInterval(1000), 1L, intervalMs = 1000)") &&
                 shared.contains("aroundSwitch = { switch -> switchWithNativeQueryInFlight(switch) }") &&
-                shared.contains("projectCloseProbe.proveJdbcPositiveControl(projectCloseProbe.blockedExecutionSql, 1L)") &&
+                shared.contains("projectCloseProbe.proveJdbcPositiveControl(projectCloseProbe.blockedExecutionSqlForInterval(0), 1L, intervalMs = 0)") &&
+                shared.contains("stockDefaultCloseProbe.proveJdbcPositiveControl(stockDefaultCloseProbe.blockedExecutionSqlForInterval(0), 1L, intervalMs = 0)") &&
+                shared.contains("stockCheckedCloseProbe.proveJdbcPositiveControl(stockCheckedCloseProbe.blockedExecutionSqlForInterval(1000), 1L, intervalMs = 1000)") &&
                 listOf("popupZeroProbe", "popupBoundProbe", "largeZeroProbe", "largeBoundProbe").all { probe ->
                     shared.contains("$probe.assertNotExecuted()") && shared.contains("$probe.assertExecutedOnce()")
                 },
+        )
+        val comparison = shared.substringAfter("private fun observeCloseComparison(")
+            .substringBefore("private fun Driver.startBlockedStockQuery(")
+        val stock = shared.substringAfter("private fun Driver.startBlockedStockQuery(")
+            .substringBefore("private fun Driver.startBlockedNativeQuery(")
+        assertTrue(
+            "stock query must be a distinct native UI control; plugin default and checked termination remain strict",
+            stock.contains("key(KeyEvent.VK_F4)") &&
+                stock.contains("hotKeyWithDefaultModifierKey(KeyEvent.VK_ENTER)") &&
+                !stock.contains("zMyBatis.Execute") &&
+                stock.contains("probe.blockedExecutionSqlForInterval(intervalMs)") &&
+                stock.contains("barrier.blockedBackendPids()") &&
+                comparison.contains("val arms = listOf(default, checked, stockDefault, stockChecked)") &&
+                comparison.contains("assertEquals(4, arms.map { it.pid }.toSet().size)") &&
+                comparison.contains("assertEquals(listOf(arm.pid), arm.blocked())") &&
+                comparison.indexOf("switch()") in 0 until comparison.indexOf("timeout = 30.seconds") &&
+                comparison.indexOf("matched_observation=true") in 0 until comparison.indexOf("cancelControlIfStillBlocked(") &&
+                comparison.contains("for (index in 2..3)") &&
+                comparison.contains("if (active[0].isNotEmpty() || active[1].isNotEmpty())") &&
+                comparison.contains("throw timeout ?: IllegalStateException"),
         )
         val schemaMethod = shared.substringAfter("fun registeredActionSwitchesSchemasOnSameBackendConnection()")
             .substringBefore("@Test")

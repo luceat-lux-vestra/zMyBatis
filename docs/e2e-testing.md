@@ -209,8 +209,26 @@ original 30-second post-switch deadline. Record both actual backend states even
 if either fails. The default datasource is unchanged; both must stop for the
 existing strict gate to pass, with unchanged sentinels and deferred positive
 controls after normal IDE shutdown. No global setting change, harness cancel
-of either native backend, waiver of the default gate, or claim of stock wrapper
-equivalence. The restart lane also has independent borrowed-editor refusal
+of either plugin native backend, waiver of the default gate, or claim of stock wrapper
+equivalence. CI49451033359 observed the default plugin backend still blocked and
+the checked plugin backend stopped after the same project switch; the strict gate
+remained RED. The matched comparator candidate adds two independently named stock
+Database Tools datasources, each with its own sequence, advisory-lock holder and
+backend PID. The actual stock UI path selects a unique datasource row, opens its
+query console (F4), verifies a distinct blank selected editor and executes the
+exact selected SQL with the default Execute shortcut (Ctrl+Enter on the pinned
+Linux host). All four queries use the same SQL shape with per-arm identifiers
+and live interval/public-schema guards. All four must be blocked simultaneously
+before the same normal switch; collect both plugin and stock states within the
+same bounded window. Stock outcomes are diagnostic: only after recording them
+may the harness cancel an exact still-blocked stock backend for cleanup. No
+explicit cancel of either plugin arm, and both plugin arms must still terminate
+for the strict gate to pass. All four untouched sequences and exact JDBC positive
+controls are required after normal IDE shutdown on a passing run. No additional
+IDE launch or named JUnit case. Four concurrent datasources and the UI driver
+are experiment variables; no runtime parity or defect attribution is claimed
+until the actual packaged-host comparison is observed.
+The restart lane also has independent borrowed-editor refusal
 diagnostics for same-text original/independent position and replaced-text
 original position. CI49448151150 confirmed original position lost in both
 unmodified and replaced-text cases, independent position preserved and all

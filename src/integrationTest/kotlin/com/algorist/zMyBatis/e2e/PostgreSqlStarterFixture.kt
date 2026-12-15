@@ -383,6 +383,7 @@ internal class PostgreSqlExecutionProbe private constructor(
     fun blockedExecutionSqlForInterval(intervalMs: Int): String =
         "SELECT $nextValue AS RESULT_VALUE FROM pg_advisory_xact_lock(CASE WHEN " +
             "(SELECT setting::integer FROM pg_settings WHERE name = 'client_connection_check_interval') = $intervalMs " +
+            "AND current_schema() = 'public' " +
             "THEN CAST('$barrierKey' AS BIGINT) ELSE NULL END)"
 
     class ExecutionBarrier internal constructor(

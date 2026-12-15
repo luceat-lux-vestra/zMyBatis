@@ -1369,7 +1369,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         check(barrier.activeBackendPids().isEmpty())
         val project = singleProject()
         val manager = service(FileEditorManager::class, project)
-        val previous = manager.getSelectedTextEditor()?.getVirtualFile()?.getPath()
+        val previouslyOpen = manager.getOpenFiles().map { it.getPath() }.toSet()
         ideFrame { invokeAction("ActivateDatabaseToolWindow", now = false) }
         val (tree, row) = waitFor(
             message = "unique stock datasource tree row",
@@ -1384,13 +1384,15 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             checker = { it.size == 1 },
         ).single()
         tree.clickRow(row)
+        assertTrue(tree.collectSelectedPaths().single().last().contains(dataSource),
+            "selected tree row must be the unique stock datasource")
         tree.keyboard { key(KeyEvent.VK_F4) }
         val selectedPath = waitFor(
             message = "stock query console opens a distinct blank editor",
             timeout = 30.seconds,
             getter = { manager.getSelectedTextEditor() },
             checker = {
-                it != null && it.getVirtualFile().getPath() != previous &&
+                it != null && it.getVirtualFile().getPath() !in previouslyOpen &&
                     it.getDocument().getText().isBlank()
             },
         )!!.getVirtualFile().getPath()
