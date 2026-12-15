@@ -587,6 +587,14 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("canSelectResultTab(resultTabAttempts, System.nanoTime() - lastResultTabClick,") &&
                 shared.contains("attempts < 3") &&
                 shared.contains("noGrid && matches == 1") &&
+                shared.substringAfter("var resultTabAttempts = 0")
+                    .substringBefore("ZMYBATIS_592_JAVA_RAW native_grid_verified=true")
+                    .let { polling ->
+                        polling.contains("catch (_: WaitForException)") &&
+                            polling.indexOf("resultTabAttempts++") in 0 until polling.indexOf("tabs.single().click()") &&
+                            polling.contains("finally {") &&
+                            polling.contains("lastResultTabClick = System.nanoTime()")
+                    } &&
                 shared.contains("freshNativeResult(\"45002\")") &&
                 shared.contains("native_grid_verified=true selected_result_tab=") &&
                 shared.contains("stale visible native result must not satisfy a new claim") &&

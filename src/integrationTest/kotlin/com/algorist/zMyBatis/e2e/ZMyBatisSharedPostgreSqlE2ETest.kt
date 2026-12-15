@@ -849,21 +849,34 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 message = "PostgreSQL Database Tools result grid contains the direct Java raw value",
                 timeout = 2.minutes,
             ) {
-                if (freshNativeResult("45002")) {
-                    true
-                } else {
-                    val noGrid = nativeMatrices().isEmpty()
-                    if (resultTabAttempts < 3 && noGrid) {
-                        ideFrame {
-                            val tabs = getAllTexts { it.text == "RESULT_VALUE:integer" }
-                            if (canSelectResultTab(resultTabAttempts, System.nanoTime() - lastResultTabClick,
-                                    nativeMatrices().isEmpty(), tabs.size)) {
-                                tabs.single().click()
-                                resultTabAttempts++
-                                lastResultTabClick = System.nanoTime()
+                try {
+                    if (freshNativeResult("45002")) {
+                        true
+                    } else {
+                        if (resultTabAttempts < 3 &&
+                            (resultTabAttempts == 0 ||
+                                System.nanoTime() - lastResultTabClick >= 2.seconds.inWholeNanoseconds) &&
+                            nativeMatrices().isEmpty()) {
+                            ideFrame {
+                                val tabs = getAllTexts { it.text == "RESULT_VALUE:integer" }
+                                if (canSelectResultTab(resultTabAttempts, System.nanoTime() - lastResultTabClick,
+                                        nativeMatrices().isEmpty(), tabs.size)) {
+                                    // Reserve the attempt before invoking the UI: a timeout
+                                    // may mean the click was delivered but not acknowledged.
+                                    resultTabAttempts++
+                                    try {
+                                        tabs.single().click()
+                                    } finally {
+                                        lastResultTabClick = System.nanoTime()
+                                    }
+                                }
                             }
                         }
+                        false
                     }
+                } catch (_: WaitForException) {
+                    // Unknown UI state is not an empty grid or a successful
+                    // click. Let the next poll observe a fresh snapshot.
                     false
                 }
             }
