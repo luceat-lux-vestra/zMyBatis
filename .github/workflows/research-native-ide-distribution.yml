@@ -15,7 +15,7 @@ jobs:
   runtime:
     needs: javaLts
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Fetch exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -50,9 +50,11 @@ jobs:
             echo "RESEARCH_CANDIDATE_DIGEST=$digest"
           } >> "$GITHUB_ENV"
           echo "RESEARCH_IDENTITY sha=$GITHUB_SHA version=$version digest=$digest arch=$(uname -m)"
-      - name: Materialize isolated exact native IDEA distribution
+      - name: Prepare isolated distribution materialization script
         shell: bash
         run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/research-local-ide.sh" <<'RESEARCH_SCRIPT'
           set -euo pipefail
           prep_start=$(date +%s%N)
           test "$(uname -m)" = aarch64
@@ -103,8 +105,8 @@ jobs:
           cmp "$source/build.txt" "$RESEARCH_DEST/build.txt"
           prep_ms=$(( ($(date +%s%N) - prep_start) / 1000000 ))
           echo "RESEARCH_LOCAL_PREP_TOTAL_MS=$prep_ms"
-          echo "RESEARCH_LOCAL_PREP_TOTAL_MS=$prep_ms" >> "$GITHUB_ENV"
-          echo "ZMYBATIS_RESEARCH_LOCAL_IDE=$RESEARCH_DEST" >> "$GITHUB_ENV"
+          printf '%s\n' "$prep_ms" > "$RUNNER_TEMP/native-ide-prep-ms"
+          RESEARCH_SCRIPT
       - name: Install ARM64 EGL runtime
         shell: bash
         run: bash .github/scripts/install-arm64-egl.sh
@@ -113,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --no-configuration-cache --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
-            -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true integrationTestClasses
+            -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest
       - name: Compare local distribution and stock Starter on one runner
         shell: bash
         env:
@@ -122,10 +124,13 @@ jobs:
           set -euo pipefail
           cleanup() { docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          for mode in baseline local; do
+          arm=0
+          for mode in baseline local local baseline; do
+            arm=$((arm + 1))
+            echo "RESEARCH_ARM_BEGIN arm=$arm mode=$mode"
             cleanup
             # Both arms: fresh Starter config/system and PostgreSQL, stock activation seed.
-            # Local physical copy is prepared exactly once and included separately in cost.
+            # Fresh physical copy for every local arm, prepared only after its turn begins.
             rm -rf out/ide-tests build/test-results/integrationTest
             docker run --detach --rm --name zmybatis-postgres-e2e \
               -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
@@ -140,33 +145,35 @@ jobs:
               sleep 1
             done
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
-            start=$(date +%s%N)
-            local_ide="$ZMYBATIS_RESEARCH_LOCAL_IDE"
+            prep=0
             if [ "$mode" = local ]; then
-              mode_env=(env "ZMYBATIS_RESEARCH_LOCAL_IDE=$local_ide")
+              rm -rf "$RUNNER_TEMP/native-ide-research/ide"
+              bash "$RUNNER_TEMP/research-local-ide.sh"
+              prep=$(cat "$RUNNER_TEMP/native-ide-prep-ms")
+              test "$prep" -ge 0
+              mode_env=(env "ZMYBATIS_RESEARCH_LOCAL_IDE=$RUNNER_TEMP/native-ide-research/ide")
             else
               mode_env=(env -u ZMYBATIS_RESEARCH_LOCAL_IDE)
             fi
+            start=$(date +%s%N)
             "${mode_env[@]}" ./gradlew --no-configuration-cache -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
               -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun \
               --tests com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest --stacktrace \
-              2>&1 | tee "$mode.log"
+              2>&1 | tee "$arm-$mode.log"
             elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
             python3 .github/workflow-policy/verify_runtime_test_results.py ordinary
-            grep -Eq '^ZMYBATIS_E2E_TASK task=:integrationTest outcome=SUCCESS duration_ms=[0-9]+$' "$mode.log"
-            test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=.*result=PASS deferred_proof=VERIFIED' "$mode.log")" -eq 10
-            test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=no_datasource_refusal .*result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE' "$mode.log")" -eq 1
-            test "$(grep -c 'ZMYBATIS_E2E_PHASE scenario=sharedPostgreSqlOrdinary .*phase=scenario_end' "$mode.log")" -eq 1
-            grep -F 'ZMYBATIS_E2E_ACTIVATION_SEED_READY' "$mode.log"
+            grep -Eq '^ZMYBATIS_E2E_TASK task=:integrationTest outcome=SUCCESS duration_ms=[0-9]+$' "$arm-$mode.log"
+            test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=.*result=PASS deferred_proof=VERIFIED' "$arm-$mode.log")" -eq 10
+            test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=no_datasource_refusal .*result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE' "$arm-$mode.log")" -eq 1
+            test "$(grep -c 'ZMYBATIS_E2E_PHASE scenario=sharedPostgreSqlOrdinary .*phase=scenario_end' "$arm-$mode.log")" -eq 1
+            grep -F 'ZMYBATIS_E2E_ACTIVATION_SEED_READY' "$arm-$mode.log"
             if [ "$mode" = local ]; then
-              test "$(grep -c 'ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU build=263.7307.353' "$mode.log")" -eq 2
-              if grep -Eq 'Downloading https://download.jetbrains.com/idea/|Installer file .*already exists. Skipping download.' "$mode.log"; then exit 1; fi
+              test "$(grep -c 'ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU build=263.7307.353' "$arm-$mode.log")" -eq 2
+              if grep -Eq 'Downloading https://download.jetbrains.com/idea/|Installer file .*already exists. Skipping download.' "$arm-$mode.log"; then exit 1; fi
             else
-              if grep -q 'ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU' "$mode.log"; then exit 1; fi
-              grep -F 'Downloading https://download.jetbrains.com/idea/' "$mode.log"
+              if grep -q 'ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU' "$arm-$mode.log"; then exit 1; fi
+              grep -F 'Downloading https://download.jetbrains.com/idea/' "$arm-$mode.log"
             fi
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
-            prep=0
-            if [ "$mode" = local ]; then prep="$RESEARCH_LOCAL_PREP_TOTAL_MS"; fi
-            echo "RESEARCH_ARM_PASS mode=$mode invocation_ms=$elapsed incremental_prep_ms=$prep accounted_ms=$((elapsed + prep)) digest=$RESEARCH_CANDIDATE_DIGEST"
+            echo "RESEARCH_ARM_PASS arm=$arm mode=$mode invocation_ms=$elapsed incremental_prep_ms=$prep accounted_ms=$((elapsed + prep)) digest=$RESEARCH_CANDIDATE_DIGEST"
           done
