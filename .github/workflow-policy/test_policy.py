@@ -533,6 +533,36 @@ jobs:
            and "candidate_artifact_id: ${{ steps.upload-candidate.outputs.artifact-id }}" in build_source
            and "python3 .github/workflow-policy/test_verify_e2e_overlap_identity.py" in build_source,
            failures)
+    archive_adapter = (REPO_ROOT / ".github/scripts/e2e-candidate-archive.init.gradle").read_text(encoding="utf-8")
+    producer_task_pattern = r"^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)"
+    expect("producer guard rejects exact root tasks in both Gradle log formats",
+           all(re.search(producer_task_pattern, prefix + ":" + task + suffix)
+               for prefix in ("ZMYBATIS_E2E_TASK task=", "> Task ")
+               for task in ("buildPlugin", "buildSearchableOptions", "jarSearchableOptions",
+                            "prepareJarSearchableOptions", "prepareSandbox")
+               for suffix in ("", " outcome=SUCCESS duration_ms=1", " UP-TO-DATE"))
+           and all(not re.search(producer_task_pattern, prefix + ":" + task + " UP-TO-DATE")
+                   for prefix in ("ZMYBATIS_E2E_TASK task=", "> Task ")
+                   for task in ("prepareSandbox_integrationTest", "prepareSandbox_dataGripIntegrationTest",
+                                "core:prepareSandbox", "integrationTest")),
+           failures)
+    expect("PR E2E consumes the verified archive without executing producer packaging",
+           e2e_source.count('archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")') == 2
+           and e2e_source.count('./gradlew "${archive_args[@]}"') == 2
+           and e2e_source.count("Exact candidate consumer unexpectedly ran a producer packaging task") == 2
+           and e2e_source.count("grep -Eq '" + producer_task_pattern + "'") == 2
+           and e2e_source.count("scripts/resolve-e2e-candidate.sh scripts/e2e-candidate-archive.init.gradle") == 2
+           and 'tasks+=(:testClasses)' in e2e_source
+           and 'tasks+=(testClasses)' not in e2e_source
+           and all(fragment in archive_adapter for fragment in (
+               "t.name in ['integrationTest', 'dataGripIntegrationTest']",
+               "System.getenv('ZMYBATIS_E2E_PLUGIN_ARCHIVE')",
+               "assert archive.isFile()",
+               "t.archiveFile.set(archive)",
+               "t.archiveFile.disallowChanges()",
+           ))
+           and ".github/scripts/e2e-candidate-archive.init.gradle|" in build_source,
+           failures)
     idea_e2e_dir = REPO_ROOT / "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e"
     idea_fixture_source = (idea_e2e_dir / "IdeaStarterFixture.kt").read_text(encoding="utf-8")
     idea_e2e_sources = [

@@ -1,0 +1,16 @@
+// Only PR E2E with an independently verified exact Build ZIP loads this script.
+// Local, release, and standalone manual archive conventions remain unchanged.
+gradle.beforeProject { p ->
+    p.pluginManager.withPlugin('org.jetbrains.intellij.platform') {
+        if (p.path == ':') {
+            def archive = new File(System.getenv('ZMYBATIS_E2E_PLUGIN_ARCHIVE'))
+            assert archive.isFile()
+            p.tasks.configureEach { t ->
+                if (t.name in ['integrationTest', 'dataGripIntegrationTest']) {
+                    t.archiveFile.set(archive)
+                    t.archiveFile.disallowChanges()
+                }
+            }
+        }
+    }
+}
