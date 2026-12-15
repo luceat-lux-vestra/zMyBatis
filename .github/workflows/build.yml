@@ -98,9 +98,11 @@ jobs:
               fi
             fi
           fi
-          echo "mount_required=$mount_required" >> "$GITHUB_OUTPUT"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "extended_required=$extended_required" >> "$GITHUB_OUTPUT"
+          {
+            echo "mount_required=$mount_required"
+            echo "docs_only=$docs_only"
+            echo "extended_required=$extended_required"
+          } >> "$GITHUB_OUTPUT"
           echo "docs-only=$docs_only extended=$extended_required"
 
   build:
