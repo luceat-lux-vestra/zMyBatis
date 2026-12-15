@@ -14,6 +14,8 @@ on:
       - '**/settings.gradle.kts'
       - '**/gradle.properties'
       - '.github/workflows/e2e.yml'
+      - '.github/scripts/e2e-metadata.init.gradle'
+      - '.github/workflow-policy/e2e_metadata_cache.py'
       - '.github/workflows/e2e-main.yml'
       - '.github/workflows/java-lts.yml'
       - '.github/workflows/build.yml'
