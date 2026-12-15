@@ -84,6 +84,20 @@ class LocalIdeValidationTest(unittest.TestCase):
                     self.check()
                 link.unlink()
 
+    def test_cli_static_diagnostics(self):
+        script = Path(__file__).with_name("validate_local_ide.py")
+        for product, release, message in (
+            ("DB", "2026.3.0.1", "wrong product or release"),
+            ("IU", "bad", "invalid release"),
+        ):
+            result = subprocess.run(
+                ["python3", str(script), str(self.root), str(self.home), product, release],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+            self.assertNotIn(str(self.root), result.stderr)
+
     def test_malformed_launch(self):
         for launch in ("Linux", [1], {}):
             self.info["launch"] = launch
@@ -129,6 +143,20 @@ class LocalIdeCleanupTest(unittest.TestCase):
             self.assertIn("E2E_LOCAL_DISTRIBUTION_CLEANUP_PASS", result.stdout)
             self.assertFalse(root.exists())
             self.assertEqual(sentinel.read_text(), "preserve")
+
+    def test_conditional_failure_and_existing_trap_preserved(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/mount-e2e-ide.sh"
+        result = subprocess.run(
+            ["bash", "-c", 'set -euo pipefail; source "$1"; '
+             'uname() { echo aarch64; }; export GITHUB_EVENT_NAME=pull_request; '
+             'trap "echo ORIGINAL_TRAP" EXIT; '
+             'if mount_e2e_distribution integrationTest; then exit 99; fi; '
+             'test -z "${ZMYBATIS_E2E_LOCAL_IDE:-}"', "test", str(script)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ORIGINAL_TRAP", result.stdout)
+        self.assertNotIn("E2E_LOCAL_DISTRIBUTION_MOUNT_PASS", result.stdout)
 
     def test_readonly_failure_never_logs_pass(self):
         script = Path(__file__).resolve().parents[1] / "scripts/mount-e2e-ide.sh"

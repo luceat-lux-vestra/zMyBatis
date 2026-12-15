@@ -229,8 +229,8 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
           fi
-          # Legacy heads predate the adapter; keep their full stock Starter path.
-          # Once the adapter is present, a mount error is fatal, not a fallback.
+          # Only a proven pre-adoption HEAD/merge-base may use the stock path.
+          # Required mount failure is fatal, not a fallback.
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             if [ "$MOUNT_REQUIRED" = true ]; then
               source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
@@ -475,8 +475,8 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
           fi
-          # Legacy heads predate the adapter; keep their full stock Starter path.
-          # Once the adapter is present, a mount error is fatal, not a fallback.
+          # Only a proven pre-adoption HEAD/merge-base may use the stock path.
+          # Required mount failure is fatal, not a fallback.
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             if [ "$MOUNT_REQUIRED" = true ]; then
               source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"

@@ -563,6 +563,21 @@ jobs:
            ))
            and ".github/scripts/e2e-candidate-archive.init.gradle|" in build_source,
            failures)
+    mount_helper = (REPO_ROOT / ".github/scripts/mount-e2e-ide.sh").read_text(encoding="utf-8")
+    mount_hosts = e2e_source.split("\n  dataGripStarterDriver:")
+    expect("mount lifecycle precedes runtime and fails closed",
+           len(mount_hosts) == 2
+           and all(host.index("mount_e2e_distribution ") < host.index('./gradlew "${archive_args[@]}"')
+                   < host.index('validate_local_ide.py" records ') for host in mount_hosts)
+           and all(fragment in mount_helper for fragment in (
+               "trap 'status=$?; cleanup_e2e_distribution || status=1; exit",
+               'mount -o bind,ro "$source" "$ZMYBATIS_LOCAL_IDE_DEST" || return 1',
+               'grep -qx ro || return 1',
+               "exc.errno != errno.EROFS",
+               'validate_local_ide.py" mounted "$ZMYBATIS_LOCAL_IDE_DEST"',
+               'if [ "$status" -ne 0 ]; then',
+           )),
+           failures)
     expect("PR-only local IDE distribution reuse retains mount and runtime proof",
            e2e_source.count('source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"') == 2
            and e2e_source.count("E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained") == 2
@@ -575,7 +590,7 @@ jobs:
            and e2e_source.count('validate_local_ide.py" records ') == 2
            and 'git ls-tree "$merge_base" -- .github/e2e-local-ide-v1' in build_source
            and 'git ls-tree "$HEAD_SHA" -- .github/e2e-local-ide-v1' in build_source
-           and 'mount_required: ${{ needs.prScope.outputs.mount_required == \'true\' }}' in build_source
+           and 'mount_required: ${{ needs.prScope.outputs.mount_required != \'false\' }}' in build_source
            and "python3 .github/workflow-policy/test_validate_local_ide.py" in build_source,
            failures)
     idea_e2e_dir = REPO_ROOT / "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e"

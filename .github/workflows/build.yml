@@ -647,7 +647,7 @@ jobs:
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     with:
       java_lts: ${{ needs.javaLts.outputs.major }}
-      mount_required: ${{ needs.prScope.outputs.mount_required == 'true' }}
+      mount_required: ${{ needs.prScope.outputs.mount_required != 'false' }}
 
   mergeGate:
     name: Merge Gate
