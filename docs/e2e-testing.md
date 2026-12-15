@@ -181,7 +181,7 @@ after measuring actual full-gate latency, proof completeness and aggregate cost.
 
 On failure it archives the Gradle/JUnit result plus bounded per-test IDE diagnostics (`log/idea.log` and screenshots when present); it deliberately does not archive the entire Starter test tree. For pull requests, the canonical Build DAG feeds the applicable reusable Starter/Driver E2E result into `Merge Gate` alongside Build, Test, Plugin Verifier, workflow-policy, dependency-submission validation, and Dependency Review.
 
-Issue #130 completed the harness and its initial repeatability rollout. The intended required-check configuration in `.github/merge-gate-policy.yml` specifies the aggregate `Merge Gate` context rather than an unconditional standalone E2E status. E2E applicability is decided inside the Build DAG: ready PRs with product/build changes or Build/E2E/JDK workflow or EGL bootstrap or verifier runtime helper (`.github/scripts/verify-candidate-archive.init.gradle`, `.github/workflow-policy/verify_candidate_archive.py`) or early-E2E artifact resolver/identity verifier and its tests (`.github/scripts/resolve-e2e-candidate.sh`, `.github/scripts/e2e-candidate-archive.init.gradle`, `.github/scripts/mount-e2e-ide.sh`, `.github/workflow-policy/validate_local_ide.py`, `.github/workflow-policy/test_validate_local_ide.py`, `.github/workflow-policy/verify_e2e_overlap_identity.py`, `.github/workflow-policy/test_verify_e2e_overlap_identity.py`, `.github/workflow-policy/test_resolve_e2e_candidate.py`, `.github/workflow-policy/verify_runtime_test_results.py`) changes require the reusable Starter/Driver job. Docs and other CI-only changes omit this extended tier. Unknown scope uses the full route. For CI changes affecting packaging or runtime, use the existing manual E2E workflow on the relevant branch when needed.
+Issue #130 completed the harness and its initial repeatability rollout. The intended required-check configuration in `.github/merge-gate-policy.yml` specifies the aggregate `Merge Gate` context rather than an unconditional standalone E2E status. E2E applicability is decided inside the Build DAG: ready PRs with product/build changes or Build/E2E/JDK workflow or EGL bootstrap or verifier runtime helper (`.github/scripts/verify-candidate-archive.init.gradle`, `.github/workflow-policy/verify_candidate_archive.py`) or early-E2E artifact resolver/identity verifier and its tests (`.github/scripts/resolve-e2e-candidate.sh`, `.github/scripts/e2e-candidate-archive.init.gradle`, `.github/scripts/mount-e2e-ide.sh`, `.github/workflow-policy/validate_local_ide.py`, `.github/workflow-policy/test_validate_local_ide.py`, `.github/workflow-policy/verify_e2e_overlap_identity.py`, `.github/workflow-policy/test_verify_e2e_overlap_identity.py`, `.github/workflow-policy/test_resolve_e2e_candidate.py`, `.github/workflow-policy/verify_runtime_test_results.py`) or trusted-main metadata helpers (`.github/scripts/e2e-metadata.init.gradle`, `.github/workflow-policy/e2e_metadata_cache.py`) changes require the reusable Starter/Driver job. Docs and other CI-only changes omit this extended tier. Unknown scope uses the full route. For CI changes affecting packaging or runtime, use the existing manual E2E workflow on the relevant branch when needed.
 
 ## E2E applicability for future work
 
@@ -206,6 +206,17 @@ That IU proof does not automatically generalize to DataGrip. The separate DataGr
 owns packaged-plugin/service loading, typed XML refusal, and one XML materialized-native
 PostgreSQL result case. Java-source parity, broad history/lifecycle parity, every DBMS/dialect,
 and IDEA-only UX are not inferred from that host.
+
+### Optional trusted-main E2E metadata reuse (#596)
+
+The existing protected-main dependency prime may publish a small, fingerprinted
+metadata/layout-index artifact for compatible PR E2E jobs. It expires after
+seven days. A quiet period with no qualifying main push, changed inputs, an
+unavailable artifact, or incompatible destination is an expected online
+preparation path, not a skipped runtime check. Manual E2E runs do not refresh
+the seed; do not add periodic producers or PR cache writers to avoid a miss.
+Reassess retention or refresh only with observed hit frequency, freshness and
+marginal producer cost. A cold miss retains the normal online Gradle path.
 
 ### Native-console investigation feedback (#596)
 

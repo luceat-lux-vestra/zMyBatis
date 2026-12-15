@@ -1,0 +1,15 @@
+// Resolve the native classpaths already used by E2E, without compiling tests or launching IDEs.
+// Only the existing protected-main prime invokes this auxiliary task.
+gradle.afterProject { p ->
+    if (p.path == ':') {
+        p.tasks.register('primeE2eDependencyMetadata') {
+            doLast {
+                ['compileClasspath', 'integrationTestCompileClasspath', 'integrationTestRuntimeClasspath'].each { name ->
+                    def configuration = p.configurations.getByName(name)
+                    configuration.incoming.resolutionResult.allComponents
+                    configuration.incoming.artifacts.artifacts.each { artifact -> artifact.file }
+                }
+            }
+        }
+    }
+}
