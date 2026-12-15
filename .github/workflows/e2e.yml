@@ -7,6 +7,10 @@ on:
       java_lts:
         required: true
         type: string
+      mount_required:
+        required: false
+        type: boolean
+        default: true
       idea_only:
         required: false
         type: boolean
@@ -198,6 +202,7 @@ jobs:
       - name: Run Starter / Driver E2E
         if: ${{ github.event_name != 'push' }}
         env:
+          MOUNT_REQUIRED: ${{ inputs.mount_required }}
           IDEA_LANE: ${{ matrix.lane }}
           ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: ${{ matrix.lane == 'restart' && '1' || '0' }}
         shell: bash
@@ -227,7 +232,7 @@ jobs:
           # Legacy heads predate the adapter; keep their full stock Starter path.
           # Once the adapter is present, a mount error is fatal, not a fallback.
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            if git cat-file -e "HEAD:src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/LocalIdeDistribution.kt" 2>/dev/null; then
+            if [ "$MOUNT_REQUIRED" = true ]; then
               source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
               mount_e2e_distribution integrationTest
             else
@@ -237,8 +242,9 @@ jobs:
           ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain \
             "${tasks[@]}" --stacktrace \
             2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
-          if [ -n "${ZMYBATIS_E2E_LOCAL_IDE:-}" ]; then
-            test "$(grep -c "ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU build=$ZMYBATIS_E2E_LOCAL_IDE_BUILD " e2e.log)" -eq 2
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$MOUNT_REQUIRED" = true ]; then
+            test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
+            python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records e2e.log IU "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 2
             findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
           fi
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' e2e.log; then
@@ -458,6 +464,8 @@ jobs:
             psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select version()'
 
       - name: Run DataGrip Starter / Driver E2E
+        env:
+          MOUNT_REQUIRED: ${{ inputs.mount_required }}
         shell: bash
         run: |
           set -euo pipefail
@@ -470,7 +478,7 @@ jobs:
           # Legacy heads predate the adapter; keep their full stock Starter path.
           # Once the adapter is present, a mount error is fatal, not a fallback.
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            if git cat-file -e "HEAD:src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/LocalIdeDistribution.kt" 2>/dev/null; then
+            if [ "$MOUNT_REQUIRED" = true ]; then
               source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
               mount_e2e_distribution dataGripIntegrationTest
             else
@@ -478,8 +486,9 @@ jobs:
             fi
           fi
           ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain dataGripIntegrationTest --rerun --stacktrace 2>&1 | tee datagrip-e2e.log
-          if [ -n "${ZMYBATIS_E2E_LOCAL_IDE:-}" ]; then
-            test "$(grep -c "ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=DB build=$ZMYBATIS_E2E_LOCAL_IDE_BUILD " datagrip-e2e.log)" -eq 3
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$MOUNT_REQUIRED" = true ]; then
+            test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
+            python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records datagrip-e2e.log DB "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 3
             findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
           fi
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' datagrip-e2e.log; then

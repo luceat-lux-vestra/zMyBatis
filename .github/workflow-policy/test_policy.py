@@ -569,6 +569,13 @@ jobs:
            and "mount_e2e_distribution integrationTest" in e2e_source
            and "mount_e2e_distribution dataGripIntegrationTest" in e2e_source
            and e2e_source.count('findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE"') == 2
+           and e2e_source.count('if [ "$MOUNT_REQUIRED" = true ]; then') == 2
+           and e2e_source.count('test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"') == 2
+           and e2e_source.count(' | tr \',\' \'\\n\' | grep -qx ro') >= 2
+           and e2e_source.count('validate_local_ide.py" records ') == 2
+           and 'git ls-tree "$merge_base" -- .github/e2e-local-ide-v1' in build_source
+           and 'git ls-tree "$HEAD_SHA" -- .github/e2e-local-ide-v1' in build_source
+           and 'mount_required: ${{ needs.prScope.outputs.mount_required == \'true\' }}' in build_source
            and "python3 .github/workflow-policy/test_validate_local_ide.py" in build_source,
            failures)
     idea_e2e_dir = REPO_ROOT / "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e"
