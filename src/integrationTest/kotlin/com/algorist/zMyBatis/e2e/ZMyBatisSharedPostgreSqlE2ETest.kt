@@ -1312,9 +1312,13 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         // the same observation window. No explicit cancel before observation.
         switch()
         var timeout: WaitForException? = null
+        var pluginStoppedDuringObservation = false
         try {
             waitFor("old native queries no longer active while independent locks remain held", timeout = 30.seconds) {
-                arms.all { it.active().isEmpty() }
+                // Sample every arm even if an earlier arm remains active.
+                val sampled = arms.map { it.active() }
+                pluginStoppedDuringObservation = sampled.take(2).all { it.isEmpty() }
+                sampled.all { it.isEmpty() }
             }
         } catch (failure: WaitForException) {
             timeout = failure
@@ -1335,21 +1339,36 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         // Only the diagnostic stock controls may be explicitly canceled, and
         // only after recording the matched outcome. The original plugin gate
         // still requires automatic termination of BOTH native queries.
+        var failure: Throwable? =
+            if (!pluginStoppedDuringObservation || active[0].isNotEmpty() || active[1].isNotEmpty()) {
+                timeout ?: IllegalStateException("plugin native query remained active after project close")
+            } else {
+                null
+            }
         for (index in 2..3) {
             val arm = arms[index]
-            if (active[index].isNotEmpty()) {
-                assertEquals(listOf(arm.pid), active[index], "stock control must not replace its backend")
-                assertEquals(listOf(arm.pid), waiting[index], "stock control must remain on its exact held lock")
-                arm.barrier.cancelControlIfStillBlocked(arm.pid, "stock_native")
-                waitFor("observed stock control stops after explicit diagnostic cleanup", timeout = 10.seconds) {
-                    arm.active().isEmpty()
+            try {
+                // The recorded snapshot is evidence, not cleanup authority.
+                // The SQL cancel additionally rechecks the exact PID/lock/sequence.
+                val live = arm.active()
+                if (live.isNotEmpty()) {
+                    assertEquals(listOf(arm.pid), live, "stock control must not replace its backend")
+                    arm.barrier.cancelControlIfStillBlocked(arm.pid, "stock_native")
+                    waitFor("observed stock control stops after diagnostic cleanup", timeout = 10.seconds) {
+                        arm.active().isEmpty()
+                    }
                 }
                 arm.probe.assertNotExecuted()
+            } catch (cleanup: Throwable) {
+                val primary = failure
+                if (primary == null) {
+                    failure = cleanup
+                } else if (primary !== cleanup) {
+                    primary.addSuppressed(cleanup)
+                }
             }
         }
-        if (active[0].isNotEmpty() || active[1].isNotEmpty()) {
-            throw timeout ?: IllegalStateException("plugin native query remained active after project close")
-        }
+        failure?.let { throw it }
         println("ZMYBATIS_592_PROJECT_CLOSE old_project_closed=true native_queries_active=false server_sentinels=unchanged sdk_editor_disposal=unverified")
     }
 
@@ -1384,7 +1403,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             checker = { it.size == 1 },
         ).single()
         tree.clickRow(row)
-        assertTrue(tree.collectSelectedPaths().single().last().contains(dataSource),
+        assertTrue(tree.collectSelectedPaths().single().path.last().contains(dataSource),
             "selected tree row must be the unique stock datasource")
         tree.keyboard { key(KeyEvent.VK_F4) }
         val selectedPath = waitFor(

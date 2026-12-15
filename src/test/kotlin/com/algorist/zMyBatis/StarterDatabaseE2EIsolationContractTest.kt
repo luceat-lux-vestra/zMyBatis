@@ -463,8 +463,12 @@ class StarterDatabaseE2EIsolationContractTest {
                 comparison.indexOf("switch()") in 0 until comparison.indexOf("timeout = 30.seconds") &&
                 comparison.indexOf("matched_observation=true") in 0 until comparison.indexOf("cancelControlIfStillBlocked(") &&
                 comparison.contains("for (index in 2..3)") &&
-                comparison.contains("if (active[0].isNotEmpty() || active[1].isNotEmpty())") &&
-                comparison.contains("throw timeout ?: IllegalStateException"),
+                comparison.contains("pluginStoppedDuringObservation = sampled.take(2).all { it.isEmpty() }") &&
+                comparison.contains("if (!pluginStoppedDuringObservation || active[0].isNotEmpty() || active[1].isNotEmpty())") &&
+                comparison.contains("timeout ?: IllegalStateException") &&
+                comparison.contains("val live = arm.active()") &&
+                comparison.contains("primary.addSuppressed(cleanup)") &&
+                comparison.contains("failure?.let { throw it }"),
         )
         val schemaMethod = shared.substringAfter("fun registeredActionSwitchesSchemasOnSameBackendConnection()")
             .substringBefore("@Test")
