@@ -1,0 +1,236 @@
+name: Research DataGrip read-only distribution mount
+
+on:
+  push:
+    branches: [exp/596-datagrip-mount-run]
+
+permissions:
+  contents: read
+
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
+  runtime:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 35
+    steps:
+      - name: Fetch exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup current Java LTS
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Build one exact shared candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME buildPlugin -PpluginVersion="$version"
+          mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
+          test "${#archives[@]}" -eq 1
+          mkdir -p "$RUNNER_TEMP/distribution-research-candidate"
+          cp "${archives[0]}" "$RUNNER_TEMP/distribution-research-candidate/"
+          artifact="$RUNNER_TEMP/distribution-research-candidate/$(basename "${archives[0]}")"
+          digest="$(sha256sum "$artifact" | awk '{print $1}')"
+          {
+            echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact"
+            echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$version"
+            echo "RESEARCH_CANDIDATE_DIGEST=$digest"
+          } >> "$GITHUB_ENV"
+          echo "RESEARCH_IDENTITY sha=$GITHUB_SHA version=$version digest=$digest arch=$(uname -m)"
+      - name: Prepare read-only distribution mount script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/research-local-ide.sh" <<'RESEARCH_SCRIPT'
+          set -euo pipefail
+          prep_start=$(date +%s%N)
+          test "$(uname -m)" = aarch64
+          export RESEARCH_IDE_PATH="$RUNNER_TEMP/native-ide-path.txt"
+          cat > "$RUNNER_TEMP/ide-platform.init.gradle" <<'GROOVY'
+          gradle.projectsEvaluated {
+              def root = gradle.rootProject
+              root.tasks.register("researchLocalDataGripPath") {
+                  doLast {
+                      def path = root.tasks.named("dataGripIntegrationTest").get().platformPath.toRealPath()
+                      new File(System.getenv("RESEARCH_IDE_PATH")).text = path.toString()
+                  }
+              }
+          }
+          GROOVY
+          start=$(date +%s%N)
+          ./gradlew --no-configuration-cache --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -I "$RUNNER_TEMP/ide-platform.init.gradle" researchLocalDataGripPath
+          echo "RESEARCH_LOCAL_RESOLVE_MS=$(( ($(date +%s%N) - start) / 1000000 ))"
+          source=$(cat "$RESEARCH_IDE_PATH")
+          export RESEARCH_SOURCE="$source"
+          export RESEARCH_DEST="$RUNNER_TEMP/native-ide-research/ide"
+          python3 - <<'PY'
+          import json, os, struct
+          from pathlib import Path
+          root = Path(os.environ["RESEARCH_SOURCE"]).resolve(strict=True)
+          gradle_home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle"))).resolve(strict=True)
+          assert root.is_relative_to(gradle_home / "caches") and root != gradle_home / "caches"
+          info = json.loads((root / "product-info.json").read_text())
+          assert (info["productCode"], info["buildNumber"], info["version"]) == ("DB", "263.7307.336", "2026.3.0.1")
+          assert (root / "build.txt").read_text().strip() == "DB-263.7307.336"
+          assert any(x.get("os") == "Linux" and x.get("arch") in ("aarch64", "arm64") for x in info["launch"])
+          for relative in ("bin/datagrip", "jbr/bin/java"):
+              p = root / relative
+              assert p.is_file() and os.access(p, os.X_OK)
+              with p.open("rb") as f:
+                  head = f.read(20)
+              assert head[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", head, 18)[0] == 183
+          for p in root.rglob("*"):
+              if p.is_symlink():
+                  assert not Path(os.readlink(p)).is_absolute()
+                  assert p.resolve(strict=True).is_relative_to(root)
+          PY
+          mkdir -p "$RUNNER_TEMP/native-ide-research"
+          test ! -e "$RESEARCH_DEST"
+          # Bind only the resolved immutable distribution, not Gradle user home.
+          # No recursive bind; mutable Starter state and patched VM options stay outside.
+          mkdir "$RESEARCH_DEST"
+          start=$(date +%s%N)
+          sudo -n mount --bind "$source" "$RESEARCH_DEST"
+          sudo -n mount -o remount,bind,ro "$RESEARCH_DEST"
+          findmnt -n -o OPTIONS --mountpoint "$RESEARCH_DEST" | tr ',' '\n' | grep -qx ro
+          python3 - <<'PY'
+          import errno, os
+          from pathlib import Path
+          source = Path(os.environ["RESEARCH_SOURCE"])
+          dest = Path(os.environ["RESEARCH_DEST"])
+          assert os.path.samestat(source.stat(), dest.stat())
+          # Fail closed if even a new file can be written through the mount.
+          name = ".zmybatis-readonly-mount-negative-control"
+          assert not (source / name).exists() and not (dest / name).exists()
+          try:
+              fd = os.open(dest / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          except OSError as exc:
+              assert exc.errno == errno.EROFS, exc
+          else:
+              os.close(fd)
+              (dest / name).unlink()
+              raise AssertionError("distribution mount is writable")
+          assert not (source / name).exists() and not (dest / name).exists()
+          PY
+          echo "RESEARCH_LOCAL_MOUNT_MS=$(( ($(date +%s%N) - start) / 1000000 ))"
+          echo "RESEARCH_MOUNT_READONLY_PASS"
+          cmp "$source/product-info.json" "$RESEARCH_DEST/product-info.json"
+          cmp "$source/build.txt" "$RESEARCH_DEST/build.txt"
+          prep_ms=$(( ($(date +%s%N) - prep_start) / 1000000 ))
+          echo "RESEARCH_LOCAL_PREP_TOTAL_MS=$prep_ms"
+          printf '%s\n' "$prep_ms" > "$RUNNER_TEMP/native-ide-prep-ms"
+          RESEARCH_SCRIPT
+      - name: Install ARM64 EGL runtime
+        shell: bash
+        run: bash .github/scripts/install-arm64-egl.sh
+      - name: Prepare integration test classes once for both arms
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-configuration-cache --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_dataGripIntegrationTest
+      - name: Compare read-only mount and stock Starter on one runner
+        shell: bash
+        env:
+          ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: '0'
+        run: |
+          set -euo pipefail
+          mount_dest="$RUNNER_TEMP/native-ide-research/ide"
+          unmount_distribution() {
+            if mountpoint -q "$mount_dest"; then
+              sudo -n umount "$mount_dest" || return 1
+            fi
+            if mountpoint -q "$mount_dest"; then return 1; fi
+            if [ -d "$mount_dest" ]; then rmdir "$mount_dest"; fi
+          }
+          cleanup() {
+            unmount_distribution || return 1
+            docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true
+          }
+          trap 'status=$?; cleanup || status=1; exit "$status"' EXIT
+          arm=0
+          for mode in baseline local; do
+            arm=$((arm + 1))
+            echo "RESEARCH_ARM_BEGIN arm=$arm mode=$mode"
+            cleanup
+            # Both arms: fresh Starter config/system and PostgreSQL, stock DataGrip licensing/bootstrap.
+            # The read-only mount is prepared only after the local arm begins.
+            rm -rf out/ide-tests build/test-results/dataGripIntegrationTest
+            docker run --detach --rm --name zmybatis-postgres-e2e \
+              -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
+              -e POSTGRES_HOST_AUTH_METHOD=trust -p 5432:5432 \
+              postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa
+            for attempt in $(seq 1 60); do
+              if docker exec zmybatis-postgres-e2e pg_isready -h 127.0.0.1 -U zmybatis -d zmybatis >/dev/null &&
+                 docker exec zmybatis-postgres-e2e psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx '1'; then
+                break
+              fi
+              if [ "$attempt" -eq 60 ]; then exit 1; fi
+              sleep 1
+            done
+            test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
+            prep=0
+            if [ "$mode" = local ]; then
+              test ! -e "$mount_dest"
+              bash "$RUNNER_TEMP/research-local-ide.sh"
+              prep=$(cat "$RUNNER_TEMP/native-ide-prep-ms")
+              test "$prep" -ge 0
+              mode_env=(env "ZMYBATIS_RESEARCH_LOCAL_DATAGRIP=$RUNNER_TEMP/native-ide-research/ide")
+            else
+              mode_env=(env -u ZMYBATIS_RESEARCH_LOCAL_DATAGRIP)
+            fi
+            start=$(date +%s%N)
+            "${mode_env[@]}" ./gradlew --no-configuration-cache -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+              -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain dataGripIntegrationTest --rerun \
+              --tests com.algorist.zMyBatis.e2e.ZMyBatisDataGripStarterDriverE2ETest --stacktrace \
+              2>&1 | tee "$arm-$mode.log"
+            elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+            python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, ".github/workflow-policy")
+          from verify_runtime_test_results import verify, E2E
+          required = {E2E + "ZMyBatisDataGripStarterDriverE2ETest": {
+              "packagedPluginLoadsAndProductionServiceIsCallableOnDataGrip",
+              "registeredXmlActionReachesTypedFailClosedBoundaryOnDataGrip",
+              "registeredXmlBoundExecutionUsesNativeDatabaseToolsResultOnDataGrip",
+          }}
+          assert verify(Path("build/test-results/dataGripIntegrationTest"), required) == 3
+          PY
+            grep -Eq '^ZMYBATIS_E2E_TASK task=:dataGripIntegrationTest outcome=SUCCESS duration_ms=[0-9]+$' "$arm-$mode.log"
+            for scenario in service-load xml-action-no-datasource xml-bound-native-postgresql; do
+              test "$(grep -c "ZMYBATIS_HOST_EVIDENCE host=DATAGRIP release=2026.3.0.1 scenario=$scenario result=PASS .*clean_shutdown=true" "$arm-$mode.log")" -eq 1
+            done
+            test "$(grep -c 'ZMYBATIS_DATAGRIP_BOOTSTRAP host=DATAGRIP release=2026.3.0.1 result=READY' "$arm-$mode.log")" -eq 3
+            if [ "$mode" = local ]; then
+              test "$(grep -c 'ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=DB build=263.7307.336' "$arm-$mode.log")" -eq 3
+              if grep -Eq 'Downloading https://download.jetbrains.com/datagrip/|Installer file .*already exists. Skipping download.' "$arm-$mode.log"; then exit 1; fi
+            else
+              if grep -q 'ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=DB' "$arm-$mode.log"; then exit 1; fi
+              grep -F 'Downloading https://download.jetbrains.com/datagrip/' "$arm-$mode.log"
+            fi
+            test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
+            cleanup_ms=0
+            if [ "$mode" = local ]; then
+              cleanup_start=$(date +%s%N)
+              findmnt -n -o OPTIONS --mountpoint "$mount_dest" | tr ',' '\n' | grep -qx ro
+              unmount_distribution
+              cleanup_ms=$(( ($(date +%s%N) - cleanup_start) / 1000000 ))
+              echo "RESEARCH_MOUNT_CLEANUP_PASS"
+            fi
+            echo "RESEARCH_ARM_PASS arm=$arm mode=$mode invocation_ms=$elapsed incremental_prep_ms=$prep cleanup_ms=$cleanup_ms accounted_ms=$((elapsed + prep + cleanup_ms)) digest=$RESEARCH_CANDIDATE_DIGEST"
+          done
