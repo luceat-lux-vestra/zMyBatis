@@ -18,7 +18,6 @@ import com.intellij.driver.sdk.ui.components.elements.popupMenu
 import com.intellij.driver.sdk.ui.components.elements.popups
 import com.intellij.driver.sdk.ui.components.elements.waitForNoOpenedDialogs
 import com.intellij.driver.sdk.ui.ui
-import com.intellij.driver.sdk.waitFor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -150,11 +149,11 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
         assertEquals(original, before.text)
         assertEquals(original, before.diskText)
         item.click()
-        waitFor("real customer mapper context menu closes", timeout = 10.seconds) {
+        profileE2eWait("real customer mapper context menu closes", timeout = 10.seconds) {
             ui.popups().list().none { it.hasText("Execute (zMyBatis)") }
         }
         if (selectTarget) {
-            waitFor("customer datasource chooser or explicit refusal", timeout = 30.seconds) {
+            profileE2eWait("customer datasource chooser or explicit refusal", timeout = 30.seconds) {
                 customerFailureVisible() || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
             }
             assertFalse(customerFailureVisible())
@@ -162,13 +161,13 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
             list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             list.setFocus()
             list.keyboard { right() }
-            waitFor("customer explicit public schema or refusal", timeout = 3.minutes) {
+            profileE2eWait("customer explicit public schema or refusal", timeout = 3.minutes) {
                 customerFailureVisible() || ui.popups().list().lastOrNull()?.hasText("public") == true
             }
             assertFalse(customerFailureVisible())
             ui.popups().list().last().waitOneText("public").click()
         }
-        waitFor("exact customer preview or explicit refusal", timeout = 30.seconds) {
+        profileE2eWait("exact customer preview or explicit refusal", timeout = 30.seconds) {
             customerFailureVisible() || ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']")
         }
         assertFalse(customerFailureVisible())
@@ -177,7 +176,7 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
             assertEquals(CUSTOMER_SQL, textArea().text.trim())
             button("Execute").click()
         }
-        waitFor("fresh exact visible customer result or refusal", timeout = 2.minutes) {
+        profileE2eWait("fresh exact visible customer result or refusal", timeout = 2.minutes) {
             customerFailureVisible() || try {
                 exactCustomerGridCount(expected) == 1
             } catch (_: com.intellij.driver.sdk.WaitForException) {
