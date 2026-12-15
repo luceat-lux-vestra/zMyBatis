@@ -1,10 +1,10 @@
 # lifecycle-owner: zMyBatis #596 / engineering-governance #52
 # lifecycle-retire: remove after Build/Verifier colocation feasibility and work accounting are recorded
 # Isolated feasibility study. Not a required check or a replacement for canonical Build/E2E.
-name: Research colocated Build and full Plugin Verifier
+name: Research paired exact-candidate Verifier topology
 on:
   push:
-    branches: [exp/596-producer-verifier-colocation]
+    branches: [exp/596-verifier-colocation-paired]
 permissions:
   contents: read
   actions: read
@@ -112,6 +112,94 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: research-colocated-verifier-reports
+          path: build/reports/pluginVerifier
+          if-no-files-found: error
+          retention-days: 1
+
+  independent:
+    needs: [javaLts, producer]
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Verify same candidate on independent runner
+        env:
+          EXPECTED_DIGEST: ${{ needs.producer.outputs.archive_sha256 }}
+          EXPECTED_ARTIFACT_ID: ${{ needs.producer.outputs.artifact_id }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.producer.outputs.artifact_name }}
+          EXPECTED_JAVA_MAJOR: ${{ needs.javaLts.outputs.major }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$EXPECTED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$EXPECTED_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          test ! -d build/distributions
+          test "$EXPECTED_ARTIFACT_NAME" = "research-overlap-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT"
+          actual_name="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$EXPECTED_ARTIFACT_ID" --jq '.name')"
+          test "$actual_name" = "$EXPECTED_ARTIFACT_NAME"
+          dir="$(mktemp -d "$RUNNER_TEMP/independent-verifier.XXXXXX")"
+          echo "RESEARCH_PHASE phase=independent_download_start epoch_ms=$(date +%s%3N)"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$EXPECTED_ARTIFACT_NAME" --dir "$dir"
+          mapfile -t manifests < <(find "$dir" -type f -name research-candidate-manifest.txt -print)
+          mapfile -t archives < <(find "$dir" -type f -name '*.zip' -print)
+          test "${#manifests[@]}" -eq 1
+          test "${#archives[@]}" -eq 1
+          manifest="${manifests[0]}"
+          export ZMYBATIS_VERIFIER_ARCHIVE
+          ZMYBATIS_VERIFIER_ARCHIVE="$(realpath "${archives[0]}")"
+          test "$(sha256sum "$ZMYBATIS_VERIFIER_ARCHIVE" | awk '{print $1}')" = "$EXPECTED_DIGEST"
+          test "$(sed -n 's/^candidate_sha=//p' "$manifest")" = "$GITHUB_SHA"
+          test "$(sed -n 's/^candidate_version=//p' "$manifest")" = "$version"
+          test "$(sed -n 's/^plugin_sha256=//p' "$manifest")" = "$EXPECTED_DIGEST"
+          test "$(sed -n 's/^workflow_run_id=//p' "$manifest")" = "$GITHUB_RUN_ID"
+          test "$(sed -n 's/^workflow_run_attempt=//p' "$manifest")" = "$GITHUB_RUN_ATTEMPT"
+          test "$(sed -n 's/^plugin_artifact=//p' "$manifest")" = "$(basename "$ZMYBATIS_VERIFIER_ARCHIVE")"
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          test "$java_target" = "$EXPECTED_JAVA_MAJOR"
+          test "$(sed -n 's/^java_target=//p' "$manifest")" = "$java_target"
+          echo "RESEARCH_PHASE phase=independent_download_end epoch_ms=$(date +%s%3N)"
+          rm -rf build/reports/pluginVerifier
+          log="$RUNNER_TEMP/independent-verifier.log"
+          echo "RESEARCH_PHASE phase=independent_verifier_start epoch_ms=$(date +%s%3N)"
+          ./gradlew --init-script .github/scripts/verify-candidate-archive.init.gradle \
+            -PpluginVersion="$version" verifyPlugin --console=plain --info 2>&1 | tee "$log"
+          grep -Fx '> Task :verifyPlugin' "$log"
+          grep -F -- "Reading plugin to check from $ZMYBATIS_VERIFIER_ARCHIVE" "$log"
+          if grep -E '^> Task :([^ ]+:)?(buildPlugin|buildSearchableOptions|prepareSandbox|compileKotlin|instrumentCode)( |$)' "$log"; then
+            echo "::error::Verifier unexpectedly scheduled product producer tasks"
+            exit 1
+          fi
+          # The maintained Gradle failure-level policy remains the authority.
+          # Require both actual compatible host results, not just nonempty reports.
+          for product in IU DB; do
+            test "$(grep -Ec "Finished [0-9]+ of 2 verifications .*: $product-[0-9.]+ against com.algorist.zMyBatis:$version: Compatible" "$log")" -eq 1
+            mapfile -t reports < <(find build/reports/pluginVerifier -maxdepth 1 -type d -name "$product-*" -print)
+            test "${#reports[@]}" -eq 1
+            test -n "$(find "${reports[0]}" -type f -print -quit)"
+          done
+          test "$(sha256sum "$ZMYBATIS_VERIFIER_ARCHIVE" | awk '{print $1}')" = "$EXPECTED_DIGEST"
+          test ! -d build/distributions
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$EXPECTED_ARTIFACT_ID" --jq '.name')" = "$EXPECTED_ARTIFACT_NAME"
+          echo "RESEARCH_PHASE phase=independent_verifier_end epoch_ms=$(date +%s%3N)"
+          echo "RESEARCH_INDEPENDENT_VERIFIER_PASS sha=$GITHUB_SHA artifact_id=$EXPECTED_ARTIFACT_ID digest=$EXPECTED_DIGEST"
+      - name: Retain full verification reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: research-independent-verifier-reports
           path: build/reports/pluginVerifier
           if-no-files-found: error
           retention-days: 1
