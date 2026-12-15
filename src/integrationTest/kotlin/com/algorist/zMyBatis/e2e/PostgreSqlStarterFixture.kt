@@ -30,6 +30,8 @@ internal const val POSTGRES_E2E_DRIVER_ID = "zmybatis-postgresql-fixture"
 internal const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis PostgreSQL fixture"
 internal const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
 internal const val POSTGRES_CHECKED_DATA_SOURCE_NAME = "zMyBatis disconnect-check fixture"
+internal const val POSTGRES_STOCK_DEFAULT_DATA_SOURCE_NAME = "Stock default close fixture"
+internal const val POSTGRES_STOCK_CHECKED_DATA_SOURCE_NAME = "Stock checked close fixture"
 internal const val POSTGRES_RESTART_USER = "zmybatis_restart"
 private const val POSTGRES_E2E_URL = "jdbc:postgresql://127.0.0.1:5432/zmybatis"
 
@@ -405,9 +407,10 @@ internal class PostgreSqlExecutionProbe private constructor(
         fun blockedBackendPids(): List<Int> = backendPids(blockedByHolder = true)
         fun activeBackendPids(): List<Int> = backendPids(blockedByHolder = false)
 
-        // Only for an isolated JDBC control after its observation, never for
-        // the packaged native query or as evidence of automatic termination.
-        internal fun cancelControlIfStillBlocked(pid: Int) {
+        // Only for an isolated diagnostic control after its observation, never
+        // for a plugin native query or as evidence of automatic termination.
+        internal fun cancelControlIfStillBlocked(pid: Int, control: String = "jdbc") {
+            check(control == "jdbc" || control == "stock_native")
             val sql = "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ? AND state = 'active'" +
                 " AND strpos(query, ?) > 0 AND strpos(query, 'pg_advisory_xact_lock') > 0" +
                 " AND wait_event_type = 'Lock' AND wait_event = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
@@ -417,7 +420,7 @@ internal class PostgreSqlExecutionProbe private constructor(
                 statement.setString(2, sequence)
                 statement.executeQuery().use { rows ->
                     if (rows.next()) {
-                        println("ZMYBATIS_592_DISCONNECT_CONTROL cleanup_cancel_requested=${rows.getBoolean(1)}")
+                        println("ZMYBATIS_592_DISCONNECT_CONTROL cleanup_cancel_requested=${rows.getBoolean(1)} control=$control")
                         check(!rows.next())
                     }
                 }
@@ -711,9 +714,10 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     credential: RestartPostgreSqlCredential? = null,
     clientConnectionCheckIntervalMs: Int? = null,
 ): String = withContext {
-    // Only the isolated test-only checked datasource may override the interval.
+    // Only the two isolated test-only checked close controls may override the interval.
     check(clientConnectionCheckIntervalMs == null ||
-        (credential == null && dataSourceName == POSTGRES_CHECKED_DATA_SOURCE_NAME && clientConnectionCheckIntervalMs == 1000))
+        (credential == null && dataSourceName in setOf(POSTGRES_CHECKED_DATA_SOURCE_NAME, POSTGRES_STOCK_CHECKED_DATA_SOURCE_NAME) &&
+            clientConnectionCheckIntervalMs == 1000))
     val project = singleProject()
     val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
     val manager = utility(FixtureLocalDataSourceManagerUtility::class).getInstance(project)
