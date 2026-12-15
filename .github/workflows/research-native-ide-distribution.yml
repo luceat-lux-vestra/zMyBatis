@@ -1,4 +1,4 @@
-name: Research isolated Gradle IDE distribution paired comparison
+name: Research read-only Gradle IDE distribution mount
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
   runtime:
     needs: javaLts
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 35
     steps:
       - name: Fetch exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -50,7 +50,7 @@ jobs:
             echo "RESEARCH_CANDIDATE_DIGEST=$digest"
           } >> "$GITHUB_ENV"
           echo "RESEARCH_IDENTITY sha=$GITHUB_SHA version=$version digest=$digest arch=$(uname -m)"
-      - name: Prepare isolated distribution materialization script
+      - name: Prepare read-only distribution mount script
         shell: bash
         run: |
           set -euo pipefail
@@ -81,6 +81,8 @@ jobs:
           import json, os, struct
           from pathlib import Path
           root = Path(os.environ["RESEARCH_SOURCE"]).resolve(strict=True)
+          gradle_home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle"))).resolve(strict=True)
+          assert root.is_relative_to(gradle_home / "caches") and root != gradle_home / "caches"
           info = json.loads((root / "product-info.json").read_text())
           assert (info["productCode"], info["buildNumber"], info["version"]) == ("IU", "263.7307.353", "2026.3.0.1")
           assert (root / "build.txt").read_text().strip() == "IU-263.7307.353"
@@ -98,9 +100,34 @@ jobs:
           PY
           mkdir -p "$RUNNER_TEMP/native-ide-research"
           test ! -e "$RESEARCH_DEST"
+          # Bind only the resolved immutable distribution, not Gradle user home.
+          # No recursive bind; mutable Starter state and patched VM options stay outside.
+          mkdir "$RESEARCH_DEST"
           start=$(date +%s%N)
-          cp -a --reflink=auto "$source" "$RESEARCH_DEST"
-          echo "RESEARCH_LOCAL_COPY_MS=$(( ($(date +%s%N) - start) / 1000000 ))"
+          sudo -n mount --bind "$source" "$RESEARCH_DEST"
+          sudo -n mount -o remount,bind,ro "$RESEARCH_DEST"
+          findmnt -n -o OPTIONS --mountpoint "$RESEARCH_DEST" | tr ',' '\n' | grep -qx ro
+          python3 - <<'PY'
+          import errno, os
+          from pathlib import Path
+          source = Path(os.environ["RESEARCH_SOURCE"])
+          dest = Path(os.environ["RESEARCH_DEST"])
+          assert os.path.samestat(source.stat(), dest.stat())
+          # Fail closed if even a new file can be written through the mount.
+          name = ".zmybatis-readonly-mount-negative-control"
+          assert not (source / name).exists() and not (dest / name).exists()
+          try:
+              fd = os.open(dest / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          except OSError as exc:
+              assert exc.errno == errno.EROFS, exc
+          else:
+              os.close(fd)
+              (dest / name).unlink()
+              raise AssertionError("distribution mount is writable")
+          assert not (source / name).exists() and not (dest / name).exists()
+          PY
+          echo "RESEARCH_LOCAL_MOUNT_MS=$(( ($(date +%s%N) - start) / 1000000 ))"
+          echo "RESEARCH_MOUNT_READONLY_PASS"
           cmp "$source/product-info.json" "$RESEARCH_DEST/product-info.json"
           cmp "$source/build.txt" "$RESEARCH_DEST/build.txt"
           prep_ms=$(( ($(date +%s%N) - prep_start) / 1000000 ))
@@ -116,21 +143,32 @@ jobs:
           set -euo pipefail
           ./gradlew --no-configuration-cache --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
             -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest
-      - name: Compare local distribution and stock Starter on one runner
+      - name: Compare read-only mount and stock Starter on one runner
         shell: bash
         env:
           ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: '0'
         run: |
           set -euo pipefail
-          cleanup() { docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true; }
-          trap cleanup EXIT
+          mount_dest="$RUNNER_TEMP/native-ide-research/ide"
+          unmount_distribution() {
+            if mountpoint -q "$mount_dest"; then
+              sudo -n umount "$mount_dest" || return 1
+            fi
+            if mountpoint -q "$mount_dest"; then return 1; fi
+            if [ -d "$mount_dest" ]; then rmdir "$mount_dest"; fi
+          }
+          cleanup() {
+            unmount_distribution || return 1
+            docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true
+          }
+          trap 'status=$?; cleanup || status=1; exit "$status"' EXIT
           arm=0
-          for mode in baseline local local baseline; do
+          for mode in baseline local; do
             arm=$((arm + 1))
             echo "RESEARCH_ARM_BEGIN arm=$arm mode=$mode"
             cleanup
             # Both arms: fresh Starter config/system and PostgreSQL, stock activation seed.
-            # Fresh physical copy for every local arm, prepared only after its turn begins.
+            # The read-only mount is prepared only after the local arm begins.
             rm -rf out/ide-tests build/test-results/integrationTest
             docker run --detach --rm --name zmybatis-postgres-e2e \
               -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
@@ -147,7 +185,7 @@ jobs:
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
             prep=0
             if [ "$mode" = local ]; then
-              rm -rf "$RUNNER_TEMP/native-ide-research/ide"
+              test ! -e "$mount_dest"
               bash "$RUNNER_TEMP/research-local-ide.sh"
               prep=$(cat "$RUNNER_TEMP/native-ide-prep-ms")
               test "$prep" -ge 0
@@ -175,5 +213,10 @@ jobs:
               grep -F 'Downloading https://download.jetbrains.com/idea/' "$arm-$mode.log"
             fi
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
+            if [ "$mode" = local ]; then
+              findmnt -n -o OPTIONS --mountpoint "$mount_dest" | tr ',' '\n' | grep -qx ro
+              unmount_distribution
+              echo "RESEARCH_MOUNT_CLEANUP_PASS"
+            fi
             echo "RESEARCH_ARM_PASS arm=$arm mode=$mode invocation_ms=$elapsed incremental_prep_ms=$prep accounted_ms=$((elapsed + prep)) digest=$RESEARCH_CANDIDATE_DIGEST"
           done
