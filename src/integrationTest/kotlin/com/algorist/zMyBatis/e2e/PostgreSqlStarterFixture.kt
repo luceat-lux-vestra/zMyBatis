@@ -347,7 +347,54 @@ internal class PostgreSqlExecutionProbe private constructor(
     private val table: String?,
 ) : AutoCloseable {
     private val nextValue = "nextval('$sequence')"
+    private val barrierKey = UUID.randomUUID().mostSignificantBits
     private var provisioned = false
+
+    // Projection is evaluated only after the advisory-lock function produces
+    // its row. The independent server observation also checks the untouched
+    // sequence before project close; never infer blocking from elapsed time.
+    val blockedExecutionSql: String
+        get() = "SELECT $nextValue AS RESULT_VALUE FROM pg_advisory_xact_lock(CAST('$barrierKey' AS BIGINT))"
+
+    class ExecutionBarrier internal constructor(
+        private val connection: Connection,
+        private val sequence: String,
+    ) {
+        private fun backendPids(blockedByHolder: Boolean): List<Int> {
+            val blocker = if (blockedByHolder) {
+                " AND wait_event_type = 'Lock' AND wait_event = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            } else ""
+            val sql = "SELECT pid FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active'" +
+                " AND strpos(query, ?) > 0 AND strpos(query, 'pg_advisory_xact_lock') > 0" + blocker
+            return connection.prepareStatement(sql).use { statement ->
+                statement.queryTimeout = 5
+                statement.setString(1, sequence)
+                statement.executeQuery().use { rows ->
+                    buildList { while (rows.next()) add(rows.getInt(1)) }
+                }
+            }
+        }
+
+        fun blockedBackendPids(): List<Int> = backendPids(blockedByHolder = true)
+        fun activeBackendPids(): List<Int> = backendPids(blockedByHolder = false)
+    }
+
+    fun withExecutionBarrier(block: (ExecutionBarrier) -> Unit) {
+        check(provisioned) { "execution barrier requires its own provisioned sequence" }
+        connect().use { holder ->
+            check(holder.autoCommit)
+            holder.prepareStatement("SELECT pg_try_advisory_lock(?)").use { statement ->
+                statement.queryTimeout = 5
+                statement.setLong(1, barrierKey)
+                statement.executeQuery().use { rows ->
+                    check(rows.next() && rows.getBoolean(1) && !rows.next()) { "exclusive fixture lock unavailable" }
+                }
+            }
+            // Session-owned lock is held throughout the project switch. The
+            // independent connection's close releases it even on test failure.
+            block(ExecutionBarrier(holder, sequence))
+        }
+    }
 
     val mutationSql: String
         get() = "UPDATE ${checkNotNull(table)} SET observed_value = $nextValue WHERE id = 1 RETURNING observed_value AS RESULT_VALUE"

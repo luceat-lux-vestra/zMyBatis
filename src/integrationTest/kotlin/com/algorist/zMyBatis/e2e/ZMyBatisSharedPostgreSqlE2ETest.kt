@@ -237,6 +237,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         switchTo: Path? = null,
         afterClose: (() -> Unit)? = null,
         requiredProbes: List<PostgreSqlExecutionProbe> = emptyList(),
+        aroundSwitch: (Driver.(() -> Unit) -> Unit)? = null,
         body: Driver.() -> Unit,
     ) {
         // A failed assertion can leave an approval dialog, chooser or native
@@ -259,7 +260,23 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
                 assertTrue(isConnected)
                 ui.waitForNoOpenedDialogs()
                 assertTrue(ui.popups().list().isEmpty())
-                if (switchTo != null) switchProject(switchTo)
+                check(aroundSwitch == null || (switchTo != null && preview != null))
+                if (switchTo != null) {
+                    if (aroundSwitch == null) {
+                        switchProject(switchTo)
+                    } else {
+                        // The old project's live datasource is needed even if
+                        // this independently selectable claim runs alone.
+                        ensureDataSource()
+                        service(ZMyBatisSettingsRemote::class).apply {
+                            setAutoFormatSql(false)
+                            setSqlPreview(true)
+                        }
+                        assertSharedBoundary(true)
+                        aroundSwitch.invoke(this) { switchProject(switchTo) }
+                        assertEquals(switchTo.toRealPath(), projectDir)
+                    }
+                }
                 if (preview == null) {
                     check(dataSourceId == null) { "no-datasource claim must precede fixture registration" }
                     assertFreshProject()
@@ -495,6 +512,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private lateinit var popupBoundProbe: PostgreSqlExecutionProbe
     private lateinit var largeZeroProbe: PostgreSqlExecutionProbe
     private lateinit var largeBoundProbe: PostgreSqlExecutionProbe
+    private lateinit var projectCloseProbe: PostgreSqlExecutionProbe
     private var generatedMapperCount = 0
 
     @BeforeAll
@@ -508,6 +526,13 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             writeDirectJavaProviderMapper(projectDir)
             writeCustomerJourneyMapper(projectDir)
             writeSchemaJourneyMappers(projectDir)
+            projectCloseProbe = fixture.probe()
+            Files.writeString(projectDir.resolve("PostgreSqlProjectCloseQuery.xml"), """
+                <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+                <mapper namespace="fixture.ProjectCloseMapper">
+                <select id="ping">${projectCloseProbe.blockedExecutionSql}</select>
+                </mapper>
+            """.trimIndent())
             scriptFirstProbe = fixture.probe()
             scriptSecondProbe = fixture.probe()
             multiStatementSql = "SELECT 59201 AS RESULT_VALUE WHERE ${scriptFirstProbe.firstExecutionPredicate()}; " +
@@ -1194,15 +1219,72 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         }
     }
 
+    /**
+     * Characterize the real packaged host while a native query is blocked on
+     * an independently held PostgreSQL lock. This is not the pre-dispatch
+     * invalidation fixture and does not identify disposed SDK editor objects.
+     */
+    private fun Driver.switchWithNativeQueryInFlight(switch: () -> Unit) {
+        projectCloseProbe.withExecutionBarrier { barrier ->
+            projectCloseProbe.assertNotExecuted()
+            check(barrier.activeBackendPids().isEmpty()) { "fixture query must not already be active" }
+            openFile("PostgreSqlProjectCloseQuery.xml")
+            ui.codeEditorForFile("PostgreSqlProjectCloseQuery.xml").clickOnPosition(3, 20)
+            ideFrame { invokeAction("zMyBatis.Execute", now = false) }
+
+            waitFor("in-flight close datasource chooser or refusal", timeout = 30.seconds) {
+                ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
+                    openZMyBatisExecutionFailureTitle() != null
+            }
+            assertNoZMyBatisExecutionFailure("in-flight close target selection")
+            val dataSourceList = ui.popup().list()
+            dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+            dataSourceList.setFocus()
+            dataSourceList.keyboard { right() }
+            waitFor("in-flight close explicit public schema submenu", timeout = 3.minutes) {
+                ui.popups().list().last().hasText("public")
+            }
+            ui.popups().list().last().waitOneText("public").click()
+            ui.dialog(title = "zMyBatis — SQL Preview") {
+                assertEquals(projectCloseProbe.blockedExecutionSql, textArea().text.trim())
+                projectCloseProbe.assertNotExecuted()
+                button("Execute").click()
+            }
+
+            val blocked = waitFor(
+                message = "native backend is blocked by this exact independent advisory-lock holder",
+                timeout = 2.minutes,
+                getter = { barrier.blockedBackendPids() },
+                checker = { it.size == 1 },
+            ).single()
+            assertEquals(listOf(blocked), barrier.activeBackendPids(), "exactly one fixture backend must be active")
+            projectCloseProbe.assertNotExecuted()
+            println("ZMYBATIS_592_PROJECT_CLOSE native_query=blocked server_sentinel=unchanged")
+
+            // Keep the lock held throughout normal same-window project close.
+            // A forced IDE exit, timeout or merely closing the result grid is
+            // insufficient: the fixture must reach the new live project.
+            switch()
+            waitFor("old native query no longer active while independent lock remains held", timeout = 30.seconds) {
+                barrier.activeBackendPids().isEmpty()
+            }
+            projectCloseProbe.assertNotExecuted()
+            println("ZMYBATIS_592_PROJECT_CLOSE old_project_closed=true native_query_active=false server_sentinel=unchanged sdk_editor_disposal=unverified")
+        }
+    }
+
     @Test
     @Order(13)
     fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject() {
         println("ZMYBATIS_E2E_REAL_PROJECT_SCALE generated_mapper_xml_count=$generatedMapperCount noise_mapper_count=256 cross_document_include=true")
         fixture.claim("large_project", preview = false, switchTo = largeProjectDir,
-            requiredProbes = listOf(largeZeroProbe, largeBoundProbe), afterClose = {
+            requiredProbes = listOf(largeZeroProbe, largeBoundProbe, projectCloseProbe), afterClose = {
                 largeZeroProbe.assertExecutedOnce()
                 largeBoundProbe.assertExecutedOnce()
-            }) {
+                // Detect late or retried execution after the lock is released.
+                projectCloseProbe.assertNotExecuted()
+                projectCloseProbe.proveJdbcPositiveControl(projectCloseProbe.blockedExecutionSql, 1L)
+            }, aroundSwitch = { switch -> switchWithNativeQueryInFlight(switch) }) {
             largeZeroProbe.assertNotExecuted()
             largeBoundProbe.assertNotExecuted()
             assertNoNativeGrid("large project must begin without native results from the previous project")

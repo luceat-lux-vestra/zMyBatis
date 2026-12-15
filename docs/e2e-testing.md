@@ -177,8 +177,18 @@ and preservation of the original project editor set. No direct release of SDK-ow
 or leak-check suppression. This is explicit test fixture cleanup, NOT proof that ordinary
 project close releases SDK views. That lifecycle remains unresolved; the previous failing
 evidence is retained in #592. JUnit must pass teardown and the restart inventory remains six.
-This does not prove packaged-host in-flight query termination or inject a schema change
-inside the SDK preflight.
+The ordinary large-project transition additionally exercises packaged-host in-flight
+termination: approve an exact native PostgreSQL SELECT whose projection advances an
+independent sequence only after an advisory lock is acquired. A separate connection
+holds the lock; pg_stat_activity and pg_blocking_pids must identify exactly one native
+backend waiting on that holder, with the sequence still untouched. Keep the lock held
+through the existing normal same-window project switch, require the old query to become
+inactive and the sequence to remain unchanged, then repeat the negative server check
+after normal IDE shutdown and execute the exact SQL as a JDBC positive control. No new
+IDE launch or named JUnit case; no forced-exit PASS. This is a bounded in-flight query
+termination test, not proof of automatic SDK document/history editor disposal after
+pre-dispatch invalidation, universal native cancellation, or schema change inside preflight.
+Actual host behavior must be established by the exact candidate CI.
 The restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
 class retains both deliberate launches and the strict theme reporter. Never
