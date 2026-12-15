@@ -1,13 +1,12 @@
 # lifecycle-owner: zMyBatis #596 / engineering-governance #52
 # lifecycle-retire: after marginal E2E seed economics disposition
-name: Research native-only seed consumer economics
+name: Research metadata-cold combined producer qualification
 on:
   push:
     branches: [exp/596-check-graph-attribution]
     paths: ['.github/workflows/research-check-graph-attribution.yml']
 permissions:
   contents: read
-  actions: read
 jobs:
   javaLts:
     uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
@@ -17,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [metadata-cold]
+        arm: [separate, combined]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     steps:
@@ -34,7 +33,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
-      - name: Compare native-only bundle against explicit metadata prime on the same runner
+      - name: Compare separate and combined producer on metadata-cold runners
         shell: bash
         env:
           ARM: ${{ matrix.arm }}
@@ -42,12 +41,12 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "39261cd979c2b5874b7c7f8eebf27ea9e35929f7"
           test -z "$(git status --porcelain)"
-          case "$ARM" in warm|metadata-cold) ;; *) exit 1 ;; esac
+          case "$ARM" in separate|combined) ;; *) exit 1 ;; esac
           unset ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME
           java -version
           nproc
           free -m
-          out="$RUNNER_TEMP/native-only-seed"
+          out="$RUNNER_TEMP/producer-screen"
           mkdir -p "$out"
           test ! -e .intellijPlatform/ides/layoutIndex
           ./gradlew --stop
@@ -63,210 +62,80 @@ jobs:
           entries = [p for p in modules.iterdir() if cache.METADATA.fullmatch(p.name)]
           assert entries and all(p.is_dir() and not p.is_symlink() for p in entries)
           assert (modules / "files-2.1").is_dir(), "downloaded artifact cache must remain available"
-          if os.environ["ARM"] == "metadata-cold":
-              # Isolated ephemeral runner only; retain downloaded jars/transforms.
-              for p in entries:
-                  shutil.rmtree(p)
+          # Isolated ephemeral runner only; retain downloaded jars/transforms.
+          for p in entries:
+              shutil.rmtree(p)
           print("RESEARCH_METADATA_RESET", os.environ["ARM"], len(entries))
           PY
           clock() { python3 -c 'import time; print(time.monotonic_ns())'; }
           start=$(clock)
-          ./gradlew --no-daemon -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
-            buildPlugin :mybatis-engine:compileKotlin 2>&1 | tee "$out/native.log"
-          native_end=$(clock)
-          echo "RESEARCH_NATIVE_PRIME_MS=$(((native_end-start)/1000000))"
-          cat > "$out/snapshot.py" <<'PY'
-          import hashlib, json, os, sys
+          if [ "$ARM" = separate ]; then
+            ./gradlew --no-daemon -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+              buildPlugin :mybatis-engine:compileKotlin 2>&1 | tee "$out/native.log"
+            native_end=$(clock)
+            echo "RESEARCH_NATIVE_PRIME_MS=$(((native_end-start)/1000000))"
+            python3 - <<'PY'
           from pathlib import Path
+          import os
+          layout = Path(".intellijPlatform/ides/layoutIndex")
+          home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle")))
+          print("RESEARCH_NATIVE_ONLY_LAYOUT_FILES=" + str(sum(p.is_file() for p in layout.glob("*.json"))))
+          print("RESEARCH_NATIVE_ONLY_METADATA_DIRS=" + str(sum(p.is_dir() for p in (home / "caches/modules-2").glob("metadata-*"))))
+          PY
+            ./gradlew --no-configuration-cache -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+              --init-script .github/scripts/e2e-metadata.init.gradle primeE2eDependencyMetadata \
+              2>&1 | tee "$out/metadata.log"
+          else
+            # Compare a complete alternative invocation; configuration-cache mode also differs.
+            ./gradlew --no-daemon --no-configuration-cache -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+              --init-script .github/scripts/e2e-metadata.init.gradle \
+              buildPlugin :mybatis-engine:compileKotlin primeE2eDependencyMetadata \
+              2>&1 | tee "$out/combined.log"
+          fi
+          gradle_end=$(clock)
+          ./gradlew --stop
+          python3 - "$out" <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, sys
           sys.path.insert(0, ".github/workflow-policy")
           import e2e_metadata_cache as cache
           root = Path.cwd().resolve()
           home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle"))).absolute()
           out = Path(sys.argv[1])
-          phase = sys.argv[2]
           key = cache.input_key(root, home)
           head = "39261cd979c2b5874b7c7f8eebf27ea9e35929f7"
           assert key == "e2e-metadata-v1-30f7fa450becc9b03010ad9a8b60b09159772c34dd17b3a246ec109eb95d801e"
-          bundle = out / phase
-          try:
-              cache.pack(root, home, bundle, key, head)
-              cache.validate(bundle, key, head)
-          except (cache.UnsupportedSeed, cache.BundleTooLarge) as exc:
-              if phase != "native":
-                  raise
-              print("RESEARCH_NATIVE_BUNDLE_UNAVAILABLE", type(exc).__name__, str(exc))
-              sys.exit(0)
+          bundle = out / "bundle"
+          cache.pack(root, home, bundle, key, head)
+          cache.validate(bundle, key, head)
+          manifest = json.loads((bundle / "manifest.json").read_text())
+          print("RESEARCH_PRODUCER_PACK=PASS key=" + key)
+          print("RESEARCH_PRODUCER_FILE_COUNT=" + str(len(manifest["files"])))
+          print("RESEARCH_PRODUCER_BYTES=" + str(sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())))
+          print("RESEARCH_PRODUCER_LAYOUT_NAMES=" + json.dumps(sorted(p.name for p in (bundle / "layoutIndex").glob("*.json"))))
           rows = cache.files(bundle)
-          raw = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
-          (out / (phase + ".json")).write_bytes(raw)
-          print("RESEARCH_SEED_SNAPSHOT", phase, "files=" + str(len(rows)), "digest=" + hashlib.sha256(raw).hexdigest())
-          print("RESEARCH_SEED_LAYOUT", phase, json.dumps({k:v for k,v in rows.items() if k.startswith("layoutIndex/")}, sort_keys=True))
+          print("RESEARCH_PRODUCER_PATH_DIGEST=" + hashlib.sha256(json.dumps(sorted(rows), separators=(",", ":")).encode()).hexdigest())
+          print("RESEARCH_PRODUCER_MANIFEST_DIGEST=" + hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
+          print("RESEARCH_PRODUCER_LAYOUT_HASHES=" + json.dumps({k:v for k,v in rows.items() if k.startswith("layoutIndex/")}, sort_keys=True))
+          # Gradle binary indexes can differ in timestamp or resolution state.
+          # Distinguish descriptor content from mutable index bytes.
+          descriptors = {k:v for k,v in rows.items() if "/descriptors/" in k}
+          print("RESEARCH_PRODUCER_DESCRIPTOR_COUNT=" + str(len(descriptors)))
+          print("RESEARCH_PRODUCER_DESCRIPTOR_DIGEST=" + hashlib.sha256(json.dumps(descriptors, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
           PY
-          pack_start=$(clock)
-          python3 "$out/snapshot.py" "$out" native
-          pack_end=$(clock)
-          echo "RESEARCH_NATIVE_PACK_MS=$(((pack_end-pack_start)/1000000))"
-          prime_start=$(clock)
-          ./gradlew --no-configuration-cache -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
-            --init-script .github/scripts/e2e-metadata.init.gradle primeE2eDependencyMetadata \
-            2>&1 | tee "$out/explicit.log"
-          ./gradlew --stop
-          prime_end=$(clock)
-          echo "RESEARCH_EXPLICIT_PRIME_MS=$(((prime_end-prime_start)/1000000))"
-          python3 "$out/snapshot.py" "$out" explicit
-          python3 - "$out" <<'PY'
+          finish=$(clock)
+          echo "RESEARCH_PRODUCER_ELAPSED arm=$ARM elapsed_ms=$(((finish-start)/1000000)) gradle_ms=$(((gradle_end-start)/1000000))"
+          python3 - <<'PY'
           from pathlib import Path
-          import json, sys
-          out = Path(sys.argv[1])
-          assert (out / "explicit.json").is_file()
-          if not (out / "native.json").is_file():
-              raise AssertionError("native research seed unavailable")
-          a = json.loads((out / "native.json").read_text())
-          b = json.loads((out / "explicit.json").read_text())
-          added = sorted(b.keys() - a.keys())
-          removed = sorted(a.keys() - b.keys())
-          changed = sorted(k for k in a.keys() & b.keys() if a[k] != b[k])
-          print("RESEARCH_SEED_DELTA", "added=" + str(len(added)), "removed=" + str(len(removed)), "changed=" + str(len(changed)))
-          for label, paths in (("added", added), ("removed", removed), ("changed", changed)):
-              print("RESEARCH_SEED_DELTA_PATHS", label, json.dumps(paths[:40]))
-          print("RESEARCH_NATIVE_SUFFICIENCY=" + ("EXACT_BUNDLE_MATCH" if a == b else "DIFFERENT_BUNDLE_REQUIRES_AUDIT"))
+          import hashlib, json, zipfile
+          archives = sorted(Path("build/distributions").glob("*.zip"))
+          assert len(archives) == 1, archives
+          with zipfile.ZipFile(archives[0]) as z:
+              names = [i.filename for i in z.infolist() if not i.is_dir()]
+              assert names and len(names) == len(set(names))
+              rows = [[name, hashlib.sha256(z.read(name)).hexdigest()] for name in sorted(names)]
+          print("RESEARCH_PRODUCER_PACKAGE_ENTRIES=" + str(len(rows)))
+          print("RESEARCH_PRODUCER_PACKAGE_DIGEST=" + hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest())
           PY
           git diff --exit-code HEAD --
-          echo "RESEARCH_NATIVE_SCREEN=PASS (inventory only; no consumer runtime or cache write)"
-      - name: Retain native research seed for same-run consumers
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: research-native-seed
-          path: ${{ runner.temp }}/native-only-seed/native
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 1
-      - name: Retain explicit research seed for same-run consumers
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: research-explicit-seed
-          path: ${{ runner.temp }}/native-only-seed/explicit
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 1
-  prepare:
-    needs: [javaLts, prime]
-    strategy:
-      fail-fast: false
-      matrix:
-        arm: [baseline, native, explicit]
-    runs-on: ubuntu-26.04-arm
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          ref: 39261cd979c2b5874b7c7f8eebf27ea9e35929f7
-          fetch-depth: 1
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: zulu
-          java-version: ${{ needs.javaLts.outputs.major }}
-          check-latest: true
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Install the same ARM64 EGL runtime
-        shell: bash
-        run: bash .github/scripts/install-arm64-egl.sh
-      - name: Run ordinary E2E preparation with same-run research seed
-        shell: bash
-        env:
-          ARM: ${{ matrix.arm }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "39261cd979c2b5874b7c7f8eebf27ea9e35929f7"
-          test -z "$(git status --porcelain)"
-          unset ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME
-          case "$ARM" in baseline|native|explicit) ;; *) exit 1 ;; esac
-          out="$RUNNER_TEMP/e2e-prep-parity"
-          mkdir -p "$out"
-          java -version
-          nproc
-          free -m
-          echo "RESEARCH_CHECK_SCRIPT_SHA256=$(sha256sum build.gradle.kts | cut -d' ' -f1)"
-          test ! -d build/classes/kotlin/integrationTest
-          test ! -d build/test-results/integrationTest
-          start=$(python3 -c 'import time; print(time.monotonic_ns())')
-          if [ "$ARM" != baseline ]; then
-            # Same-run research artifacts only, never the production seed namespace.
-            test "$GITHUB_EVENT_NAME" = push
-            test "$GITHUB_REF" = refs/heads/exp/596-check-graph-attribution
-            test "$GITHUB_REPOSITORY" = luceat-lux-vestra/zMyBatis
-            bundle="$RUNNER_TEMP/research-bundle"
-            mkdir "$bundle"
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "research-$ARM-seed" --dir "$bundle"
-            python3 - "$bundle" <<'PY'
-          import os, sys
-          from pathlib import Path
-          sys.path.insert(0, ".github/workflow-policy")
-          import e2e_metadata_cache as cache
-          root = Path.cwd().resolve()
-          home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle"))).absolute()
-          key = cache.input_key(root, home)
-          assert key == "e2e-metadata-v1-30f7fa450becc9b03010ad9a8b60b09159772c34dd17b3a246ec109eb95d801e"
-          bundle = Path(sys.argv[1])
-          cache.validate(bundle, key, "39261cd979c2b5874b7c7f8eebf27ea9e35929f7")
-          assert cache.install(root, home, bundle), "incompatible destination"
-          print("RESEARCH_SAME_RUN_SEED_INSTALL=PASS arm=" + os.environ["ARM"] + " files=" + str(len(cache.files(bundle))))
-          PY
-          fi
-          restored=$(python3 -c 'import time; print(time.monotonic_ns())')
-          echo "RESEARCH_CHECK_RESTORE_ELAPSED arm=$ARM elapsed_ms=$(((restored-start)/1000000))"
-          version="0.0.0-validation.sha$(git rev-parse --short=12 HEAD)"
-          # Do not expose the read-only artifact token to Gradle/plugins.
-          unset GH_TOKEN
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
-            -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --info --console=plain \
-            integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest \
-            2>&1 | tee "$out/prep.log"
-          finish=$(python3 -c 'import time; print(time.monotonic_ns())')
-          echo "RESEARCH_E2E_PREP_ELAPSED arm=$ARM elapsed_ms=$(((finish-start)/1000000)) gradle_ms=$(((finish-restored)/1000000))"
-          python3 - "$out" <<'PY'
-          from pathlib import Path
-          import hashlib, json, re, sys
-          out = Path(sys.argv[1])
-          log = (out / "prep.log").read_text()
-          assert "BUILD SUCCESSFUL" in log
-          tasks = {}
-          for task, outcome, duration in re.findall(r"^ZMYBATIS_E2E_TASK task=(\S+) outcome=(\S+) duration_ms=(\d+)$", log, re.M):
-              assert task not in tasks, task
-              assert outcome not in {"FAILURE", "UNKNOWN"}, (task, outcome)
-              tasks[task] = (outcome, int(duration))
-          for task in (":integrationTestClasses", ":verifyStarterSecurityGraph", ":koverFindJar", ":prepareSandbox_integrationTest", ":compileIntegrationTestKotlin"):
-              assert task in tasks, task
-              print("RESEARCH_PREP_TASK", task, *tasks[task])
-          assert tasks[":verifyStarterSecurityGraph"][0] == "SUCCESS"
-          assert tasks[":compileIntegrationTestKotlin"][0] in {"SUCCESS", "FROM_CACHE"}
-          assert tasks[":prepareSandbox_integrationTest"][0] in {"SUCCESS", "FROM_CACHE"}
-          assert not any(task in tasks for task in (":integrationTest", ":postgresMaterializationRuntimeTest", ":buildPlugin"))
-          def emit(name, rows):
-              raw = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
-              (out / (name + ".json")).write_bytes(raw)
-              print(f"RESEARCH_PREP_EVIDENCE {name} rows={len(rows)} sha256={hashlib.sha256(raw).hexdigest()}")
-          classes = Path("build/classes/kotlin/integrationTest")
-          rows = [[p.relative_to(classes).as_posix(), hashlib.sha256(p.read_bytes()).hexdigest()] for p in sorted(classes.rglob("*.class"))]
-          assert rows, "no compiled integration classes"
-          emit("classes", rows)
-          security = sorted(set(re.findall(r"^ZMYBATIS_E2E_STARTER_MODULE module=\S+ version=\S+$", log, re.M)))
-          assert security
-          emit("starter-modules", security)
-          emit("selected-tasks", sorted(tasks))
-          (out / "task-timings.json").write_text(json.dumps(tasks, sort_keys=True))
-          print("RESEARCH_E2E_PREP_PROOF=PASS (preparation only, not runtime)")
-          PY
-          git diff --exit-code HEAD --
-      - name: Retain exact comparison evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: research-e2e-prep-parity-${{ matrix.arm }}
-          path: ${{ runner.temp }}/e2e-prep-parity
-          retention-days: 3
-          if-no-files-found: error
+          echo "RESEARCH_PRODUCER_PROOF=PASS (local pack only, no upload or cache writer)"
