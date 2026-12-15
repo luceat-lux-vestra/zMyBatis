@@ -130,6 +130,14 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         val acquisition = adapter.substringAfter("fun deliver(").substringBefore("fun createAndDeliver(")
         assertTrue(acquisition.indexOf("!isEligibleConsole(console, protectedSourceIds)") in
             0 until acquisition.indexOf("switchSchemaOnConsole(console, schema)"))
+        // Secondary structural guard: the live datasource refusal precedes
+        // all schema-switch operations, including explicit-schema invocations.
+        val targetGuard = acquisition.indexOf("!belongsToApprovedDataSource(console, dataSource, local, approvedSession, targetId)")
+        val schemaSwitch = acquisition.indexOf("switchSchemaOnConsole(console, schema)")
+        assertTrue(targetGuard in 0 until schemaSwitch)
+        val rejection = acquisition.substring(targetGuard, schemaSwitch)
+        assertTrue(rejection.contains("reject(DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch)"))
+        assertTrue(rejection.contains("return"))
         val write = adapter.substringAfter("WriteCommandAction.runWriteCommandAction(project, \"zMyBatis: Inject SQL\"")
         val guardedMutation = write.substringAfter("if (surfaceStillIsolated()) {")
             .substringBefore("\n                    }\n", missingDelimiterValue = "")

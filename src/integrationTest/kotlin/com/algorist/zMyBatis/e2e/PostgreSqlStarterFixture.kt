@@ -17,6 +17,7 @@ import java.sql.Connection
 import java.sql.SQLException
 import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -484,23 +485,39 @@ internal class PostgreSqlExecutionProbe private constructor(
                 var primary: Throwable? = null
                 try {
                     val future = worker.submit<Boolean> {
-                        try {
-                            client.createStatement().use { statement ->
-                                statement.queryTimeout = 20
-                                statement.executeQuery(blockedExecutionSql).use { rows -> rows.next() }
-                            }
-                        } catch (_: SQLException) {
-                            false
+                        client.createStatement().use { statement ->
+                            statement.queryTimeout = 20
+                            statement.executeQuery(blockedExecutionSql).use { rows -> rows.next() }
                         }
                     }
-                    check(pollUntil(5_000) { barrier.blockedBackendPids() == listOf(pid) }) {
-                        "JDBC disconnect control must reach the independent lock"
+                    fun requirePendingWorker() {
+                        if (!future.isDone) return
+                        try {
+                            future.get()
+                        } catch (failure: ExecutionException) {
+                            throw failure.cause ?: failure
+                        }
+                        error("JDBC control completed before the transport abort")
                     }
+                    val reachedLock = pollUntil(5_000) {
+                        requirePendingWorker()
+                        barrier.blockedBackendPids() == listOf(pid)
+                    }
+                    requirePendingWorker()
+                    check(reachedLock) { "JDBC disconnect control must reach the independent lock" }
                     assertNotExecuted()
+                    requirePendingWorker()
                     // Abort the transport, not Statement.cancel(). The server
                     // may retain the query after the client has gone away.
                     client.abort(Executor { task -> task.run() })
-                    check(!future.get(5, TimeUnit.SECONDS)) { "aborted client must not return a successful row" }
+                    try {
+                        future.get(5, TimeUnit.SECONDS)
+                        error("aborted JDBC control must not complete normally")
+                    } catch (failure: ExecutionException) {
+                        // Only after the independently observed lock and abort
+                        // is an unsuccessful JDBC completion expected.
+                        if (failure.cause !is SQLException) throw failure.cause ?: failure
+                    }
                     stopped = pollUntil(5_000) { pid !in barrier.activeBackendPids() }
                     val stillBlocked = pid in barrier.blockedBackendPids()
                     assertNotExecuted()

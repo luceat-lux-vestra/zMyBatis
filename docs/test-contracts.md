@@ -55,7 +55,7 @@ The light IDE fixture checks ownership through edit/undo, rollback and cleanup
 ordering. It does not by itself prove actual native preflight invalidation or
 asynchronous terminal lifecycle. CI49508842267 observed matched stock and plugin
 default-query retention and checked-query termination after normal project close.
-The approved bounded nonregression gate requires both checked arms to terminate
+The bounded nonregression gate ([recorded maintainer decision in #592](https://github.com/luceat-lux-vestra/zMyBatis/issues/592#issuecomment-7733320983)) requires both checked arms to terminate
 automatically and disallows plugin-only default retention, replacement backends,
 loss of the independent lock wait, and any sequence advancement. Record the
 automatic outcome before fixture-only cancellation of exact matched default
