@@ -227,13 +227,18 @@ This bounds observation from confirmed close, not the unobserved instant of
 SDK disposal during the open RPC. [CI49508842267](https://github.com/luceat-lux-vestra/zMyBatis/actions/runs/49508842267)
 observed all four blocked before close: both default backends remained blocked
 and both 1000 ms backends stopped. The original strict default gate was RED.
-Following maintainer approval of bounded stock nonregression, the acceptance
+Following maintainer approval of bounded stock nonregression (recorded in
+[#592 checkpoint](https://github.com/luceat-lux-vestra/zMyBatis/issues/592#issuecomment-7733320983)), the acceptance
 criterion is now: both checked arms must stop automatically within 30 seconds;
 the plugin default must stop or remain blocked only when its stock default
 counterpart also remains blocked. Any replacement/extra backend, loss of the
 holder-specific wait while active, or sampled restart after termination fails.
 The observation uses per-arm active/blocked snapshots and a monotonic deadline;
 the decision table checks all 81 state combinations (three admitted).
+A both-lingering decision also requires a fresh post-cutoff sample with both
+original default waiters and both checked arms stopped, before any cancellation.
+A transition between the last in-window sample and this confirmation cannot
+certify both-lingering; reject rather than infer when the transition occurred.
 Only after recording the automatic outcome and unchanged sentinels may fixture
 cleanup cancel an exact still-blocked stock backend, or the plugin default
 backend in the admitted both-lingering case. It must match its original PID,

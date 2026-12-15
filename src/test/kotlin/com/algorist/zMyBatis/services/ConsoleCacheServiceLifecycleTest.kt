@@ -148,8 +148,8 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             assertEquals(path, foreignConsole.searchPath)
             assertTrue(cache.beginReuseLease(key))
             cache.endReuseLease(key)
-            // A valid remembered console on the approved datasource remains usable.
-            cache.rememberConsole(key, target, approvedConsole)
+            assertNull("rejected runtime hint must not poison the next invocation", cache.rememberedConsole(key, target))
+            // Retry through normal discovery, without manually replacing the hint.
             failure = null
             DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(
                 dataSource = approved,
@@ -170,6 +170,11 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             )
             assertTrue(delivered)
             assertNull(failure)
+            assertSame(approvedConsole, cache.rememberedConsole(key, target))
+            // A stale rejection must not remove a different remembered console.
+            cache.forgetConsoleIfSame(key, target, foreignConsole)
+            assertSame(approvedConsole, cache.rememberedConsole(key, target))
+            assertTrue(foreignConsole.isValid)
         } finally {
             if (approvedConsole.isValid) Disposer.dispose(approvedConsole)
             if (foreignConsole.isValid) Disposer.dispose(foreignConsole)

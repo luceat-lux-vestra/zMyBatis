@@ -186,6 +186,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 if (local == null || approvedSession == null ||
                     !belongsToApprovedDataSource(console, dataSource, local, approvedSession, targetId)) {
                     LOG.warn("zMyBatis: selected console does not belong to the approved datasource")
+                    if (targetId != null) cache.forgetConsoleIfSame(resourceKey, targetId, console)
                     reject(DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch)
                     return
                 }

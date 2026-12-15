@@ -1339,6 +1339,18 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         }
     }
 
+    // A lingering result must be bracketed across the cutoff. A transition
+    // between samples cannot certify retention at the deadline.
+    private fun confirmLingeringOutcome(
+        outcome: CloseOutcome,
+        boundaryStates: List<CloseState>,
+    ): CloseOutcome = if (outcome == CloseOutcome.BOTH_LINGERING &&
+        closeOutcome(boundaryStates) != CloseOutcome.BOTH_LINGERING) {
+        CloseOutcome.REJECTED
+    } else {
+        outcome
+    }
+
     private fun verifyCloseOutcomeControls() {
         val stopped = CloseState.STOPPED
         val blocked = CloseState.ORIGINAL_BLOCKED
@@ -1359,6 +1371,11 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             for (c in CloseState.entries) for (d in CloseState.entries) {
                 val states = listOf(a, b, c, d)
                 assertEquals(admitted[states] ?: CloseOutcome.REJECTED, closeOutcome(states))
+                assertEquals(
+                    if (admitted[states] == CloseOutcome.BOTH_LINGERING) CloseOutcome.BOTH_LINGERING
+                    else CloseOutcome.REJECTED,
+                    confirmLingeringOutcome(CloseOutcome.BOTH_LINGERING, states),
+                )
             }
         }
         println("ZMYBATIS_592_STOCK_CLOSE decision_controls=verified combinations=81 admitted=3")
@@ -1408,7 +1425,17 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         }
         val snapshot = checkNotNull(observed) { "no complete observation within the close deadline" }
         val states = snapshot.mapIndexed { index, active -> closeState(arms[index].pid, active) }
-        val outcome = if (invalidObservation) CloseOutcome.REJECTED else closeOutcome(states)
+        val initialOutcome = if (invalidObservation) CloseOutcome.REJECTED else closeOutcome(states)
+        val outcome = if (initialOutcome == CloseOutcome.BOTH_LINGERING) {
+            // The last in-window sample can precede the cutoff. Confirm both
+            // original default waiters still exist after it, before any cancel.
+            check(System.nanoTime() - started >= deadlineNanos) { "close boundary not reached" }
+            val boundaryStates = arms.map { arm -> closeState(arm.pid, arm.barrier.activeBackendStates()) }
+            println("ZMYBATIS_592_STOCK_CLOSE cutoff_confirmation=$boundaryStates")
+            confirmLingeringOutcome(initialOutcome, boundaryStates)
+        } else {
+            initialOutcome
+        }
         fun flags(index: Int, name: String): String {
             val active = snapshot[index]
             return "${name}_original_active=${arms[index].pid in active} " +

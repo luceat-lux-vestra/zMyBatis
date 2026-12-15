@@ -433,7 +433,12 @@ internal class PostgreSqlExecutionProbe private constructor(
 
     fun withExecutionBarrier(block: (ExecutionBarrier) -> Unit) {
         check(provisioned) { "execution barrier requires its own provisioned sequence" }
-        connect().use { holder ->
+        val observerProperties = Properties().apply {
+            setProperty("user", "zmybatis")
+            setProperty("connectTimeout", "5")
+            setProperty("socketTimeout", "5")
+        }
+        connect(observerProperties).use { holder ->
             check(holder.autoCommit)
             holder.prepareStatement("SELECT pg_try_advisory_lock(?)").use { statement ->
                 statement.queryTimeout = 5
@@ -535,11 +540,13 @@ internal class PostgreSqlExecutionProbe private constructor(
 
     private fun pollUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (true) {
-            if (condition()) return true
-            if (System.nanoTime() >= deadline) return false
+        while (System.nanoTime() < deadline) {
+            val satisfied = condition()
+            if (System.nanoTime() > deadline) return false
+            if (satisfied) return true
             Thread.sleep(100)
         }
+        return false
     }
 
     val mutationSql: String
