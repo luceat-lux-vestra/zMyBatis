@@ -62,6 +62,33 @@ import org.opentest4j.TestAbortedException
 import org.postgresql.Driver as PostgreSqlDriver
 import org.junit.jupiter.api.Order
 
+/** Research-only timing wrapper; preserves the SDK default polling and original predicates. */
+internal fun profileE2eWait(
+    message: String,
+    timeout: kotlin.time.Duration,
+    condition: () -> Boolean,
+) {
+    val startedAt = System.nanoTime()
+    var polls = 0
+    var predicateNanos = 0L
+    var passed = false
+    try {
+        waitFor(message = message, timeout = timeout) {
+            polls++
+            val predicateStart = System.nanoTime()
+            try {
+                condition()
+            } finally {
+                predicateNanos += System.nanoTime() - predicateStart
+            }
+        }
+        passed = true
+    } finally {
+        val elapsedNanos = System.nanoTime() - startedAt
+        println("ZMYBATIS_E2E_WAIT_PROFILE polls=$polls predicate_ms=${predicateNanos / 1_000_000} elapsed_ms=${elapsedNanos / 1_000_000} passed=$passed message=$message")
+    }
+}
+
 /** Owns one class-scoped Starter process and all disposable probes. */
 internal class SharedPostgreSqlFixture(private val scenario: String) {
     private var run: BackgroundRun? = null
@@ -639,14 +666,14 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 invokeAction("zMyBatis.Execute", now = false)
             }
 
-            waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
+            profileE2eWait("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
                 ui.popups().list().isNotEmpty()
             }
             val dataSourceList = ui.popup().list()
             dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             dataSourceList.setFocus()
             dataSourceList.keyboard { right() }
-            waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
+            profileE2eWait("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
                 ui.popups().list().last().hasText("public")
             }
             ui.popups().list().last().waitOneText("public").click()
@@ -682,14 +709,14 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 invokeAction("zMyBatis.Execute", now = false)
             }
 
-            waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
+            profileE2eWait("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
                 ui.popups().list().isNotEmpty()
             }
             val dataSourceList = ui.popup().list()
             dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             dataSourceList.setFocus()
             dataSourceList.keyboard { right() }
-            waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
+            profileE2eWait("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
                 ui.popups().list().last().hasText("public")
             }
             ui.popups().list().last().waitOneText("public").click()
@@ -730,14 +757,14 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 invokeAction("zMyBatis.Execute", now = false)
             }
 
-            waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
+            profileE2eWait("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
                 ui.popups().list().isNotEmpty()
             }
             val dataSourceList = ui.popup().list()
             dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             dataSourceList.setFocus()
             dataSourceList.keyboard { right() }
-            waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
+            profileE2eWait("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
                 ui.popups().list().last().hasText("public")
             }
             ui.popups().list().last().waitOneText("public").click()
@@ -775,7 +802,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 button("Execute").click()
             }
 
-            waitFor(
+            profileE2eWait(
                 message = "PostgreSQL Database Tools result grid contains the direct Java raw value",
                 timeout = 2.minutes,
             ) {
@@ -829,14 +856,14 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 invokeAction("zMyBatis.Execute", now = false)
             }
 
-            waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
+            profileE2eWait("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
                 ui.popups().list().isNotEmpty()
             }
             val dataSourceList = ui.popup().list()
             dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             dataSourceList.setFocus()
             dataSourceList.keyboard { right() }
-            waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
+            profileE2eWait("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
                 ui.popups().list().last().hasText("public")
             }
             ui.popups().list().last().waitOneText("public").click()
@@ -881,7 +908,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             // contract; column labels are independently described above.
             var observedCells: Map<Int, Map<Int, String>>? = null
             try {
-                waitFor(
+                profileE2eWait(
                     message = "Database Tools native result grid contains one exact ordered row",
                     timeout = 2.minutes,
                 ) {
@@ -919,14 +946,14 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 invokeAction("zMyBatis.Execute", now = false)
             }
 
-            waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
+            profileE2eWait("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
                 ui.popups().list().isNotEmpty()
             }
             val dataSourceList = ui.popup().list()
             dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             dataSourceList.setFocus()
             dataSourceList.keyboard { right() }
-            waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
+            profileE2eWait("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
                 ui.popups().list().last().hasText("public")
             }
             ui.popups().list().last().waitOneText("public").click()
@@ -951,7 +978,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 button("Execute").click()
             }
 
-            waitFor(
+            profileE2eWait(
                 message = "Database Tools native result grid contains parameterType-backed value",
                 timeout = 2.minutes,
             ) {
@@ -985,14 +1012,14 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             ui.codeEditorForFile(mapper).clickOnPosition(statementLine, 20)
             ideFrame { invokeAction("zMyBatis.Execute", now = false) }
 
-            waitFor("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
+            profileE2eWait("zMyBatis PostgreSQL datasource chooser", timeout = 30.seconds) {
                 ui.popups().list().isNotEmpty()
             }
             val dataSourceList = ui.popup().list()
             dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             dataSourceList.setFocus()
             dataSourceList.keyboard { right() }
-            waitFor("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
+            profileE2eWait("PostgreSQL explicit public schema submenu", timeout = 3.minutes) {
                 ui.popups().list().last().hasText("public")
             }
             ui.popups().list().last().waitOneText("public").click()
@@ -1003,7 +1030,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 probe.assertNotExecuted()
                 button("Execute").click()
             }
-            waitFor("fresh native result for $claim", timeout = 2.minutes) {
+            profileE2eWait("fresh native result for $claim", timeout = 2.minutes) {
                 freshNativeResult(expectedValue)
             }
             probe.assertExecutedOnce()
@@ -1029,7 +1056,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 statementMarker = "zeroBinding",
             )
 
-            waitFor(
+            profileE2eWait(
                 message = "editor-popup zero-binding target chooser or explicit zMyBatis refusal",
                 timeout = 30.seconds,
             ) {
@@ -1046,12 +1073,12 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             dataSourceList.setFocus()
             dataSourceList.keyboard { right() }
-            waitFor("editor-popup explicit public schema submenu", timeout = 3.minutes) {
+            profileE2eWait("editor-popup explicit public schema submenu", timeout = 3.minutes) {
                 ui.popups().list().last().hasText("public")
             }
             ui.popups().list().last().waitOneText("public").click()
 
-            waitFor(
+            profileE2eWait(
                 message = "editor-popup zero-binding native result or explicit zMyBatis refusal",
                 timeout = 2.minutes,
             ) {
@@ -1074,7 +1101,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 statementMarker = "boundValue",
             )
 
-            waitFor(
+            profileE2eWait(
                 message = "editor-popup bound parameter dialog, unexpected chooser, or explicit refusal",
                 timeout = 90.seconds,
             ) {
@@ -1093,7 +1120,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             )
 
             submitSingleParameterDialogValue(boundInput.toString())
-            waitFor(
+            profileE2eWait(
                 message = "editor-popup bound native result or explicit zMyBatis refusal",
                 timeout = 2.minutes,
             ) {
@@ -1145,19 +1172,19 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 invokeAction("zMyBatis.Execute", now = false)
             }
 
-            waitFor("large-project zero-binding datasource chooser", timeout = 30.seconds) {
+            profileE2eWait("large-project zero-binding datasource chooser", timeout = 30.seconds) {
                 ui.popups().list().isNotEmpty()
             }
             val dataSourceList = ui.popup().list()
             dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             dataSourceList.setFocus()
             dataSourceList.keyboard { right() }
-            waitFor("large-project explicit public schema submenu", timeout = 3.minutes) {
+            profileE2eWait("large-project explicit public schema submenu", timeout = 3.minutes) {
                 ui.popups().list().last().hasText("public")
             }
             ui.popups().list().last().waitOneText("public").click()
 
-            waitFor(
+            profileE2eWait(
                 message = "large-project zero-binding native result becomes visible",
                 timeout = 2.minutes,
             ) {
@@ -1182,7 +1209,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 invokeAction("zMyBatis.Execute", now = false)
             }
 
-            waitFor(
+            profileE2eWait(
                 message = "large-project bound parameter dialog or unexpected target chooser",
                 timeout = 90.seconds,
             ) {
@@ -1204,7 +1231,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
 
             submitSingleParameterDialogValue("41")
 
-            waitFor(
+            profileE2eWait(
                 message = "large-project bound native result becomes visible",
                 timeout = 2.minutes,
             ) {
