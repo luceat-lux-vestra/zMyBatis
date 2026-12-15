@@ -57,19 +57,29 @@ class NativeConsoleOwnershipProjectFixtureTest : LightJavaCodeInsightFixtureTest
         val model = editor.caretModel
         model.moveToOffset(5)
         editor.selectionModel.setSelection(2, 6)
-        val original = listOf(model.offset, editor.selectionModel.selectionStart,
+        fun state() = listOf(model.offset, editor.selectionModel.selectionStart,
             editor.selectionModel.selectionEnd, model.primaryCaret.leadSelectionOffset)
-        BorrowedConsolePositionGuard(editor).use { guard ->
-            guard.observe()
-            guard.captureOriginal()
-            editor.selectionModel.setSelection(0, doc.textLength)
-            model.moveToOffset(0)
-            guard.markPrepared()
-            assertTrue(guard.stillOwned())
-            guard.restoreOriginal()
-            assertEquals(original, listOf(model.offset, editor.selectionModel.selectionStart,
-                editor.selectionModel.selectionEnd, model.primaryCaret.leadSelectionOffset))
+        fun verifyRestore(expectedLead: Int) {
+            val original = state()
+            assertEquals(listOf(5, 2, 6, expectedLead), original)
+            BorrowedConsolePositionGuard(editor).use { guard ->
+                guard.observe()
+                guard.captureOriginal()
+                editor.selectionModel.setSelection(0, doc.textLength)
+                model.moveToOffset(0)
+                guard.markPrepared()
+                assertTrue(guard.stillOwned())
+                guard.restoreOriginal()
+                assertEquals(original, state())
+            }
         }
+        // The pinned IDE's plain setter anchors at the selection end for an
+        // interior caret. A visual-aware setter also exercises the other direction.
+        verifyRestore(6)
+        model.primaryCaret.setSelection(
+            editor.offsetToVisualPosition(2), 2, editor.offsetToVisualPosition(6), 6, false,
+        )
+        verifyRestore(2)
         assertFalse(editor.isDisposed)
     }
 

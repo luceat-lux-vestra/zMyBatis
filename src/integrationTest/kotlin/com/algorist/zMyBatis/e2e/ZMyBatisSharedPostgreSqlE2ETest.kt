@@ -1463,7 +1463,28 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         }
         assertNoZMyBatisExecutionFailure("in-flight close target selection")
         val dataSourceList = ui.popup().list()
-        dataSourceList.clickItem(dataSource, fullMatch = false)
+        // With four sources the actual popup renderer may truncate labels.
+        // Resolve only a unique, one-to-one correspondence with live source
+        // names. Never choose the first substring match or a fixed row index.
+        val liveNames = utility(FixtureDbPsiFacadeUtility::class).getInstance(singleProject())
+            .getDataSources().map { it.getName() }
+        val labels = dataSourceList.items
+        check(liveNames.size == 4 && liveNames.toSet().size == 4 && labels.size == liveNames.size)
+        val resolved = labels.map { label ->
+            val prefix = when {
+                label.endsWith("...") -> label.removeSuffix("...")
+                label.endsWith("…") -> label.removeSuffix("…")
+                else -> null
+            }
+            liveNames.single { name ->
+                name == label || (prefix != null && prefix.isNotBlank() && name.startsWith(prefix))
+            }
+        }
+        check(resolved.toSet() == liveNames.toSet()) { "datasource chooser labels must identify all live sources uniquely" }
+        val selectedIndex = resolved.indexOf(dataSource)
+        check(selectedIndex >= 0)
+        dataSourceList.clickItemAtIndex(selectedIndex)
+        assertTrue(dataSourceList.isSelectedIndex(selectedIndex), "exact datasource chooser row must be selected")
         dataSourceList.setFocus()
         dataSourceList.keyboard { right() }
         waitFor("in-flight close explicit public schema submenu", timeout = 3.minutes) {

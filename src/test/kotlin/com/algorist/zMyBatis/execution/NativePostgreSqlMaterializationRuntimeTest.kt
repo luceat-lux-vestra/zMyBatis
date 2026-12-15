@@ -912,11 +912,18 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
         return sdkEditors.size to retainedBeforeClose
     }
 
-    private data class BorrowedEditorState(val caret: Int, val selectionStart: Int, val selectionEnd: Int, val hasSelection: Boolean)
+    private data class BorrowedEditorState(
+        val caret: Int,
+        val selectionStart: Int,
+        val selectionEnd: Int,
+        val hasSelection: Boolean,
+        val leadSelectionOffset: Int,
+    )
 
     private fun captureBorrowedEditor(editor: Editor): BorrowedEditorState =
         BorrowedEditorState(editor.caretModel.offset, editor.selectionModel.selectionStart,
-            editor.selectionModel.selectionEnd, editor.selectionModel.hasSelection())
+            editor.selectionModel.selectionEnd, editor.selectionModel.hasSelection(),
+            editor.caretModel.primaryCaret.leadSelectionOffset)
 
     /**
      * Same-text arms isolate caret and selection ownership from replacement.

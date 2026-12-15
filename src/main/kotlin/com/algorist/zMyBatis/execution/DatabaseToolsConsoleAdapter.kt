@@ -862,7 +862,32 @@ internal class BorrowedConsolePositionGuard(private val editor: EditorEx) : Auto
     }
 
     fun captureOriginal() {
-        original = editor.caretModel.caretsAndSelections.toList()
+        val model = editor.caretModel
+        val carets = model.allCarets
+        // CaretState keeps the selection bounds but not its anchor direction.
+        // Match by position rather than index: the SDK returns allCarets in
+        // visual order, whereas caretsAndSelections uses creation order.
+        original = model.caretsAndSelections.map { state ->
+            val caret = carets.singleOrNull { it.logicalPosition == state.caretPosition }
+            val start = state.selectionStart
+            val end = state.selectionEnd
+            // At a selection endpoint, the SDK derives the lead from the
+            // caret offset. For an interior caret it instead uses direction.
+            // Preserve that direction for the unambiguous forward visual
+            // range; retain the SDK snapshot for more complex positions.
+            if (caret != null && start != null && end != null &&
+                caret.offset > caret.selectionStart && caret.offset < caret.selectionEnd &&
+                caret.leadSelectionOffset == caret.selectionEnd &&
+                editor.logicalPositionToOffset(start) == caret.selectionStart &&
+                editor.logicalPositionToOffset(end) == caret.selectionEnd &&
+                editor.logicalToVisualPosition(end).after(editor.logicalToVisualPosition(start))) {
+                // The platform's setter preserves endpoint argument order
+                // when reconstructing the directional selection.
+                CaretState(state.caretPosition, state.visualColumnAdjustment, end, start)
+            } else {
+                state
+            }
+        }
     }
 
     private fun positions(): List<List<Int>> = editor.caretModel.allCarets.map { caret ->
