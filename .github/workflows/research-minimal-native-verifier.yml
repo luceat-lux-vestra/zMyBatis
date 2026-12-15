@@ -1,0 +1,167 @@
+# lifecycle-owner: zMyBatis #596 / engineering-governance #52
+# lifecycle-retire: remove after minimal native project ABA measurement and equivalence are recorded
+# Isolated feasibility study. Not a required check or a replacement for canonical Build/E2E.
+name: Research exact ZIP Verifier minimal native project ABA
+on:
+  push:
+    branches: [exp/596-minimal-native-verifier]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+  producer:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 50
+    outputs:
+      archive_sha256: ${{ steps.build.outputs.archive_sha256 }}
+      candidate_sha: ${{ steps.build.outputs.candidate_sha }}
+      artifact_name: ${{ steps.build.outputs.artifact_name }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Compile maintained Maven acceptance sample
+        run: mvn --batch-mode --no-transfer-progress -f samples/manual-release-validation/pom.xml compile
+      - name: Build exact research candidate
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          name="research-overlap-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT"
+          echo "RESEARCH_PHASE phase=producer_build_start epoch_ms=$(date +%s%3N)"
+          ./gradlew buildPlugin -PpluginVersion="$version"
+          mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
+          test "${#archives[@]}" -eq 1
+          artifact="${archives[0]}"
+          base="$(basename "$artifact")"
+          [[ "$base" == *-"$version".zip ]]
+          digest="$(sha256sum "$artifact" | awk '{print $1}')"
+          java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
+          printf 'candidate_sha=%s\ncandidate_version=%s\njava_target=%s\nplugin_artifact=%s\nplugin_sha256=%s\nworkflow_run_id=%s\nworkflow_run_attempt=%s\n' "$GITHUB_SHA" "$version" "$java_target" "$base" "$digest" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > build/research-candidate-manifest.txt
+          printf 'candidate_sha=%s\narchive_sha256=%s\nartifact_name=%s\n' "$GITHUB_SHA" "$digest" "$name" >> "$GITHUB_OUTPUT"
+          echo "RESEARCH_PHASE phase=producer_build_end epoch_ms=$(date +%s%3N)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: |
+            build/distributions/*.zip
+            build/research-candidate-manifest.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Record artifact publication
+        run: echo "RESEARCH_PHASE phase=producer_uploaded epoch_ms=$(date +%s%3N)"
+      - name: Compare full and minimal native verifier project
+        env:
+          EXPECTED_DIGEST: ${{ steps.build.outputs.archive_sha256 }}
+          EXPECTED_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$EXPECTED_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$EXPECTED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
+          test "${#archives[@]}" -eq 1
+          export ZMYBATIS_VERIFIER_ARCHIVE
+          ZMYBATIS_VERIFIER_ARCHIVE="$(realpath "${archives[0]}")"
+          test "$(sed -n 's/^candidate_sha=//p' build/research-candidate-manifest.txt)" = "$GITHUB_SHA"
+          test "$(sed -n 's/^plugin_sha256=//p' build/research-candidate-manifest.txt)" = "$EXPECTED_DIGEST"
+          work="$(mktemp -d "$RUNNER_TEMP/minimal-verifier-research.XXXXXX")"
+          mkdir -p "$work/minimal" build/research-verifier-reports
+          cp gradle.properties "$work/minimal/gradle.properties"
+          grep -Fx 'intelliJPlatform = "2.20.1"' gradle/libs.versions.toml
+          cat > "$work/minimal/settings.gradle.kts" <<'KOTLIN'
+          rootProject.name = "minimal-native-verifier"
+          KOTLIN
+          cat > "$work/minimal/build.gradle.kts" <<'KOTLIN'
+          import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
+          plugins {
+              id("java")
+              id("org.jetbrains.intellij.platform") version "2.20.1"
+          }
+          repositories {
+              mavenCentral()
+              intellijPlatform { defaultRepositories() }
+          }
+          dependencies {
+              intellijPlatform {
+                  intellijIdea(providers.gradleProperty("platformVersion")) {
+                      type.set(providers.gradleProperty("platformType").map(IntelliJPlatformType::valueOf))
+                  }
+              }
+          }
+          intellijPlatform {
+              pluginVerification {
+                  ides {
+                      create(IntelliJPlatformType.IntellijIdeaUltimate, providers.gradleProperty("platformVersion").get())
+                      create(IntelliJPlatformType.DataGrip, providers.gradleProperty("dataGripPlatformVersion").get())
+                  }
+              }
+          }
+          KOTLIN
+          # Same pinned native Gradle plugin, same target properties, no product sources.
+          # Leave native default failure levels and reports untouched in both projects.
+          # Disable configuration cache in both arms for the diagnostic HTML profile;
+          # this is a cold-configuration comparison, not a production timing estimate.
+          root="$PWD"
+          for arm in full-a minimal full-b; do
+            project="$root"
+            if [ "$arm" = minimal ]; then project="$work/minimal"; fi
+            cache="$work/cache-$arm"
+            mkdir "$cache"
+            test -z "$(find "$cache" -mindepth 1 -print -quit)"
+            test "$(sha256sum "$ZMYBATIS_VERIFIER_ARCHIVE" | awk '{print $1}')" = "$EXPECTED_DIGEST"
+            rm -rf "$project/build/reports/pluginVerifier"
+            log="$work/$arm.log"
+            start=$(date +%s%3N)
+            JAVA_TOOL_OPTIONS="-Dplugin.verifier.home.dir=$cache" \
+              "$root/gradlew" -p "$project" --init-script "$root/.github/scripts/verify-candidate-archive.init.gradle" \
+              -PpluginVersion="$version" verifyPlugin --rerun --console=plain --info --no-configuration-cache --profile 2>&1 | tee "$log"
+            end=$(date +%s%3N)
+            grep -Fx '> Task :verifyPlugin' "$log"
+            grep -F -- "Reading plugin to check from $ZMYBATIS_VERIFIER_ARCHIVE" "$log"
+            if grep -E '^> Task :([^ ]+:)?(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox[^ ]*|compileKotlin|instrumentCode)( |$)' "$log"; then
+              echo "::error::Verifier unexpectedly scheduled product producer tasks"
+              exit 1
+            fi
+            if [ "$arm" = minimal ]; then test ! -d "$project/build/distributions"; fi
+            for product in IU DB; do
+              test "$(grep -Ec "Finished [0-9]+ of 2 verifications .*: $product-[0-9.]+ against com.algorist.zMyBatis:$version: Compatible" "$log")" -eq 1
+              mapfile -t reports < <(find "$project/build/reports/pluginVerifier" -maxdepth 1 -type d -name "$product-*" -print)
+              test "${#reports[@]}" -eq 1
+              mapfile -t verdicts < <(find "${reports[0]}" -type f -name verification-verdict.txt -print)
+              test "${#verdicts[@]}" -eq 1
+              test -s "${verdicts[0]}"
+            done
+            test "$(sha256sum "$ZMYBATIS_VERIFIER_ARCHIVE" | awk '{print $1}')" = "$EXPECTED_DIGEST"
+            echo "RESEARCH_MINIMAL_VERIFIER_PASS arm=$arm elapsed_ms=$((end-start)) sha=$GITHUB_SHA artifact_id=$EXPECTED_ARTIFACT_ID digest=$EXPECTED_DIGEST"
+            mkdir "build/research-verifier-reports/$arm"
+            cp -a "$project/build/reports/pluginVerifier" "build/research-verifier-reports/$arm/"
+            cp -a "$project/build/reports/profile" "build/research-verifier-reports/$arm/"
+            cp "$log" "build/research-verifier-reports/$arm/verify.log"
+          done
+      - name: Retain all three full verification reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: research-minimal-native-verifier-reports
+          path: build/research-verifier-reports
+          if-no-files-found: error
+          retention-days: 1
