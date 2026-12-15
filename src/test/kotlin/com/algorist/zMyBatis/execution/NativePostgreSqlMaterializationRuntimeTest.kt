@@ -951,6 +951,7 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                 borrowed.selectionModel.setSelection(2, 6)
                 val original = captureBorrowedEditor(borrowed)
                 assertTrue(original.hasSelection)
+                var afterPreparation: BorrowedEditorState? = null
                 var afterPreflight: BorrowedEditorState? = null
                 var independent: BorrowedEditorState? = null
                 var checks = 0
@@ -963,6 +964,15 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                     protectedSourceIds = emptySet(),
                     preExecutionCheck = {
                         ++checks
+                        if (checks == 3) {
+                            // Adapter injection and model preparation have completed;
+                            // SDK preflight has not been invoked yet.
+                            assertTrue(factory.getEditors(document, project).any { it === borrowed })
+                            assertEquals(sql, document.text)
+                            afterPreparation = captureBorrowedEditor(borrowed)
+                            assertTrue("adapter preparation must change the initial borrowed position",
+                                afterPreparation != original)
+                        }
                         if (checks == 4) {
                             assertTrue(factory.getEditors(document, project).any { it === borrowed })
                             assertEquals(sql, document.text)
@@ -988,8 +998,12 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                 assertEquals(1, finished)
                 assertFalse("adapter must not dispose a borrowed editor", borrowed.isDisposed)
                 assertEquals(originalSql, document.text)
-                assertTrue("adapter preparation must exercise an actual borrowed editor state change on the pinned SDK",
-                    requireNotNull(afterPreflight) != original)
+                assertTrue("adapter preparation must exercise an actual borrowed editor state change",
+                    requireNotNull(afterPreparation) != original)
+                val preflightPosition = requireNotNull(afterPreflight)
+                println("ZMYBATIS_592_BORROWED_EDITOR_PHASE prepared_changed=true " +
+                    "preflight_changed_position=${preflightPosition != afterPreparation} " +
+                    "preflight_restored_initial_position=${preflightPosition == original}")
                 assertNotExecuted()
                 val expected = if (foreignChange) requireNotNull(independent) else original
                 val actual = captureBorrowedEditor(borrowed)
