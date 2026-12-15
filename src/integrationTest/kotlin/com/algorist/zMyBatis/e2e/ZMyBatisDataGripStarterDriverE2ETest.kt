@@ -288,7 +288,11 @@ class ZMyBatisDataGripStarterDriverE2ETest {
         val context =
             Starter.newContext(
                 testName,
-                TestCase(IdeInfo.DataGrip, LocalProjectInfo(projectDir)).useRelease(DATAGRIP_RELEASE),
+                LocalIdeDistribution.releaseCase(
+                    TestCase(IdeInfo.DataGrip, LocalProjectInfo(projectDir)).useRelease(DATAGRIP_RELEASE),
+                    "DB",
+                    DATAGRIP_RELEASE,
+                ),
             ).apply {
                 starterLicense?.let { setLicense(it) }
                 PluginConfigurator(this).installPluginFromPath(pluginArchive)

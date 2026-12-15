@@ -533,6 +533,66 @@ jobs:
            and "candidate_artifact_id: ${{ steps.upload-candidate.outputs.artifact-id }}" in build_source
            and "python3 .github/workflow-policy/test_verify_e2e_overlap_identity.py" in build_source,
            failures)
+    archive_adapter = (REPO_ROOT / ".github/scripts/e2e-candidate-archive.init.gradle").read_text(encoding="utf-8")
+    producer_task_pattern = r"^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)"
+    expect("producer guard rejects exact root tasks in both Gradle log formats",
+           all(re.search(producer_task_pattern, prefix + ":" + task + suffix)
+               for prefix in ("ZMYBATIS_E2E_TASK task=", "> Task ")
+               for task in ("buildPlugin", "buildSearchableOptions", "jarSearchableOptions",
+                            "prepareJarSearchableOptions", "prepareSandbox")
+               for suffix in ("", " outcome=SUCCESS duration_ms=1", " UP-TO-DATE"))
+           and all(not re.search(producer_task_pattern, prefix + ":" + task + " UP-TO-DATE")
+                   for prefix in ("ZMYBATIS_E2E_TASK task=", "> Task ")
+                   for task in ("prepareSandbox_integrationTest", "prepareSandbox_dataGripIntegrationTest",
+                                "core:prepareSandbox", "integrationTest")),
+           failures)
+    expect("PR E2E consumes the verified archive without executing producer packaging",
+           e2e_source.count('archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")') == 2
+           and e2e_source.count('./gradlew "${archive_args[@]}"') == 2
+           and e2e_source.count("Exact candidate consumer unexpectedly ran a producer packaging task") == 2
+           and e2e_source.count("grep -Eq '" + producer_task_pattern + "'") == 2
+           and e2e_source.count("scripts/resolve-e2e-candidate.sh scripts/e2e-candidate-archive.init.gradle") == 2
+           and 'tasks+=(:testClasses)' in e2e_source
+           and 'tasks+=(testClasses)' not in e2e_source
+           and all(fragment in archive_adapter for fragment in (
+               "t.name in ['integrationTest', 'dataGripIntegrationTest']",
+               "System.getenv('ZMYBATIS_E2E_PLUGIN_ARCHIVE')",
+               "assert archive.isFile()",
+               "t.archiveFile.set(archive)",
+               "t.archiveFile.disallowChanges()",
+           ))
+           and ".github/scripts/e2e-candidate-archive.init.gradle|" in build_source,
+           failures)
+    mount_helper = (REPO_ROOT / ".github/scripts/mount-e2e-ide.sh").read_text(encoding="utf-8")
+    mount_hosts = e2e_source.split("\n  dataGripStarterDriver:")
+    expect("mount lifecycle precedes runtime and fails closed",
+           len(mount_hosts) == 2
+           and all(host.index("mount_e2e_distribution ") < host.index('./gradlew "${archive_args[@]}"')
+                   < host.index('validate_local_ide.py" records ') for host in mount_hosts)
+           and all(fragment in mount_helper for fragment in (
+               "trap 'status=$?; cleanup_e2e_distribution || status=1; exit",
+               'mount -o bind,ro "$source" "$ZMYBATIS_LOCAL_IDE_DEST" || return 1',
+               'grep -qx ro || return 1',
+               "exc.errno != errno.EROFS",
+               'validate_local_ide.py" mounted "$ZMYBATIS_LOCAL_IDE_DEST"',
+               'if [ "$status" -ne 0 ]; then',
+           )),
+           failures)
+    expect("PR-only local IDE distribution reuse retains mount and runtime proof",
+           e2e_source.count('source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"') == 2
+           and e2e_source.count("E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained") == 2
+           and "mount_e2e_distribution integrationTest" in e2e_source
+           and "mount_e2e_distribution dataGripIntegrationTest" in e2e_source
+           and e2e_source.count('findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE"') == 2
+           and e2e_source.count('if [ "$MOUNT_REQUIRED" = true ]; then') == 2
+           and e2e_source.count('test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"') == 2
+           and e2e_source.count(' | tr \',\' \'\\n\' | grep -qx ro') >= 2
+           and e2e_source.count('validate_local_ide.py" records ') == 2
+           and 'git ls-tree "$merge_base" -- .github/e2e-local-ide-v1' in build_source
+           and 'git ls-tree "$HEAD_SHA" -- .github/e2e-local-ide-v1' in build_source
+           and 'mount_required: ${{ needs.prScope.outputs.mount_required != \'false\' }}' in build_source
+           and "python3 .github/workflow-policy/test_validate_local_ide.py" in build_source,
+           failures)
     idea_e2e_dir = REPO_ROOT / "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e"
     idea_fixture_source = (idea_e2e_dir / "IdeaStarterFixture.kt").read_text(encoding="utf-8")
     idea_e2e_sources = [

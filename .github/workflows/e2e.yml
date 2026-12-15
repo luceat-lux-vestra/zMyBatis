@@ -7,6 +7,10 @@ on:
       java_lts:
         required: true
         type: string
+      mount_required:
+        required: false
+        type: boolean
+        default: true
       idea_only:
         required: false
         type: boolean
@@ -57,7 +61,7 @@ jobs:
           policy_dir="$RUNNER_TEMP/zmybatis-e2e-policy"
           mkdir "$policy_dir"
           mkdir "$policy_dir/scripts" "$policy_dir/workflow-policy"
-          for file in scripts/resolve-e2e-candidate.sh workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
+          for file in scripts/resolve-e2e-candidate.sh scripts/e2e-candidate-archive.init.gradle scripts/mount-e2e-ide.sh workflow-policy/validate_local_ide.py workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
             git show "$GITHUB_SHA:.github/$file" > "$policy_dir/$file"
           done
           test "$(git rev-parse HEAD)" = "$product_head"
@@ -103,7 +107,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
           version="0.0.0-validation.sha${EXPECTED_HEAD_SHA:0:12}"
           tasks=(integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest)
-          if [ "$IDEA_LANE" = restart ]; then tasks+=(testClasses); fi
+          if [ "$IDEA_LANE" = restart ]; then tasks+=(:testClasses); fi
           ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain "${tasks[@]}"
 
       - name: Resolve exact validation candidate
@@ -198,6 +202,7 @@ jobs:
       - name: Run Starter / Driver E2E
         if: ${{ github.event_name != 'push' }}
         env:
+          MOUNT_REQUIRED: ${{ inputs.mount_required }}
           IDEA_LANE: ${{ matrix.lane }}
           ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: ${{ matrix.lane == 'restart' && '1' || '0' }}
         shell: bash
@@ -220,9 +225,32 @@ jobs:
           esac
           rm -rf build/test-results/integrationTest build/test-results/postgresMaterializationRuntimeTest
           test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain \
+          archive_args=()
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
+          fi
+          # Only a proven pre-adoption HEAD/merge-base may use the stock path.
+          # Required mount failure is fatal, not a fallback.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if [ "$MOUNT_REQUIRED" = true ]; then
+              source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
+              mount_e2e_distribution integrationTest
+            else
+              echo "E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained"
+            fi
+          fi
+          ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain \
             "${tasks[@]}" --stacktrace \
             2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$MOUNT_REQUIRED" = true ]; then
+            test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
+            python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records e2e.log IU "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 2
+            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' e2e.log; then
+            echo "::error::Exact candidate consumer unexpectedly ran a producer packaging task"
+            exit 1
+          fi
           for task in "${required_tasks[@]}"; do
             grep -Eq "^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$" e2e.log
           done
@@ -326,7 +354,7 @@ jobs:
           policy_dir="$RUNNER_TEMP/zmybatis-e2e-policy"
           mkdir "$policy_dir"
           mkdir "$policy_dir/scripts" "$policy_dir/workflow-policy"
-          for file in scripts/resolve-e2e-candidate.sh workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
+          for file in scripts/resolve-e2e-candidate.sh scripts/e2e-candidate-archive.init.gradle scripts/mount-e2e-ide.sh workflow-policy/validate_local_ide.py workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
             git show "$GITHUB_SHA:.github/$file" > "$policy_dir/$file"
           done
           test "$(git rev-parse HEAD)" = "$product_head"
@@ -436,12 +464,37 @@ jobs:
             psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select version()'
 
       - name: Run DataGrip Starter / Driver E2E
+        env:
+          MOUNT_REQUIRED: ${{ inputs.mount_required }}
         shell: bash
         run: |
           set -euo pipefail
           test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
           rm -rf build/test-results/dataGripIntegrationTest
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain dataGripIntegrationTest --rerun --stacktrace 2>&1 | tee datagrip-e2e.log
+          archive_args=()
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
+          fi
+          # Only a proven pre-adoption HEAD/merge-base may use the stock path.
+          # Required mount failure is fatal, not a fallback.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if [ "$MOUNT_REQUIRED" = true ]; then
+              source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
+              mount_e2e_distribution dataGripIntegrationTest
+            else
+              echo "E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained"
+            fi
+          fi
+          ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain dataGripIntegrationTest --rerun --stacktrace 2>&1 | tee datagrip-e2e.log
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$MOUNT_REQUIRED" = true ]; then
+            test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
+            python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records datagrip-e2e.log DB "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 3
+            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' datagrip-e2e.log; then
+            echo "::error::Exact candidate consumer unexpectedly ran a producer packaging task"
+            exit 1
+          fi
           grep -Eq '^ZMYBATIS_E2E_TASK task=:dataGripIntegrationTest outcome=SUCCESS duration_ms=[0-9]+$' datagrip-e2e.log
           python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/verify_runtime_test_results.py" datagrip
           test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
