@@ -1,4 +1,4 @@
-name: Research DataGrip read-only distribution mount
+name: Research DataGrip read-only distribution mount qualification
 
 on:
   push:
