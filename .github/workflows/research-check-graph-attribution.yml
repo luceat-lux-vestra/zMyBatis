@@ -1,0 +1,114 @@
+# lifecycle-owner: zMyBatis #596 / engineering-governance #52
+# lifecycle-retire: after graph attribution and disposition
+name: Research check graph attribution
+on:
+  push:
+    branches: [exp/596-check-graph-attribution]
+    paths: ['.github/workflows/research-check-graph-attribution.yml']
+permissions:
+  contents: read
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+  graph:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Compare actual selected task edges without executing tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "3f037b2b2c3aa5280c06f4fd9cd1d87a2a828689"
+          test -z "$(git status --porcelain)"
+          unset ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME
+          out="$RUNNER_TEMP/check-graph-attribution"
+          mkdir -p "$out"
+          cp build.gradle.kts "$out/original.gradle.kts"
+          trap 'cp "$out/original.gradle.kts" build.gradle.kts' EXIT
+          cat > "$out/graph.init.gradle" <<'GRADLE'
+          gradle.taskGraph.whenReady { graph ->
+              graph.allTasks.sort { it.path }.each { task ->
+                  println("RESEARCH_GRAPH_NODE " + task.path)
+                  graph.getDependencies(task).sort { it.path }.each { dependency ->
+                      println("RESEARCH_GRAPH_EDGE " + task.path + " " + dependency.path)
+                  }
+              }
+          }
+          GRADLE
+          for arm in baseline no-default-ui no-inapplicable-pg; do
+            cp "$out/original.gradle.kts" build.gradle.kts
+            python3 - "$arm" <<'PY'
+          from pathlib import Path
+          import sys
+          arm = sys.argv[1]
+          p = Path("build.gradle.kts")
+          source = p.read_text()
+          anchor = '            disabledForTestTasks.add("dataGripIntegrationTest")'
+          assert source.count(anchor) == 1
+          if arm != "baseline":
+              addition = '\n            disabledForTestTasks.add("testUi")'
+              if arm == "no-inapplicable-pg":
+                  addition += '\n            disabledForTestTasks.add("postgresMaterializationRuntimeTest")'
+              p.write_text(source.replace(anchor, anchor + addition))
+          PY
+            ./gradlew --init-script "$out/graph.init.gradle" \
+              --dry-run --no-configuration-cache --console=plain \
+              check :core:check :mybatis-engine:check 2>&1 | tee "$out/$arm.log"
+            grep '^RESEARCH_GRAPH_NODE ' "$out/$arm.log" | sort -u > "$out/$arm.nodes"
+            grep '^RESEARCH_GRAPH_EDGE ' "$out/$arm.log" | sort -u > "$out/$arm.edges"
+            test -s "$out/$arm.nodes"
+            test -s "$out/$arm.edges"
+          done
+          cp "$out/original.gradle.kts" build.gradle.kts
+          git diff --exit-code HEAD --
+          python3 - "$out" <<'PY'
+          from pathlib import Path
+          import sys
+          out = Path(sys.argv[1])
+          def nodes(arm):
+              return {line.split()[1] for line in (out / (arm + ".nodes")).read_text().splitlines()}
+          def edges(arm):
+              return [tuple(line.split()[1:]) for line in (out / (arm + ".edges")).read_text().splitlines()]
+          required = {":check", ":test", ":javaParserIndexTest", ":kotlinBoundaryTest",
+                      ":verifyStarterSecurityGraph", ":core:check", ":core:test",
+                      ":mybatis-engine:check", ":mybatis-engine:test", ":koverXmlReport",
+                      ":koverVerify"}
+          base = nodes("baseline")
+          focus = {":testUi", ":compileIntegrationTestKotlin", ":buildPlugin",
+                   ":prepareSandbox_postgresMaterializationRuntimeTest",
+                   ":postgresMaterializationRuntimeTest", ":koverGenerateArtifactJvm"}
+          for arm in ("baseline", "no-default-ui", "no-inapplicable-pg"):
+              current = nodes(arm)
+              missing = required - current
+              print("RESEARCH_GRAPH_ARM", arm, "nodes", len(current), "required_missing", sorted(missing))
+              print("RESEARCH_GRAPH_REMOVED", arm, sorted(base - current))
+              print("RESEARCH_GRAPH_ADDED", arm, sorted(current - base))
+              for parent, child in edges(arm):
+                  if child in focus:
+                      print("RESEARCH_GRAPH_PARENT", arm, parent, child)
+              assert not missing, (arm, missing)
+          print("RESEARCH_GRAPH_ATTRIBUTION=PASS (graph only; no runtime or coverage equivalence claim)")
+          PY
+      - name: Retain graph evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: research-check-graph-attribution
+          path: ${{ runner.temp }}/check-graph-attribution
+          retention-days: 3
+          if-no-files-found: error
