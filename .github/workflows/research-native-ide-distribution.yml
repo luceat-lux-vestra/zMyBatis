@@ -54,6 +54,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          prep_start=$(date +%s%N)
           test "$(uname -m)" = aarch64
           export RESEARCH_IDE_PATH="$RUNNER_TEMP/native-ide-path.txt"
           cat > "$RUNNER_TEMP/ide-platform.init.gradle" <<'GROOVY'
@@ -100,6 +101,9 @@ jobs:
           echo "RESEARCH_LOCAL_COPY_MS=$(( ($(date +%s%N) - start) / 1000000 ))"
           cmp "$source/product-info.json" "$RESEARCH_DEST/product-info.json"
           cmp "$source/build.txt" "$RESEARCH_DEST/build.txt"
+          prep_ms=$(( ($(date +%s%N) - prep_start) / 1000000 ))
+          echo "RESEARCH_LOCAL_PREP_TOTAL_MS=$prep_ms"
+          echo "RESEARCH_LOCAL_PREP_TOTAL_MS=$prep_ms" >> "$GITHUB_ENV"
           echo "ZMYBATIS_RESEARCH_LOCAL_IDE=$RESEARCH_DEST" >> "$GITHUB_ENV"
       - name: Install ARM64 EGL runtime
         shell: bash
@@ -108,7 +112,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME --console=plain integrationTestClasses
+          ./gradlew --no-configuration-cache --console=plain -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true integrationTestClasses
       - name: Compare local distribution and stock Starter on one runner
         shell: bash
         env:
@@ -117,7 +122,7 @@ jobs:
           set -euo pipefail
           cleanup() { docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          for mode in local baseline; do
+          for mode in baseline local; do
             cleanup
             # Both arms: fresh Starter config/system and PostgreSQL, stock activation seed.
             # Local physical copy is prepared exactly once and included separately in cost.
@@ -142,8 +147,8 @@ jobs:
             else
               mode_env=(env -u ZMYBATIS_RESEARCH_LOCAL_IDE)
             fi
-            "${mode_env[@]}" ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
-              -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun \
+            "${mode_env[@]}" ./gradlew --no-configuration-cache -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+              -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun \
               --tests com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest --stacktrace \
               2>&1 | tee "$mode.log"
             elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
@@ -161,5 +166,7 @@ jobs:
               grep -F 'Downloading https://download.jetbrains.com/idea/' "$mode.log"
             fi
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
-            echo "RESEARCH_ARM_PASS mode=$mode invocation_ms=$elapsed digest=$RESEARCH_CANDIDATE_DIGEST"
+            prep=0
+            if [ "$mode" = local ]; then prep="$RESEARCH_LOCAL_PREP_TOTAL_MS"; fi
+            echo "RESEARCH_ARM_PASS mode=$mode invocation_ms=$elapsed incremental_prep_ms=$prep accounted_ms=$((elapsed + prep)) digest=$RESEARCH_CANDIDATE_DIGEST"
           done
