@@ -705,12 +705,14 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
      */
     fun testNativePreflightInvalidationRestoresConsoleWithoutDispatch() {
         val fixture = registerPostgreSqlDataSource(project)
-        try {
+        withFixtureCleanup(cleanup = { fixture.dispose() }) {
             val source = resolveDbDataSource(project, fixture.dataSource)
             val sequence = "zmb592_preflight_" + UUID.randomUUID().toString().replace("-", "")
             withOracleConnection(checkNotNull(fixture.dataSource.url)) { oracle ->
                 oracle.createStatement().use { it.execute("CREATE SEQUENCE public.$sequence") }
-                try {
+                withFixtureCleanup(cleanup = {
+                    oracle.createStatement().use { it.execute("DROP SEQUENCE public.$sequence") }
+                }) {
                     fun assertNotExecuted() {
                         oracle.createStatement().use { statement ->
                             statement.executeQuery("SELECT last_value, is_called FROM public.$sequence").use { result ->
@@ -726,15 +728,17 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                     val adapter = DatabaseToolsConsoleAdapter.getInstance(project)
                     val key = "vfs:file:///tmp/zmybatis/NativePreflight.xml"
                     val cache = com.algorist.zMyBatis.services.ConsoleCacheService.getInstance(project)
+                    val sql = "SELECT nextval('public.$sequence')"
+                    val factory = EditorFactory.getInstance()
+                    val baseline = projectEditors()
                     val console = JdbcConsole.newConsole(project)
                         .fromDataSource(source)
                         .forFile(LightVirtualFile("NativePreflight.sql",
                             FileTypeManager.getInstance().getFileTypeByExtension("sql"), "SELECT 0"))
                         .build()
-                    val sql = "SELECT nextval('public.$sequence')"
-                    val factory = EditorFactory.getInstance()
-                    val baseline = projectEditors()
-                    val (document, preflightEditors, retainedBeforeClose) = try {
+                    val (document, preflightEditors, retainedBeforeClose) = withFixtureCleanup(
+                        cleanup = { closeFixtureConsole(console) },
+                    ) {
                         val document = console.document
                         val editorFactory = EditorFactory.getInstance()
                         var invocationEditor: Editor? = null
@@ -754,7 +758,7 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                             resourceKey = key,
                             protectedSourceIds = emptySet(),
                             onConsoleReady = { acquired, targetCheck, release ->
-                                try {
+                                withFixtureCleanup(cleanup = { release() }) {
                                     assertSame(console, acquired)
                                     adapter.executeSql(
                                         console = acquired,
@@ -789,8 +793,6 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                                     assertTrue("terminal callback must release the source lease before fallback cleanup",
                                         cache.beginReuseLease(key))
                                     cache.endReuseLease(key)
-                                } finally {
-                                    release()
                                 }
                             },
                             onFailure = { acquisitionFailure = it },
@@ -815,8 +817,6 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                         val newEditors = projectEditors().filter { editor -> baseline.none { it === editor } }
                         assertTrue(newEditors.all { current -> allPreflightEditors.any { it === current } })
                         Triple(document, allPreflightEditors, newEditors.size)
-                    } finally {
-                        closeFixtureConsole(console)
                     }
                     PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
                     assertNotExecuted()
@@ -827,22 +827,20 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                     assertSameEditorSet(baseline, projectEditors())
                     val control = observeSdkPreflightViewLifetime(source, sql)
                     assertNotExecuted()
+                    assertTrue("candidate must exercise SDK view editor creation", preflightEditors.isNotEmpty())
+                    assertTrue("SDK-only control must exercise view editor creation", control.first > 0)
+                    assertEquals("adapter must not create extra SDK editors", control.first, preflightEditors.size)
+                    assertEquals("adapter must not retain extra SDK editors before explicit fixture close",
+                        control.second, retainedBeforeClose)
                     println("ZMYBATIS_592_PREFLIGHT_VIEW candidate_created=${preflightEditors.size} " +
                         "candidate_before_explicit_close=$retainedBeforeClose sdk_control_created=${control.first} " +
                         "sdk_control_before_explicit_close=${control.second} " +
                         "explicit_sdk_view_close=verified project_close=unverified")
-                    assertEquals("adapter must not create extra SDK editors", control.first, preflightEditors.size)
-                    assertEquals("adapter must not retain extra SDK editors before explicit fixture close",
-                        control.second, retainedBeforeClose)
                     println("ZMYBATIS_592_PREFLIGHT native_preflight=passed post_preflight_invalidation=verified " +
                         "native_dispatch=false document_restored=true editor_released=true " +
                         "sdk_view_lifetime=matches_preflight_only_control server_probe_unchanged=true")
-                } finally {
-                    oracle.createStatement().use { it.execute("DROP SEQUENCE public.$sequence") }
                 }
             }
-        } finally {
-            fixture.dispose()
         }
     }
 
@@ -852,19 +850,21 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
      * execution. Not a legacy wrapper or project-shutdown proof.
      */
     private fun observeSdkPreflightViewLifetime(source: DbDataSource, sql: String): Pair<Int, Int> {
+        val factory = EditorFactory.getInstance()
+        val baseline = projectEditors()
         val control = JdbcConsole.newConsole(project)
             .fromDataSource(source)
             .forFile(LightVirtualFile("NativePreflightControl.sql",
                 FileTypeManager.getInstance().getFileTypeByExtension("sql"), "SELECT 0"))
             .build()
-        val factory = EditorFactory.getInstance()
-        val baseline = projectEditors()
-        val (document, sdkEditors, retainedBeforeClose) = try {
+        val (document, sdkEditors, retainedBeforeClose) = withFixtureCleanup(
+            cleanup = { closeFixtureConsole(control) },
+        ) {
             val document = control.document
             assertTrue(factory.getEditors(document, project).isEmpty())
             val original = document.text
             val editor = factory.createEditor(document, project)
-            val created = try {
+            val created = withFixtureCleanup(cleanup = { factory.releaseEditor(editor) }) {
                 val nativeEditor = editor as EditorEx
                 WriteCommandAction.runWriteCommandAction(project) {
                     document.setText(sql)
@@ -887,8 +887,6 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                     PsiDocumentManager.getInstance(project).commitDocument(document)
                 }
                 viewEditors
-            } finally {
-                factory.releaseEditor(editor)
             }
             assertTrue(editor.isDisposed)
             assertEquals(original, document.text)
@@ -896,8 +894,6 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
             val retained = projectEditors().filter { current -> baseline.none { it === current } }
             assertTrue(retained.all { current -> created.any { it === current } })
             Triple(document, created, retained.size)
-        } finally {
-            closeFixtureConsole(control)
         }
         PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
         assertTrue(factory.getEditors(document, project).isEmpty())
@@ -918,12 +914,28 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
     // The exact pinned SDK's JdbcConsole.detached SESSION_SWITCH path calls
     // this owner API. Test fixture cleanup only, while the console is still
     // valid, not a shipping workaround or a project-close observation.
-    private fun closeFixtureConsole(console: JdbcConsole) {
+    private inline fun <T> withFixtureCleanup(cleanup: () -> Unit, body: () -> T): T {
+        var primary: Throwable? = null
         try {
+            return body()
+        } catch (failure: Throwable) {
+            primary = failure
+            throw failure
+        } finally {
+            try {
+                cleanup()
+            } catch (failure: Throwable) {
+                val original = primary
+                if (original == null) throw failure
+                if (original !== failure) original.addSuppressed(failure)
+            }
+        }
+    }
+
+    private fun closeFixtureConsole(console: JdbcConsole) {
+        withFixtureCleanup(cleanup = { Disposer.dispose(console) }) {
             val views = DatabaseSessionViewService.getInstance()
             if (views.getClientViewIfAny(console) != null) views.destroyView(console)
-        } finally {
-            Disposer.dispose(console)
         }
     }
 }
