@@ -1,4 +1,4 @@
-name: Research isolated Gradle IDE distribution runtime
+name: Research isolated Gradle IDE distribution paired comparison
 
 on:
   push:
@@ -104,7 +104,12 @@ jobs:
       - name: Install ARM64 EGL runtime
         shell: bash
         run: bash .github/scripts/install-arm64-egl.sh
-      - name: Run full ordinary E2E from isolated local distribution
+      - name: Prepare integration test classes once for both arms
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME --console=plain integrationTestClasses
+      - name: Compare local distribution and stock Starter on one runner
         shell: bash
         env:
           ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: '0'
@@ -112,9 +117,10 @@ jobs:
           set -euo pipefail
           cleanup() { docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          for mode in local; do
+          for mode in local baseline; do
             cleanup
-            # Fresh Starter config/system and PostgreSQL; preserve stock activation seed.
+            # Both arms: fresh Starter config/system and PostgreSQL, stock activation seed.
+            # Local physical copy is prepared exactly once and included separately in cost.
             rm -rf out/ide-tests build/test-results/integrationTest
             docker run --detach --rm --name zmybatis-postgres-e2e \
               -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
@@ -130,19 +136,30 @@ jobs:
             done
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
             start=$(date +%s%N)
-            ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            local_ide="$ZMYBATIS_RESEARCH_LOCAL_IDE"
+            if [ "$mode" = local ]; then
+              mode_env=(env "ZMYBATIS_RESEARCH_LOCAL_IDE=$local_ide")
+            else
+              mode_env=(env -u ZMYBATIS_RESEARCH_LOCAL_IDE)
+            fi
+            "${mode_env[@]}" ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
               -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun \
               --tests com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest --stacktrace \
               2>&1 | tee "$mode.log"
             elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
             python3 .github/workflow-policy/verify_runtime_test_results.py ordinary
             grep -Eq '^ZMYBATIS_E2E_TASK task=:integrationTest outcome=SUCCESS duration_ms=[0-9]+$' "$mode.log"
-            test "$(grep -c "ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU build=263.7307.353" "$mode.log")" -eq 2
             test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=.*result=PASS deferred_proof=VERIFIED' "$mode.log")" -eq 10
             test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=no_datasource_refusal .*result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE' "$mode.log")" -eq 1
             test "$(grep -c 'ZMYBATIS_E2E_PHASE scenario=sharedPostgreSqlOrdinary .*phase=scenario_end' "$mode.log")" -eq 1
             grep -F 'ZMYBATIS_E2E_ACTIVATION_SEED_READY' "$mode.log"
-            if grep -Eq 'Downloading https://download.jetbrains.com/idea/|Installer file .*already exists. Skipping download.' "$mode.log"; then exit 1; fi
+            if [ "$mode" = local ]; then
+              test "$(grep -c 'ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU build=263.7307.353' "$mode.log")" -eq 2
+              if grep -Eq 'Downloading https://download.jetbrains.com/idea/|Installer file .*already exists. Skipping download.' "$mode.log"; then exit 1; fi
+            else
+              if grep -q 'ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU' "$mode.log"; then exit 1; fi
+              grep -F 'Downloading https://download.jetbrains.com/idea/' "$mode.log"
+            fi
             test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
             echo "RESEARCH_ARM_PASS mode=$mode invocation_ms=$elapsed digest=$RESEARCH_CANDIDATE_DIGEST"
           done
