@@ -420,7 +420,7 @@ class StarterDatabaseE2EIsolationContractTest {
             switch.contains("phase(\"old_project_close_confirmed\")") &&
                 !switch.contains("waitForIndicators(") && !switch.contains("ensureDataSource(") &&
                 !switch.contains("assertFreshProject()") &&
-                claim.indexOf("aroundSwitch.invoke(this)") in 0 until claim.indexOf("finishProjectSwitch(previousId)"),
+                readinessFollowsSwitchCallback(claim),
         )
         assertTrue(
             "the synchronous open RPC must be inside a separately scheduled deadline before the readiness wait",
@@ -502,6 +502,10 @@ class StarterDatabaseE2EIsolationContractTest {
                 probeFixture.contains("pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ? AND state = 'active'") &&
                 probeFixture.contains("pg_backend_pid() = ANY(pg_blocking_pids(pid))"),
         )
+        assertFalse("readiness inside the callback must fail even if text order is preserved",
+            readinessFollowsSwitchCallback(claim.replace("aroundSwitch.invoke(this) { switchProject(switchTo) }",
+                "aroundSwitch.invoke(this) { switchProject(switchTo); finishProjectSwitch(previousId) }")
+                .replace("\n                    finishProjectSwitch(previousId)", "")))
         val schemaMethod = shared.substringAfter("fun registeredActionSwitchesSchemasOnSameBackendConnection()")
             .substringBefore("@Test")
         assertFalse("schema provisioning before quarantine guard must not pass",
@@ -509,6 +513,10 @@ class StarterDatabaseE2EIsolationContractTest {
         assertFalse("schema provisioning after guarded callback must not pass",
             schemaProvisioningIsGuarded(schemaMethod.replace("executeSchemaJourney(fixture.createSchemaData())", "Unit")
                 .replace("\n        }\n    }", "\n        }\n        fixture.createSchemaData()\n    }")))
+        assertFalse("eager schema provisioning inside a claim argument must fail",
+            schemaProvisioningIsGuarded(schemaMethod.replace("preview = true",
+                "preview = with(run { Unit }) { fixture.createSchemaData(); true }")
+                .replace("executeSchemaJourney(fixture.createSchemaData())", "Unit")))
         assertTrue("local-variable schema provisioning inside guarded callback is equivalent",
             schemaProvisioningIsGuarded(schemaMethod.replace("executeSchemaJourney(fixture.createSchemaData())",
                 "val data = fixture.createSchemaData()\n            executeSchemaJourney(data)")))
@@ -596,7 +604,8 @@ class StarterDatabaseE2EIsolationContractTest {
                             polling.contains("lastResultTabClick = System.nanoTime()")
                     } &&
                 shared.contains("freshNativeResult(\"45002\")") &&
-                shared.contains("native_grid_verified=true selected_result_tab=") &&
+                shared.contains("native_grid_verified=true ") &&
+                shared.contains("result_tab_click_attempts=\$resultTabAttempts") &&
                 shared.contains("stale visible native result must not satisfy a new claim") &&
                 shared.contains("probe.assertNotExecuted()") &&
                 shared.contains("probe.assertExecutedOnce()") &&
@@ -766,13 +775,26 @@ class StarterDatabaseE2EIsolationContractTest {
     // Both inline and local-variable forms are accepted within the guarded body.
     private fun schemaProvisioningIsGuarded(method: String): Boolean {
         val claim = method.indexOf("fixture.claim(\"schema_session_switch\",")
-        val callback = method.indexOf("}) {", claim)
+        val header = "fixture.claim(\"schema_session_switch\", preview = true, afterClose = {\n" +
+            "            assertSchemaJourneyNativeHistory(fixture.configDir)\n        }) {"
+        if (claim < 0 || !method.startsWith(header, claim)) return false
+        val callback = claim + header.length - 1
         val provision = method.indexOf("fixture.createSchemaData()")
         val callbackEnd = method.indexOf("\n        }\n    }", callback)
         return claim >= 0 && callback > claim && callbackEnd > callback &&
             provision in (callback + 1) until callbackEnd &&
             method.indexOf("fixture.createSchemaData()", provision + 1) == -1 &&
             method.substring(0, claim).trim() == "{"
+    }
+
+    private fun readinessFollowsSwitchCallback(claim: String): Boolean {
+        val callback = "aroundSwitch.invoke(this) { switchProject(switchTo) }"
+        val readiness = "finishProjectSwitch(previousId)"
+        val start = claim.indexOf(callback)
+        val finish = claim.indexOf(readiness)
+        return start >= 0 && finish >= start + callback.length &&
+            claim.indexOf(readiness, finish + readiness.length) == -1 &&
+            claim.substring(start + callback.length, finish).contains("assertEquals(switchTo.toRealPath(), projectDir)\n                    }")
     }
 
     private fun countTestAnnotations(source: String): Int =

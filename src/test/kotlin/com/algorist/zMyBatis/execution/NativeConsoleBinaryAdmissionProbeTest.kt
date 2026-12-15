@@ -3,6 +3,10 @@ package com.algorist.zMyBatis.execution
 import com.intellij.database.DatabaseBundle
 import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.JdbcConsoleProvider
+import com.intellij.database.console.session.DatabaseSession
+import com.intellij.database.console.session.DatabaseSessionManager
+import com.intellij.database.dataSource.LocalDataSource
+import com.intellij.openapi.project.Project
 import com.intellij.database.script.ScriptModel
 import com.intellij.database.settings.DatabaseSettings
 import com.intellij.database.util.SearchPath
@@ -352,8 +356,22 @@ class NativeConsoleBinaryAdmissionProbeTest {
             "com.intellij.openapi.project.Project", "com.intellij.psi.PsiFile", "com.intellij.openapi.editor.Editor",
             "com.intellij.openapi.util.TextRange", "com.intellij.database.settings.DatabaseSettings" + '$' + "ExecOption")
         val fields = listOf("editor", "model", "execOption").map { factory.returnType.getField(it) }
-        val production = direct + factory
+        // Qualify the actual membership fence declarations as well. Keep
+        // their reflected descriptors visible for pinned-SDK evidence;
+        // do not invent a golden return descriptor before observing it.
+        val membership = listOf(
+            DatabaseSessionManager::class.java.methods.single { method ->
+                method.name == "getSessions" && method.parameterCount == 2 &&
+                    !method.isBridge && !method.isSynthetic &&
+                    method.parameterTypes[0].isAssignableFrom(Project::class.java) &&
+                    method.parameterTypes[1].isAssignableFrom(LocalDataSource::class.java)
+            },
+            NativeConsoleBinaryDiagnostics.exactMethod(DatabaseSession::class.java, "getClients"),
+        )
+        assertTrue(membership.all { Modifier.isPublic(it.modifiers) && Iterable::class.java.isAssignableFrom(it.returnType) })
+        val production = direct + factory + membership
         val methods = production + comparison
+        val pinnedMethods = methods - membership.toSet()
         // Golden ABI contract from the qualified pinned SDK (CI 49366455902).
         // Do not derive these expectations from the reflection result under test:
         // a changed return type, declaring owner or field type must fail admission.
@@ -387,18 +405,18 @@ class NativeConsoleBinaryAdmissionProbeTest {
             "com.intellij.database.console.JdbcConsoleProvider\$Info.execOption" to
                 "Lcom/intellij/database/settings/DatabaseSettings\$ExecOption;",
         )
-        val actualMethods = methods.associate { method ->
+        val actualMethods = pinnedMethods.associate { method ->
             method.declaringClass.name + "." + method.name to NativeConsoleBinaryDiagnostics.methodDescriptor(method)
         }
         val actualFields = fields.associate { field ->
             field.declaringClass.name + "." + field.name to
                 MethodType.methodType(field.type).toMethodDescriptorString().removePrefix("()")
         }
-        assertEquals("native ABI method inventory must not collapse overloads", methods.size, actualMethods.size)
+        assertEquals("native ABI method inventory must not collapse overloads", pinnedMethods.size, actualMethods.size)
         assertEquals("native ABI field inventory must not collapse members", fields.size, actualFields.size)
         assertEquals("qualified native method signatures changed", expectedMethods, actualMethods)
         assertEquals("qualified native field signatures changed", expectedFields, actualFields)
-        val staticMethods = methods.filter { Modifier.isStatic(it.modifiers) }
+        val staticMethods = pinnedMethods.filter { Modifier.isStatic(it.modifiers) }
             .map { it.declaringClass.name + "." + it.name }.toSet()
         assertEquals("qualified native static access changed", setOf(
             "com.intellij.database.console.JdbcConsoleProvider.findScriptModelNoInject",

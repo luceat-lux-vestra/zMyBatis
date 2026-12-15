@@ -160,6 +160,28 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             assertTrue(cache.beginReuseLease(key))
             cache.endReuseLease(key)
             assertNull("rejected runtime hint must not poison the next invocation", cache.rememberedConsole(key, target))
+            // Verify the separate console lease, not just the mapper lease.
+            var foreignDelivered = false
+            var foreignFailure: DatabaseToolsConsoleAcquisitionFailure? = null
+            DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(
+                dataSource = foreign,
+                schema = null,
+                targetId = targetId(requireNotNull(DbImplUtil.getMaybeLocalDataSource(foreign)).uniqueId, "public"),
+                resourceKey = "$key/foreign",
+                protectedSourceIds = emptySet(),
+                onConsoleReady = { console, check, release ->
+                    try {
+                        assertSame(foreignConsole, console)
+                        assertTrue(check())
+                        foreignDelivered = true
+                    } finally {
+                        release()
+                    }
+                },
+                onFailure = { foreignFailure = it },
+            )
+            assertNull(foreignFailure)
+            assertTrue("foreign console lease must also be released", foreignDelivered)
             // Retry through normal discovery, without manually replacing the hint.
             failure = null
             DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(

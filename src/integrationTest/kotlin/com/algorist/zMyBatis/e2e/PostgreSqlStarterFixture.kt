@@ -414,7 +414,7 @@ internal class PostgreSqlExecutionProbe private constructor(
         // The plugin default arm is eligible only after matched-stock admission
         // in observeCloseComparison; never evidence of automatic termination.
         internal fun cancelControlIfStillBlocked(pid: Int, control: String = "jdbc") {
-            check(control == "jdbc" || control == "stock_native" || control == "matched_plugin_default")
+            check(control in setOf("jdbc", "stock_native", "matched_plugin_default", "failed_fixture"))
             val sql = "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ? AND state = 'active'" +
                 " AND strpos(query, ?) > 0 AND strpos(query, 'pg_advisory_xact_lock') > 0" +
                 " AND wait_event_type = 'Lock' AND wait_event = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
@@ -450,7 +450,31 @@ internal class PostgreSqlExecutionProbe private constructor(
             }
             // Session-owned lock is held throughout the project switch. The
             // independent connection's close releases it even on test failure.
-            block(ExecutionBarrier(holder, sequence))
+            val barrier = ExecutionBarrier(holder, sequence)
+            try {
+                block(barrier)
+            } catch (primary: Throwable) {
+                // A failed fixture must not release its lock while an observed
+                // exact waiter can still reach the sequence projection.
+                // This is failure cleanup only, never automatic-close evidence.
+                try {
+                    val live = barrier.activeBackendStates()
+                    if (live.isNotEmpty()) {
+                        check(live.size == 1 && live.values.single()) {
+                            "failure cleanup requires one exact blocked fixture waiter"
+                        }
+                        val pid = live.keys.single()
+                        barrier.cancelControlIfStillBlocked(pid, "failed_fixture")
+                        check(pollUntil(5_000) { barrier.activeBackendStates().isEmpty() }) {
+                            "failed fixture waiter did not stop before lock release"
+                        }
+                    }
+                    assertNotExecuted()
+                } catch (cleanup: Throwable) {
+                    if (primary !== cleanup) primary.addSuppressed(cleanup)
+                }
+                throw primary
+            }
         }
     }
 
@@ -486,7 +510,8 @@ internal class PostgreSqlExecutionProbe private constructor(
                 try {
                     val future = worker.submit<Boolean> {
                         client.createStatement().use { statement ->
-                            statement.queryTimeout = 20
+                            // The controller owns the deadline; a JDBC query
+                            // timeout would send an independent CancelRequest.
                             statement.executeQuery(blockedExecutionSql).use { rows -> rows.next() }
                         }
                     }
@@ -660,8 +685,8 @@ internal class PostgreSqlExecutionProbe private constructor(
                 }
             }
             connection.commit()
+            provisioned = true
         }
-        provisioned = true
     }
 
     override fun close() {

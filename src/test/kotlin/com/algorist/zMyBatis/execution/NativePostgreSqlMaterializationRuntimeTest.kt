@@ -793,6 +793,24 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                                     assertTrue("terminal callback must release the source lease before fallback cleanup",
                                         cache.beginReuseLease(key))
                                     cache.endReuseLease(key)
+                                    var reacquired = false
+                                    var reacquisitionFailure: DatabaseToolsConsoleAcquisitionFailure? = null
+                                    adapter.acquireAndDeliverConsole(
+                                        dataSource = source, schema = null, resourceKey = key,
+                                        protectedSourceIds = emptySet(),
+                                        onConsoleReady = { same, check, done ->
+                                            try {
+                                                assertSame(console, same)
+                                                assertTrue(check())
+                                                reacquired = true
+                                            } finally {
+                                                done()
+                                            }
+                                        },
+                                        onFailure = { reacquisitionFailure = it },
+                                    )
+                                    assertNull(reacquisitionFailure)
+                                    assertTrue("terminal callback must release the same console lease", reacquired)
                                 }
                             },
                             onFailure = { acquisitionFailure = it },
@@ -816,6 +834,7 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                         assertNotExecuted()
                         val newEditors = projectEditors().filter { editor -> baseline.none { it === editor } }
                         assertTrue(newEditors.all { current -> allPreflightEditors.any { it === current } })
+                        assertTrue("candidate must create a console-document SDK view", preflightEditors.isNotEmpty())
                         Triple(document, allPreflightEditors, newEditors.size)
                     }
                     PlatformTestUtil.dispatchAllEventsInIdeEventQueue()

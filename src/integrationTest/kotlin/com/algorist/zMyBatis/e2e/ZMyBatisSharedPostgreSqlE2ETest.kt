@@ -880,7 +880,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                     false
                 }
             }
-            println("ZMYBATIS_592_JAVA_RAW native_grid_verified=true selected_result_tab=${resultTabAttempts > 0} " +
+            println("ZMYBATIS_592_JAVA_RAW native_grid_verified=true " +
                 "result_tab_click_attempts=$resultTabAttempts")
             ui.waitForNoOpenedDialogs()
             probe.assertExecutedOnce()

@@ -112,7 +112,7 @@ def verify_lane(lane, root):
         return verify(root / "dataGripIntegrationTest", DATAGRIP)
     if lane == "restart":
         return (verify(root / "integrationTest", RESTART)
-                + verify(root / "postgresMaterializationRuntimeTest", NATIVE))
+                + verify(root / "postgresMaterializationRuntimeTest", NATIVE, check_output=True))
     raise ValueError("unknown proof lane")
 
 
@@ -130,7 +130,7 @@ def self_test():
     for lane in ("ordinary", "restart", "datagrip", "diagnostic"):
         for fault in ("none", "missing", "partial", "skip", "failure", "duplicate", "foreign",
                       "malformed", "count", "captured"):
-            if fault == "captured" and lane != "diagnostic":
+            if fault == "captured" and lane not in ("diagnostic", "restart"):
                 continue
             with tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -145,6 +145,8 @@ def self_test():
                     directory, required = root / "test", DIAGNOSTIC
                 fixture(directory, required)
                 report = sorted(directory.glob("TEST-*.xml"))[0]
+                if lane == "restart" and fault == "captured":
+                    report = directory / ("TEST-" + EXECUTION + "NativePostgreSqlPreflightRuntimeTest.xml")
                 xml = ET.parse(report).getroot()
                 case = xml.find("testcase")
                 if fault == "missing":
