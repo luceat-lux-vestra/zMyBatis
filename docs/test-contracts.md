@@ -53,7 +53,16 @@ a regression in the existing supported envelope.
 
 The light IDE fixture checks ownership through edit/undo, rollback and cleanup
 ordering. It does not by itself prove actual native preflight invalidation or
-asynchronous terminal lifecycle. The default-policy observation distinguishes
+asynchronous terminal lifecycle. CI49508842267 observed matched stock and plugin
+default-query retention and checked-query termination after normal project close.
+The approved bounded nonregression gate requires both checked arms to terminate
+automatically and disallows plugin-only default retention, replacement backends,
+loss of the independent lock wait, and any sequence advancement. Record the
+automatic outcome before fixture-only cancellation of exact matched default
+controls. Preserve deferred normal-close negative and JDBC positive controls;
+cleanup is not evidence of automatic termination. No production cancellation
+or connection-setting change; the earlier strict default RED remains historical
+evidence, and SDK editor disposal remains unqualified. The default-policy observation distinguishes
 ordinary save behavior and execution-origin evidence without claiming that an
 unlinked asynchronous write was causally attributed. Preserve normal platform
 autosave; never weaken the controlled no-save evidence. Final adoption requires

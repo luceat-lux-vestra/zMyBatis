@@ -267,6 +267,7 @@ Current target/session rules:
 - MyBatis preparation, execution-plan construction and backend handoff run in the appropriate cancellable background execution context.
 - project/source/target validity is rechecked after asynchronous or modal boundaries and before execution.
 - cancellation before query invocation means no query invocation.
+- after native dispatch, query execution and cancellation remain owned by Database Tools and the database; project close alone does not guarantee immediate server-side termination. The maintained PostgreSQL project-close acceptance test requires bounded stock nonregression, not forced datasource settings or out-of-band production backend cancellation.
 - stale callbacks cannot reuse a prior artifact or target.
 
 ## 14. Privacy and diagnostics

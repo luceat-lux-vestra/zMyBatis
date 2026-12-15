@@ -474,7 +474,7 @@ class StarterDatabaseE2EIsolationContractTest {
         val stock = shared.substringAfter("private fun Driver.startBlockedStockQuery(")
             .substringBefore("private fun Driver.startBlockedNativeQuery(")
         assertTrue(
-            "stock query must be a distinct native UI control; plugin default and checked termination remain strict",
+            "stock native UI control and bounded nonregression must preserve observation and cleanup separation",
             stock.contains("key(KeyEvent.VK_F4)") &&
                 stock.contains("hotKeyWithDefaultModifierKey(KeyEvent.VK_ENTER)") &&
                 !stock.contains("zMyBatis.Execute") &&
@@ -482,16 +482,25 @@ class StarterDatabaseE2EIsolationContractTest {
                 stock.contains("barrier.blockedBackendPids()") &&
                 comparison.contains("val arms = listOf(default, checked, stockDefault, stockChecked)") &&
                 comparison.contains("assertEquals(4, arms.map { it.pid }.toSet().size)") &&
-                comparison.contains("assertEquals(listOf(arm.pid), arm.blocked())") &&
+                comparison.contains("assertEquals(mapOf(arm.pid to true), arm.barrier.activeBackendStates())") &&
                 comparison.indexOf("switch()") in 0 until comparison.indexOf("timeout = 30.seconds") &&
+                comparison.contains("System.nanoTime() - started <= deadlineNanos") &&
+                comparison.contains("invalidObservation = true") &&
                 comparison.indexOf("matched_observation=true") in 0 until comparison.indexOf("cancelControlIfStillBlocked(") &&
-                comparison.contains("for (index in 2..3)") &&
-                comparison.contains("pluginStoppedDuringObservation = sampled.take(2).all { it.isEmpty() }") &&
-                comparison.contains("if (!pluginStoppedDuringObservation || active[0].isNotEmpty() || active[1].isNotEmpty())") &&
-                comparison.contains("timeout ?: IllegalStateException") &&
-                comparison.contains("val live = arm.active()") &&
+                comparison.indexOf("automatic_outcome=") in 0 until comparison.indexOf("cancelControlIfStillBlocked(") &&
+                comparison.contains("if (outcome == CloseOutcome.BOTH_LINGERING) listOf(0, 2, 3) else listOf(2, 3)") &&
+                comparison.contains("if (index == 0) \"matched_plugin_default\" else \"stock_native\"") &&
+                comparison.contains("states[index] == CloseState.ORIGINAL_BLOCKED") &&
+                comparison.contains("closeState(arm.pid, live) == CloseState.ORIGINAL_BLOCKED") &&
                 comparison.contains("primary.addSuppressed(cleanup)") &&
-                comparison.contains("failure?.let { throw it }"),
+                comparison.contains("failure?.let { throw it }") &&
+                comparison.contains("no fixture query may survive lock release") &&
+                comparison.contains("verifyCloseOutcomeControls()") &&
+                shared.contains("combinations=81 admitted=3") &&
+                shared.contains("checked != CloseState.STOPPED || stockChecked != CloseState.STOPPED") &&
+                shared.contains("active == mapOf(pid to true)") &&
+                probeFixture.contains("pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ? AND state = 'active'") &&
+                probeFixture.contains("pg_backend_pid() = ANY(pg_blocking_pids(pid))"),
         )
         val schemaMethod = shared.substringAfter("fun registeredActionSwitchesSchemasOnSameBackendConnection()")
             .substringBefore("@Test")

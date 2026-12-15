@@ -182,14 +182,16 @@ termination: approve an exact native PostgreSQL SELECT whose projection advances
 independent sequence only after an advisory lock is acquired. A separate connection
 holds the lock; pg_stat_activity and pg_blocking_pids must identify exactly one native
 backend waiting on that holder, with the sequence still untouched. Keep the lock held
-through the existing normal same-window project switch, require the old query to become
-inactive and the sequence to remain unchanged, then repeat the negative server check
+through the existing normal same-window project switch, record the original backend's
+automatic termination or continued blocking, and require the sequence to remain unchanged.
+After the matched observation and any admitted fixture-only cleanup, repeat the negative server check
 after normal IDE shutdown and execute the exact SQL as a JDBC positive control. No new
 IDE launch or named JUnit case; no forced-exit PASS. This is a bounded in-flight query
 termination test, not proof of automatic SDK document/history editor disposal after
 pre-dispatch invalidation, universal native cancellation, or schema change inside preflight.
-Actual host behavior must be established by the exact candidate CI. The default
-server-setting native gate remains strict; CI49434077707 observed real project
+Actual host behavior must be established by the exact candidate CI. The original
+experimental default server-setting native gate required unconditional termination;
+CI49434077707 observed real project
 switch and JDBC remote-process termination request, but the server query remained
 active beyond the deadline. PostgreSQL's documented client_connection_check_interval
 may affect disconnect detection during a running query. Before the native case,
@@ -206,11 +208,10 @@ unique advisory lock only if its own session reports the expected setting.
 Both registered-action queries must be independently blocked on distinct holders
 immediately before the same normal switch, and both locks stay held through the
 original 30-second post-switch deadline. Record both actual backend states even
-if either fails. The default datasource is unchanged; both must stop for the
-existing strict gate to pass, with unchanged sentinels and deferred positive
-controls after normal IDE shutdown. No global setting change, harness cancel
-of either plugin native backend, waiver of the default gate, or claim of stock wrapper
-equivalence. CI49451033359 observed the default plugin backend still blocked and
+if either fails. Under the original strict experiment both plugin arms had to stop,
+with unchanged sentinels and deferred positive controls after normal IDE shutdown.
+No global setting change or claim of stock wrapper equivalence.
+CI49451033359 observed the default plugin backend still blocked and
 the checked plugin backend stopped after the same project switch; the strict gate
 remained RED. The matched comparator candidate adds two independently named stock
 Database Tools datasources, each with its own sequence, advisory-lock holder and
@@ -223,14 +224,29 @@ before the same normal switch; collect both plugin and stock states within the
 same bounded window, starting immediately after the old project is confirmed
 closed (before replacement-project indexing, readiness or datasource registration).
 This bounds observation from confirmed close, not the unobserved instant of
-SDK disposal during the open RPC. Stock outcomes are diagnostic: only after recording them
-may the harness cancel an exact still-blocked stock backend for cleanup. No
-explicit cancel of either plugin arm, and both plugin arms must still terminate
-for the strict gate to pass. All four untouched sequences and exact JDBC positive
-controls are required after normal IDE shutdown on a passing run. No additional
-IDE launch or named JUnit case. Four concurrent datasources and the UI driver
-are experiment variables; no runtime parity or defect attribution is claimed
-until the actual packaged-host comparison is observed.
+SDK disposal during the open RPC. [CI49508842267](https://github.com/luceat-lux-vestra/zMyBatis/actions/runs/49508842267)
+observed all four blocked before close: both default backends remained blocked
+and both 1000 ms backends stopped. The original strict default gate was RED.
+Following maintainer approval of bounded stock nonregression, the acceptance
+criterion is now: both checked arms must stop automatically within 30 seconds;
+the plugin default must stop or remain blocked only when its stock default
+counterpart also remains blocked. Any replacement/extra backend, loss of the
+holder-specific wait while active, or sampled restart after termination fails.
+The observation uses per-arm active/blocked snapshots and a monotonic deadline;
+the decision table checks all 81 state combinations (three admitted).
+Only after recording the automatic outcome and unchanged sentinels may fixture
+cleanup cancel an exact still-blocked stock backend, or the plugin default
+backend in the admitted both-lingering case. It must match its original PID,
+unique sequence, advisory lock and holder again; no production cancellation,
+checked-plugin cancellation, datasource default change or SQL re-execution.
+Cleanup is separately logged and cannot contribute to the automatic outcome.
+All four queries must be inactive before lock release, all four sentinels must
+remain untouched through normal IDE shutdown, and all four exact JDBC positive
+controls remain required on a passing run. No additional IDE launch or named
+JUnit case. This is bounded nonregression for the measured PostgreSQL/IDE
+configuration, not a guarantee of universal post-dispatch cancellation, exact
+termination timing, or automatic SDK editor disposal. The prior strict RED
+and default-policy save attribution uncertainty are retained in #592.
 The restart lane also has independent borrowed-editor refusal
 diagnostics for same-text original/independent position and replaced-text
 original position. CI49448151150 confirmed original position lost in both

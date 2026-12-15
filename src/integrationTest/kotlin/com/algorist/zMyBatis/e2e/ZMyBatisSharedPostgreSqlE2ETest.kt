@@ -1316,6 +1316,54 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         }
     }
 
+    private enum class CloseState { STOPPED, ORIGINAL_BLOCKED, INVALID }
+
+    private enum class CloseOutcome { BOTH_STOPPED, PLUGIN_STOPPED, BOTH_LINGERING, REJECTED }
+
+    private fun closeState(pid: Int, active: Map<Int, Boolean>): CloseState = when {
+        active.isEmpty() -> CloseState.STOPPED
+        active == mapOf(pid to true) -> CloseState.ORIGINAL_BLOCKED
+        else -> CloseState.INVALID
+    }
+
+    private fun closeOutcome(states: List<CloseState>): CloseOutcome {
+        require(states.size == 4)
+        val (default, checked, stockDefault, stockChecked) = states
+        return when {
+            CloseState.INVALID in states ||
+                checked != CloseState.STOPPED || stockChecked != CloseState.STOPPED -> CloseOutcome.REJECTED
+            default == CloseState.STOPPED && stockDefault == CloseState.STOPPED -> CloseOutcome.BOTH_STOPPED
+            default == CloseState.STOPPED -> CloseOutcome.PLUGIN_STOPPED
+            stockDefault == CloseState.ORIGINAL_BLOCKED -> CloseOutcome.BOTH_LINGERING
+            else -> CloseOutcome.REJECTED
+        }
+    }
+
+    private fun verifyCloseOutcomeControls() {
+        val stopped = CloseState.STOPPED
+        val blocked = CloseState.ORIGINAL_BLOCKED
+        val invalid = CloseState.INVALID
+        assertEquals(stopped, closeState(17, emptyMap()))
+        assertEquals(blocked, closeState(17, mapOf(17 to true)))
+        assertEquals(invalid, closeState(17, mapOf(17 to false)))
+        assertEquals(invalid, closeState(17, mapOf(18 to true)))
+        assertEquals(invalid, closeState(17, mapOf(17 to true, 18 to true)))
+        // Exhaustive finite decision table: only three of 81 combinations
+        // satisfy the checked-termination and default nonregression contract.
+        val admitted = mapOf(
+            listOf(stopped, stopped, stopped, stopped) to CloseOutcome.BOTH_STOPPED,
+            listOf(stopped, stopped, blocked, stopped) to CloseOutcome.PLUGIN_STOPPED,
+            listOf(blocked, stopped, blocked, stopped) to CloseOutcome.BOTH_LINGERING,
+        )
+        for (a in CloseState.entries) for (b in CloseState.entries) {
+            for (c in CloseState.entries) for (d in CloseState.entries) {
+                val states = listOf(a, b, c, d)
+                assertEquals(admitted[states] ?: CloseOutcome.REJECTED, closeOutcome(states))
+            }
+        }
+        println("ZMYBATIS_592_STOCK_CLOSE decision_controls=verified combinations=81 admitted=3")
+    }
+
     private fun observeCloseComparison(
         default: CloseArm,
         checked: CloseArm,
@@ -1323,62 +1371,80 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         stockChecked: CloseArm,
         switch: () -> Unit,
     ) {
+        verifyCloseOutcomeControls()
         val arms = listOf(default, checked, stockDefault, stockChecked)
         assertEquals(4, arms.map { it.pid }.toSet().size)
         arms.forEach { arm ->
-            assertEquals(listOf(arm.pid), arm.active())
-            assertEquals(listOf(arm.pid), arm.blocked())
+            assertEquals(mapOf(arm.pid to true), arm.barrier.activeBackendStates())
             arm.probe.assertNotExecuted()
         }
         println("ZMYBATIS_592_PROJECT_CLOSE paired_native_queries=blocked checked_interval_ms=1000 server_sentinels=unchanged")
         println("ZMYBATIS_592_STOCK_CLOSE four_native_queries=blocked intervals=0,1000 server_sentinels=unchanged")
-        // All four locks stay held during the same normal project switch and
-        // the same observation window. No explicit cancel before observation.
+        // Retain the same normal close and 30-second observation window.
+        // No explicit cancellation until the observed outcome is frozen.
         switch()
-        var timeout: WaitForException? = null
-        var pluginStoppedDuringObservation = false
+        val started = System.nanoTime()
+        val deadlineNanos = 30.seconds.inWholeNanoseconds
+        var observed: List<Map<Int, Boolean>>? = null
+        val stoppedSeen = BooleanArray(arms.size)
+        var invalidObservation = false
         try {
-            waitFor("old native queries no longer active while independent locks remain held", timeout = 30.seconds) {
-                // Sample every arm even if an earlier arm remains active.
-                val sampled = arms.map { it.active() }
-                pluginStoppedDuringObservation = sampled.take(2).all { it.isEmpty() }
-                sampled.all { it.isEmpty() }
+            waitFor("matched old native queries while independent locks remain held", timeout = 30.seconds) {
+                val sampled = arms.map { it.barrier.activeBackendStates() }
+                val states = sampled.mapIndexed { index, active -> closeState(arms[index].pid, active) }
+                // Do not admit a new/restarted backend or an unblocked query.
+                states.forEachIndexed { index, state ->
+                    if (state == CloseState.INVALID || (stoppedSeen[index] && state != CloseState.STOPPED)) {
+                        invalidObservation = true
+                    }
+                    if (state == CloseState.STOPPED) stoppedSeen[index] = true
+                }
+                if (System.nanoTime() - started <= deadlineNanos) observed = sampled
+                invalidObservation || states.all { it == CloseState.STOPPED }
             }
-        } catch (failure: WaitForException) {
-            timeout = failure
+        } catch (_: WaitForException) {
+            // A still-blocked default control is an observation, not success
+            // or failure until the matched decision table evaluates it.
         }
-        val active = arms.map { it.active() }
-        val waiting = arms.map { it.blocked() }
-        fun flags(index: Int, name: String) =
-            "${name}_original_active=${arms[index].pid in active[index]} " +
-                "${name}_original_blocked=${arms[index].pid in waiting[index]} " +
-                "${name}_active_count=${active[index].size}"
+        val snapshot = checkNotNull(observed) { "no complete observation within the close deadline" }
+        val states = snapshot.mapIndexed { index, active -> closeState(arms[index].pid, active) }
+        val outcome = if (invalidObservation) CloseOutcome.REJECTED else closeOutcome(states)
+        fun flags(index: Int, name: String): String {
+            val active = snapshot[index]
+            return "${name}_original_active=${arms[index].pid in active} " +
+                "${name}_original_blocked=${active[arms[index].pid] == true} " +
+                "${name}_active_count=${active.size}"
+        }
         println("ZMYBATIS_592_PROJECT_CLOSE paired_observation=true " +
             flags(0, "default") + " " + flags(1, "checked") + " sdk_editor_disposal=unverified")
         println("ZMYBATIS_592_STOCK_CLOSE matched_observation=true " +
             flags(2, "stock_default") + " " + flags(3, "stock_checked") +
             " sdk_editor_disposal=unverified")
         arms.forEach { it.probe.assertNotExecuted() }
+        println("ZMYBATIS_592_STOCK_CLOSE automatic_outcome=$outcome invalid_observation=$invalidObservation")
 
-        // Only the diagnostic stock controls may be explicitly canceled, and
-        // only after recording the matched outcome. The original plugin gate
-        // still requires automatic termination of BOTH native queries.
-        var failure: Throwable? =
-            if (!pluginStoppedDuringObservation || active[0].isNotEmpty() || active[1].isNotEmpty()) {
-                timeout ?: IllegalStateException("plugin native query remained active after project close")
-            } else {
-                null
-            }
-        for (index in 2..3) {
+        // This is strictly fixture cleanup, never a product cancellation
+        // path or an input to the automatic-outcome decision. The plugin
+        // default arm is eligible only for the admitted both-lingering case.
+        var failure: Throwable? = if (outcome == CloseOutcome.REJECTED) {
+            IllegalStateException("project-close native nonregression failed: $states invalid=$invalidObservation")
+        } else {
+            null
+        }
+        val cleanupIndices = if (outcome == CloseOutcome.BOTH_LINGERING) listOf(0, 2, 3) else listOf(2, 3)
+        for (index in cleanupIndices) {
             val arm = arms[index]
             try {
-                // The recorded snapshot is evidence, not cleanup authority.
-                // The SQL cancel additionally rechecks the exact PID/lock/sequence.
-                val live = arm.active()
+                val live = arm.barrier.activeBackendStates()
                 if (live.isNotEmpty()) {
-                    assertEquals(listOf(arm.pid), live, "stock control must not replace its backend")
-                    arm.barrier.cancelControlIfStillBlocked(arm.pid, "stock_native")
-                    waitFor("observed stock control stops after diagnostic cleanup", timeout = 10.seconds) {
+                    check(states[index] == CloseState.ORIGINAL_BLOCKED &&
+                        closeState(arm.pid, live) == CloseState.ORIGINAL_BLOCKED) {
+                        "cleanup requires the observed original backend blocked by its exact fixture holder"
+                    }
+                    arm.probe.assertNotExecuted()
+                    val control = if (index == 0) "matched_plugin_default" else "stock_native"
+                    arm.barrier.cancelControlIfStillBlocked(arm.pid, control)
+                    waitFor("observed native fixture query stops after diagnostic cleanup", timeout = 10.seconds) {
                         arm.active().isEmpty()
                     }
                 }
@@ -1393,7 +1459,13 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             }
         }
         failure?.let { throw it }
-        println("ZMYBATIS_592_PROJECT_CLOSE old_project_closed=true native_queries_active=false server_sentinels=unchanged sdk_editor_disposal=unverified")
+        arms.forEach { arm ->
+            assertTrue(arm.active().isEmpty(), "no fixture query may survive lock release")
+            arm.probe.assertNotExecuted()
+        }
+        println("ZMYBATIS_592_PROJECT_CLOSE old_project_closed=true native_nonregression=verified " +
+            "automatic_outcome=$outcome fixture_cleanup_complete=true native_queries_active=false " +
+            "server_sentinels=unchanged sdk_editor_disposal=unverified")
     }
 
     /**

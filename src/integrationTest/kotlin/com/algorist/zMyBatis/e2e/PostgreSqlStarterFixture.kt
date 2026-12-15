@@ -390,28 +390,30 @@ internal class PostgreSqlExecutionProbe private constructor(
         private val connection: Connection,
         private val sequence: String,
     ) {
-        private fun backendPids(blockedByHolder: Boolean): List<Int> {
-            val blocker = if (blockedByHolder) {
-                " AND wait_event_type = 'Lock' AND wait_event = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
-            } else ""
-            val sql = "SELECT pid FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active'" +
-                " AND strpos(query, ?) > 0 AND strpos(query, 'pg_advisory_xact_lock') > 0" + blocker
+        // Read active identities and holder-specific lock state together;
+        // separate queries could misclassify a backend stopping between reads.
+        fun activeBackendStates(): Map<Int, Boolean> {
+            val sql = "SELECT pid, COALESCE(wait_event_type = 'Lock' AND wait_event = 'advisory'" +
+                " AND pg_backend_pid() = ANY(pg_blocking_pids(pid)), false)" +
+                " FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active'" +
+                " AND strpos(query, ?) > 0 AND strpos(query, 'pg_advisory_xact_lock') > 0"
             return connection.prepareStatement(sql).use { statement ->
                 statement.queryTimeout = 5
                 statement.setString(1, sequence)
                 statement.executeQuery().use { rows ->
-                    buildList { while (rows.next()) add(rows.getInt(1)) }
+                    buildMap { while (rows.next()) put(rows.getInt(1), rows.getBoolean(2)) }
                 }
             }
         }
 
-        fun blockedBackendPids(): List<Int> = backendPids(blockedByHolder = true)
-        fun activeBackendPids(): List<Int> = backendPids(blockedByHolder = false)
+        fun blockedBackendPids(): List<Int> = activeBackendStates().filterValues { it }.keys.toList()
+        fun activeBackendPids(): List<Int> = activeBackendStates().keys.toList()
 
-        // Only for an isolated diagnostic control after its observation, never
-        // for a plugin native query or as evidence of automatic termination.
+        // Fixture-only diagnostic cancellation after the recorded observation.
+        // The plugin default arm is eligible only after matched-stock admission
+        // in observeCloseComparison; never evidence of automatic termination.
         internal fun cancelControlIfStillBlocked(pid: Int, control: String = "jdbc") {
-            check(control == "jdbc" || control == "stock_native")
+            check(control == "jdbc" || control == "stock_native" || control == "matched_plugin_default")
             val sql = "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ? AND state = 'active'" +
                 " AND strpos(query, ?) > 0 AND strpos(query, 'pg_advisory_xact_lock') > 0" +
                 " AND wait_event_type = 'Lock' AND wait_event = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
