@@ -27,6 +27,9 @@ import com.intellij.ide.starter.ci.NoCIServer
 import com.intellij.ide.starter.di.di
 import com.intellij.ide.starter.driver.engine.runIdeWithDriver
 import com.intellij.ide.starter.ide.IDETestContext
+import com.intellij.ide.starter.ide.DefaultIdeDistributionFactory
+import com.intellij.ide.starter.ide.IdeInstaller
+import com.intellij.ide.starter.ide.InstalledIde
 import com.intellij.ide.starter.models.IdeInfo
 import com.intellij.ide.starter.models.TestCase
 import com.intellij.ide.starter.plugins.PluginConfigurator
@@ -277,6 +280,32 @@ class ZMyBatisDataGripStarterDriverE2ETest {
         )
     }
 
+    // Research-only: use the disposable read-only mount of the exact native DataGrip SDK.
+    private fun dataGripReleaseCase(projectDir: Path): TestCase<LocalProjectInfo> {
+        val release = TestCase(IdeInfo.DataGrip, LocalProjectInfo(projectDir)).useRelease(DATAGRIP_RELEASE)
+        val raw = System.getenv("ZMYBATIS_RESEARCH_LOCAL_DATAGRIP") ?: return release
+        val app = Path.of(raw).toRealPath()
+        val isolated = Path.of(requireNotNull(System.getenv("RUNNER_TEMP")))
+            .toRealPath().resolve("native-ide-research")
+        check(app == isolated.resolve("ide") && app.parent == isolated)
+        check(DATAGRIP_RELEASE == "2026.3.0.1")
+        val expectedBuild = "263.7307.336"
+        return release.copy(ideInfo = release.ideInfo.copy(getInstaller = {
+            object : IdeInstaller {
+                override fun install(ideInfo: IdeInfo): Pair<String, InstalledIde> {
+                    val started = System.nanoTime()
+                    check(ideInfo.productCode == "DB" && ideInfo.version == DATAGRIP_RELEASE)
+                    check(Files.readString(app.resolve("build.txt")).trim() == "DB-$expectedBuild")
+                    val ide = DefaultIdeDistributionFactory.installIDE(isolated, ideInfo.executableFileName)
+                    check(ide.installationPath.toRealPath() == app)
+                    check(ide.productCode == "DB" && ide.build == expectedBuild && !ide.isFromSources)
+                    println("ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=DB build=$expectedBuild elapsed_ms=${(System.nanoTime() - started) / 1_000_000}")
+                    return expectedBuild to ide
+                }
+            }
+        }))
+    }
+
     private fun dataGripStarterContext(
         testName: String,
         projectDir: Path,
@@ -288,7 +317,7 @@ class ZMyBatisDataGripStarterDriverE2ETest {
         val context =
             Starter.newContext(
                 testName,
-                TestCase(IdeInfo.DataGrip, LocalProjectInfo(projectDir)).useRelease(DATAGRIP_RELEASE),
+                dataGripReleaseCase(projectDir),
             ).apply {
                 starterLicense?.let { setLicense(it) }
                 PluginConfigurator(this).installPluginFromPath(pluginArchive)
