@@ -114,7 +114,7 @@ def validate(bundle, key, head):
 def pack(root, home, bundle, key, head):
     total = count = entries = 0
 
-    def source_entries(directory, names, ignore_bookkeeping=False):
+    def source_entries(directory, names, ignore_bookkeeping=False, layout_only=False):
         nonlocal entries
         ignored = set(shutil.ignore_patterns("*.lock", "gc.properties")(directory, names)) if ignore_bookkeeping else set()
         for name in names:
@@ -123,6 +123,8 @@ def pack(root, home, bundle, key, head):
             entry = Path(directory) / name
             if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
                 raise UnsupportedSeed("unsupported source entry")
+            if layout_only and (not entry.is_file() or entry.suffix != ".json"):
+                raise UnsupportedSeed("unsupported layout entry")
             entries += 1
             if entries > 2 * MAX_FILES:
                 raise BundleTooLarge("too many source entries")
@@ -141,18 +143,29 @@ def pack(root, home, bundle, key, head):
     # remains a distinct optional skip. Final inventory independently validates.
     bundle.mkdir()
     (bundle / "metadata").mkdir()
-    for p in sorted((home / "caches/modules-2").iterdir()):
+    modules = home / "caches/modules-2"
+    layout = root / ".intellijPlatform/ides/layoutIndex"
+    if home.resolve() != home or any(p.is_symlink() or not p.is_dir()
+                                    for p in (home, modules.parent, modules)):
+        raise UnsupportedSeed("invalid Gradle source path")
+    if any(p.is_symlink() or not p.is_dir()
+           for p in (layout, layout.parent, layout.parent.parent)):
+        raise UnsupportedSeed("invalid source layout")
+    for p in sorted(modules.iterdir()):
         if METADATA.fullmatch(p.name):
             if p.is_symlink() or not p.is_dir():
                 raise UnsupportedSeed("invalid source metadata")
             shutil.copytree(p, bundle / "metadata" / p.name,
                             symlinks=True, copy_function=bounded_copy,
                             ignore=lambda directory, names: source_entries(directory, names, True))
-    layout = root / ".intellijPlatform/ides/layoutIndex"
-    if any(p.is_symlink() for p in (layout, layout.parent, layout.parent.parent)):
-        raise UnsupportedSeed("invalid source layout")
+    if count == 0:
+        raise UnsupportedSeed("empty metadata source")
+    metadata_count = count
     shutil.copytree(layout, bundle / "layoutIndex", symlinks=True,
-                    copy_function=bounded_copy, ignore=source_entries)
+                    copy_function=bounded_copy,
+                    ignore=lambda directory, names: source_entries(directory, names, layout_only=True))
+    if count == metadata_count:
+        raise UnsupportedSeed("empty layout source")
     (bundle / "manifest.json").write_text(json.dumps({"key": key, "head": head, "files": files(bundle)}, sort_keys=True))
     validate(bundle, key, head)
 
@@ -329,6 +342,34 @@ def self_test():
                 raise AssertionError("symlink source accepted")
             finally:
                 link.unlink()
+        for source_home in (linked_home, blocked_home, t / "absent-home"):
+            try:
+                pack(root, source_home, t / ("source-" + source_home.name), key, head)
+            except UnsupportedSeed:
+                pass
+            else:
+                raise AssertionError("incompatible source home accepted")
+        for entry in (layout / "unexpected.txt", layout / "nested"):
+            if entry.suffix:
+                entry.write_text("unexpected")
+            else:
+                entry.mkdir()
+            try:
+                pack(root, home, t / ("source-" + entry.name), key, head)
+            except UnsupportedSeed:
+                pass
+            else:
+                raise AssertionError("unsupported layout accepted")
+            finally:
+                entry.rmdir() if entry.is_dir() else entry.unlink()
+        (layout / "IU.json").unlink()
+        try:
+            pack(root, home, t / "empty-layout", key, head)
+        except UnsupportedSeed:
+            pass
+        else:
+            raise AssertionError("empty layout accepted")
+        (layout / "IU.json").write_text("{}")
         for path in ("gradle/libs.versions.toml", "buildSrc/src/main/Foo.kt",
                      "build-logic/build.gradle.kts", "sub/build.gradle", "sub/gradle.lockfile",
                      "gradlew", ".github/scripts/e2e-metadata.init.gradle",
