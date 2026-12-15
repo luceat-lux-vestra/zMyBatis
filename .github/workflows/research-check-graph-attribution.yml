@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -33,7 +33,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "3f037b2b2c3aa5280c06f4fd9cd1d87a2a828689"
+          base=3f037b2b2c3aa5280c06f4fd9cd1d87a2a828689
+          git merge-base --is-ancestor "$base" HEAD
+          test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/research-check-graph-attribution.yml"
           test -z "$(git status --porcelain)"
           unset ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME
           out="$RUNNER_TEMP/check-graph-attribution"
@@ -42,9 +44,9 @@ jobs:
           trap 'cp "$out/original.gradle.kts" build.gradle.kts' EXIT
           cat > "$out/graph.init.gradle" <<'GRADLE'
           gradle.taskGraph.whenReady { graph ->
-              graph.allTasks.sort { it.path }.each { task ->
+              graph.allTasks.toList().sort(false) { it.path }.each { task ->
                   println("RESEARCH_GRAPH_NODE " + task.path)
-                  graph.getDependencies(task).sort { it.path }.each { dependency ->
+                  graph.getDependencies(task).toList().sort(false) { it.path }.each { dependency ->
                       println("RESEARCH_GRAPH_EDGE " + task.path + " " + dependency.path)
                   }
               }
@@ -67,7 +69,7 @@ jobs:
               p.write_text(source.replace(anchor, anchor + addition))
           PY
             ./gradlew --init-script "$out/graph.init.gradle" \
-              --dry-run --no-configuration-cache --console=plain \
+              --dry-run --no-configuration-cache --console=plain --stacktrace \
               check :core:check :mybatis-engine:check 2>&1 | tee "$out/$arm.log"
             grep '^RESEARCH_GRAPH_NODE ' "$out/$arm.log" | sort -u > "$out/$arm.nodes"
             grep '^RESEARCH_GRAPH_EDGE ' "$out/$arm.log" | sort -u > "$out/$arm.edges"
