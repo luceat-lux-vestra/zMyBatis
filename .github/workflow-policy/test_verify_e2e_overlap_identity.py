@@ -1,5 +1,8 @@
 """Positive and negative controls for the independent early-consumer identity gate."""
 import hashlib
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -93,6 +96,19 @@ class E2EOverlapIdentityTest(unittest.TestCase):
                     verify_gate(self.identities, self.env)
         self.write(self.lane_paths[name], self.lane_fields[name])
         verify_gate(self.identities, self.env)
+
+    def test_cli_reports_safe_lane_and_field_without_value(self):
+        lane = "e2e-artifact-identity-restart"
+        untrusted = "UNTRUSTED-MANIFEST-VALUE"
+        self.write(self.lane_paths[lane], {**self.lane_fields[lane], "plugin_sha256": untrusted})
+        script = Path(__file__).with_name("verify_e2e_overlap_identity.py")
+        result = subprocess.run(
+            [sys.executable, str(script), "gate", str(self.identities)],
+            env={**os.environ, **self.env}, capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{lane}: mismatch in plugin_sha256", result.stderr)
+        self.assertNotIn(untrusted, result.stdout + result.stderr)
 
     def test_reject_duplicate_and_missing_lane_fields(self):
         name = "e2e-artifact-identity-ordinary"

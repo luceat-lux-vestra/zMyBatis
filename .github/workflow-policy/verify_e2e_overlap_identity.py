@@ -60,6 +60,10 @@ def consume(root: Path, java_target: str, env: dict[str, str]) -> dict[str, str]
     }
 
 
+class LaneIdentityError(ValueError):
+    """Only constructed from fixed verifier lane/field names and reasons."""
+
+
 LANES = {
     "e2e-artifact-identity-ordinary": ("e2e-artifact-manifest.txt", "IDEA", "ordinary"),
     "e2e-artifact-identity-restart": ("e2e-artifact-manifest.txt", "IDEA", "restart"),
@@ -91,18 +95,26 @@ def verify_gate(root: Path, env: dict[str, str]) -> None:
     archive_names: set[str] = set()
     for name, (filename, host, lane) in LANES.items():
         directory = root / name
-        require(directory.is_dir() and not directory.is_symlink(), "invalid lane directory")
-        require({p.name for p in directory.iterdir()} == {filename}, "invalid lane contents")
-        fields = read_fields(directory / filename)
+        def lane_require(condition: bool, reason: str) -> None:
+            if not condition:
+                raise LaneIdentityError(f"{name}: {reason}")
+
+        lane_require(directory.is_dir() and not directory.is_symlink(), "invalid lane directory")
+        lane_require({p.name for p in directory.iterdir()} == {filename}, "invalid lane contents")
+        try:
+            fields = read_fields(directory / filename)
+        except (ValueError, OSError, UnicodeError):
+            raise LaneIdentityError(f"{name}: invalid identity manifest") from None
         observed = {**common, "host": host}
         if lane is not None:
             observed["idea_lane"] = lane
-        require(set(fields) == set(observed) | {"ide_release", "plugin_artifact"}, "unexpected identity fields")
-        require(all(fields[key] == value for key, value in observed.items()), "lane identity mismatch")
-        require(bool(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", fields["ide_release"])), "invalid IDE release")
+        lane_require(set(fields) == set(observed) | {"ide_release", "plugin_artifact"}, "unexpected identity fields")
+        for key, value in observed.items():
+            lane_require(fields[key] == value, f"mismatch in {key}")
+        lane_require(bool(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", fields["ide_release"])), "invalid ide_release")
         artifact = fields["plugin_artifact"]
-        require(Path(artifact).name == artifact and artifact.endswith(f"-{common['candidate_version']}.zip"),
-                "invalid candidate filename")
+        lane_require(Path(artifact).name == artifact and artifact.endswith(f"-{common['candidate_version']}.zip"),
+                     "invalid plugin_artifact")
         archive_names.add(artifact)
     require(len(archive_names) == 1, "lanes disagree on candidate ZIP filename")
 
@@ -121,6 +133,9 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
+    except LaneIdentityError as exc:
+        # This exception contains only verifier-owned constants, never manifest values.
+        raise SystemExit(f"E2E overlap identity rejected: {exc}") from None
     except (ValueError, KeyError, OSError, UnicodeError) as exc:
         # Manifest content is untrusted; do not echo arbitrary values into workflow logs.
         raise SystemExit(f"E2E overlap identity rejected: {type(exc).__name__}") from None

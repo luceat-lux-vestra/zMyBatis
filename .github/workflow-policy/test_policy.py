@@ -504,7 +504,7 @@ jobs:
     expect("E2E starts independently of Build; only Merge Gate accepts the independent artifact identity",
            "needs: [ prScope, javaLts ]" in starter_job
            and "needs.build.outputs" not in starter_job
-           and e2e_source.count("source .github/scripts/resolve-e2e-candidate.sh") == 2
+           and e2e_source.count("source .github/scripts/resolve-e2e-candidate.sh 600") == 2
            and e2e_source.index("Prepare independent E2E tasks") < e2e_source.index("Resolve exact validation candidate")
            and e2e_source.index("Prepare independent DataGrip E2E tasks") < e2e_source.rindex("Resolve exact validation candidate")
            and build_source.index('exit "$failed"') < build_source.index("verify_e2e_overlap_identity.py gate")
@@ -529,21 +529,26 @@ jobs:
                "candidate_sha256: ${{ steps.artifact.outputs.candidate_sha256 }}",
            ))
            and all(fragment in e2e_source for fragment in (
-               'source .github/scripts/resolve-e2e-candidate.sh',
+               'source .github/scripts/resolve-e2e-candidate.sh 600',
                'echo "candidate_artifact_id=$candidate_artifact_id"',
                'echo "workflow_run_id=$GITHUB_RUN_ID"',
-               'echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256"',
-               'echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact"',
-               'echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version"',
-               '} >> "$GITHUB_ENV"',
            ))
+           and e2e_source.count(
+               '          {\n'
+               '            echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact"\n'
+               '            echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256"\n'
+               '            echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version"\n'
+               '          } >> "$GITHUB_ENV"'
+           ) == 2
+           and e2e_source.count("ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}") == 2
            and all(fragment in (REPO_ROOT / ".github/scripts/resolve-e2e-candidate.sh").read_text(encoding="utf-8")
                    for fragment in (
-                       'gh run download "$GITHUB_RUN_ID"',
+                       'bounded_gh run download "$GITHUB_RUN_ID"',
                        'test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"',
                        'test "$(jq -r \'.[0].id\' <<< "$matches")" = "$candidate_artifact_id"',
                        "verify_e2e_overlap_identity.py consume",
-                       "deadline=$((SECONDS + 600))",
+                       "deadline=$((SECONDS + budget))",
+                       'timeout --signal=KILL "${remaining}s" gh "$@"',
                    ))
            and 'System.getenv("ZMYBATIS_E2E_PLUGIN_ARCHIVE")' in idea_fixture_source
            and "PluginConfigurator(this).installPluginFromPath(pluginArchive)" in idea_fixture_source

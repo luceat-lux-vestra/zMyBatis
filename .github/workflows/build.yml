@@ -80,7 +80,7 @@ jobs:
                 while IFS= read -r -d '' file; do
                   case "$file" in
                     README.md|CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
-                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh|.github/scripts/verify-candidate-archive.init.gradle|.github/workflow-policy/verify_candidate_archive.py|.github/scripts/resolve-e2e-candidate.sh|.github/workflow-policy/verify_e2e_overlap_identity.py|.github/workflow-policy/test_verify_e2e_overlap_identity.py|.github/workflow-policy/verify_runtime_test_results.py)
+                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh|.github/scripts/verify-candidate-archive.init.gradle|.github/workflow-policy/verify_candidate_archive.py|.github/scripts/resolve-e2e-candidate.sh|.github/workflow-policy/verify_e2e_overlap_identity.py|.github/workflow-policy/test_verify_e2e_overlap_identity.py|.github/workflow-policy/test_resolve_e2e_candidate.py|.github/workflow-policy/verify_runtime_test_results.py)
                       docs_only=false; extended_required=true ;;
                     .github/*) docs_only=false ;;
                     *) docs_only=false; extended_required=true ;;
@@ -612,6 +612,7 @@ jobs:
           python3 .github/workflow-policy/test_governance_contract.py
           python3 .github/workflow-policy/test_verify_candidate_archive.py
           python3 .github/workflow-policy/test_verify_e2e_overlap_identity.py
+          python3 .github/workflow-policy/test_resolve_e2e_candidate.py
 
   dependencyReview:
     name: Dependency Review

@@ -8,31 +8,59 @@ name="zmybatis-validation-candidate-$EXPECTED_HEAD_SHA"
 candidate_dir="$RUNNER_TEMP/zmybatis-validation-candidate"
 mkdir "$candidate_dir"
 
+# A shorter explicit budget is useful for deterministic regression controls.
+# Canonical workflows always pass 600; no environment-controlled extension.
+budget="${1:-600}"
+[[ "$budget" =~ ^[1-9][0-9]{0,2}$ ]]
+test "$budget" -le 600
+deadline=$((SECONDS + budget))
+bounded_gh() {
+  local remaining=$((deadline - SECONDS))
+  if [ "$remaining" -le 0 ]; then
+    echo "::error::Timed out waiting for the exact Build artifact" >&2
+    return 1
+  fi
+  if ! timeout --signal=KILL "${remaining}s" gh "$@"; then
+    echo "::error::Candidate rendezvous GitHub request failed or timed out" >&2
+    return 1
+  fi
+}
+
 lookup_candidate() {
-  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+  bounded_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
     jq -sc --arg name "$name" '[.[].artifacts[] | select(.name == $name and .expired == false)]'
 }
 
-deadline=$((SECONDS + 600))
 while :; do
   matches="$(lookup_candidate)"
   count="$(jq 'length' <<< "$matches")"
   test "$count" -le 1
   if [ "$count" -eq 1 ]; then break; fi
-  jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" | jq -sc '[.[].jobs[] | select(.name == "Build")]')"
+  jobs="$(bounded_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" | jq -sc '[.[].jobs[] | select(.name == "Build")]')"
   if jq -e 'any(.[]; .status == "completed")' <<< "$jobs" >/dev/null; then
-    echo "::error::Build completed without publishing its exact candidate"
-    exit 1
+    # The upload can become visible between the artifact and job-status calls.
+    matches="$(lookup_candidate)"
+    count="$(jq 'length' <<< "$matches")"
+    test "$count" -le 1
+    if [ "$count" -eq 1 ]; then break; fi
+    if jq -e 'any(.[]; .status == "completed" and .conclusion != "success")' <<< "$jobs" >/dev/null; then
+      echo "::error::Build failed without publishing its exact candidate"
+      exit 1
+    fi
+    # A successful Build can precede artifact-list consistency. Keep polling.
   fi
-  if [ "$SECONDS" -ge "$deadline" ]; then
+  # An absent current-attempt Build can mean either a lane-only retry or a
+  # not-yet-scheduled Build. Do not reject the latter based on an older attempt.
+  remaining=$((deadline - SECONDS))
+  if [ "$remaining" -le 0 ]; then
     echo "::error::Timed out waiting for the exact Build artifact"
     exit 1
   fi
-  sleep 5
+  if [ "$remaining" -lt 5 ]; then sleep "$remaining"; else sleep 5; fi
 done
 candidate_artifact_id="$(jq -r '.[0].id' <<< "$matches")"
 [[ "$candidate_artifact_id" =~ ^[1-9][0-9]*$ ]]
-gh run download "$GITHUB_RUN_ID" \
+bounded_gh run download "$GITHUB_RUN_ID" \
   --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$candidate_dir"
 matches="$(lookup_candidate)"
 test "$(jq 'length' <<< "$matches")" -eq 1
