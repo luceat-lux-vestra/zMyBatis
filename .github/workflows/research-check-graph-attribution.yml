@@ -1,12 +1,13 @@
 # lifecycle-owner: zMyBatis #596 / engineering-governance #52
-# lifecycle-retire: after matched check qualification and disposition
-name: Research check matched DSL and conditional driver
+# lifecycle-retire: after trusted metadata check reuse disposition
+name: Research check trusted metadata reuse
 on:
   push:
     branches: [exp/596-check-graph-attribution]
     paths: ['.github/workflows/research-check-graph-attribution.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   javaLts:
     uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
@@ -16,14 +17,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [baseline, pruned, pruned-lazy]
+        arm: [baseline, metadata]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 0
+          ref: 39261cd979c2b5874b7c7f8eebf27ea9e35929f7
+          fetch-depth: 1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -32,68 +34,55 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
-      - name: Run actual native check with identical flags
+      - name: Run native check with exact trusted-main source
         shell: bash
         env:
           ARM: ${{ matrix.arm }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          base=3f037b2b2c3aa5280c06f4fd9cd1d87a2a828689
-          git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/research-check-graph-attribution.yml"
+          test "$(git rev-parse HEAD)" = "39261cd979c2b5874b7c7f8eebf27ea9e35929f7"
           test -z "$(git status --porcelain)"
           unset ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME
-          case "$ARM" in baseline|pruned|pruned-lazy) ;; *) exit 1 ;; esac
+          case "$ARM" in baseline|metadata) ;; *) exit 1 ;; esac
           out="$RUNNER_TEMP/check-parity"
           mkdir -p "$out"
-          cp build.gradle.kts "$out/original.gradle.kts"
-          trap 'cp "$out/original.gradle.kts" build.gradle.kts' EXIT
-          # Default UI source eligibility must hold, not be assumed.
-          git ls-files 'src/testUi/**' > "$out/default-ui-sources.txt"
-          test ! -s "$out/default-ui-sources.txt"
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("build.gradle.kts")
-          source = p.read_text()
-          def replace(old, new):
-              global source
-              assert source.count(old) == 1, old
-              source = source.replace(old, new)
-          # Every arm uses byte-identical Kotlin DSL source. Runtime inputs alone
-          # select the research arm; configuration cache tracks environment inputs.
-          replace('val postgresMaterializationDriverJarPath: String = postgresMaterializationDriverClasspath',
-                  '''val researchCheckArm = providers.environmentVariable("ARM").get()
-          val researchPgEnabled = providers.environmentVariable("ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME").orNull == "1"
-          val postgresMaterializationDriverJarPath: String? =
-              if (researchCheckArm == "pruned-lazy" && !researchPgEnabled) null
-              else postgresMaterializationDriverClasspath''')
-          replace('        systemProperty("zmybatis.postgresql.materialization.driverJar", postgresMaterializationDriverJarPath)',
-                  '''        postgresMaterializationDriverJarPath?.let {
-                      systemProperty("zmybatis.postgresql.materialization.driverJar", it)
-                  }''')
-          replace('            disabledForTestTasks.add("dataGripIntegrationTest")',
-                  '''            disabledForTestTasks.add("dataGripIntegrationTest")
-                      if (researchCheckArm != "baseline") {
-                          disabledForTestTasks.add("testUi")
-                          if (!researchPgEnabled) {
-                              disabledForTestTasks.add("postgresMaterializationRuntimeTest")
-                          }
-                      }''')
-          p.write_text(source)
-          PY
-          echo "RESEARCH_CHECK_SCRIPT_SHA256=$(sha256sum build.gradle.kts | cut -d' ' -f1)"
-          git diff -- build.gradle.kts > "$out/build-script.patch"
           java -version
           nproc
           free -m
+          echo "RESEARCH_CHECK_SCRIPT_SHA256=$(sha256sum build.gradle.kts | cut -d' ' -f1)"
           test ! -d build/test-results
           test ! -d core/build/test-results
           test ! -d mybatis-engine/build/test-results
           start=$(python3 -c 'import time; print(time.monotonic_ns())')
+          if [ "$ARM" = metadata ]; then
+            # Use the exact merged helper functions without spoofing a pull_request
+            # event or changing production scope. Research branch is read-only.
+            python3 - <<'PY' | tee "$out/restore.log"
+          import os, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, ".github/workflow-policy")
+          import e2e_metadata_cache as cache
+          assert os.environ["GITHUB_REPOSITORY"] == cache.REPO
+          assert os.environ["GITHUB_EVENT_NAME"] == "push"
+          assert os.environ["GITHUB_REF"] == "refs/heads/exp/596-check-graph-attribution"
+          root = Path.cwd().resolve()
+          home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle"))).absolute()
+          key = cache.input_key(root, home)
+          print("RESEARCH_SEED_KEY=" + key, flush=True)
+          assert key == "e2e-metadata-v1-30f7fa450becc9b03010ad9a8b60b09159772c34dd17b3a246ec109eb95d801e", "exact producer key mismatch"
+          with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
+              bundle, run = cache.find_bundle(key, Path(temp))
+              assert bundle is not None and run == 49614560555, ("no exact producer seed", run)
+              assert cache.install(root, home, bundle), "incompatible destination"
+              print(f"RESEARCH_CHECK_METADATA_HIT run={run} key={key}", flush=True)
+          PY
+          fi
+          restored=$(python3 -c 'import time; print(time.monotonic_ns())')
+          echo "RESEARCH_CHECK_RESTORE_ELAPSED arm=$ARM elapsed_ms=$(((restored-start)/1000000))"
           ./gradlew --info --console=plain check :core:check :mybatis-engine:check 2>&1 | tee "$out/check.log"
           finish=$(python3 -c 'import time; print(time.monotonic_ns())')
-          echo "RESEARCH_CHECK_ELAPSED arm=$ARM elapsed_ms=$(((finish-start)/1000000))"
+          echo "RESEARCH_CHECK_ELAPSED arm=$ARM elapsed_ms=$(((finish-start)/1000000)) gradle_ms=$(((finish-restored)/1000000))"
           if grep -E 'AsyncLog\.log|Worker exited due to exception|TestLoggerAssertionError|IllegalStateException: Check failed' "$out/check.log"; then
             echo "::error::Hidden IntelliJ test-harness failure detected"
             exit 1
@@ -101,15 +90,8 @@ jobs:
           for task in :verifyStarterSecurityGraph :javaParserIndexTest :kotlinBoundaryTest :test :core:test :mybatis-engine:test :koverXmlReport :koverVerify; do
             grep -E "^> Task $task( |$)" "$out/check.log"
           done
-          if [ "$ARM" = baseline ]; then
-            grep -Fx '> Task :testUi NO-SOURCE' "$out/check.log"
-            grep -Fx '> Task :postgresMaterializationRuntimeTest SKIPPED' "$out/check.log"
-          else
-            if grep -E '^> Task :(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox|testUi|postgresMaterializationRuntimeTest|prepareSandbox_postgresMaterializationRuntimeTest)( |$)' "$out/check.log"; then
-              echo "::error::Unexpected task in pruned graph"
-              exit 1
-            fi
-          fi
+          grep -Fx '> Task :testUi NO-SOURCE' "$out/check.log"
+          grep -Fx '> Task :postgresMaterializationRuntimeTest SKIPPED' "$out/check.log"
           python3 - "$out" <<'PY'
           from pathlib import Path
           import collections, hashlib, json, sys
@@ -153,41 +135,6 @@ jobs:
           (out / "coverage.xml").write_bytes(report.read_bytes())
           print("RESEARCH_CHECK_LOCAL_PROOF=PASS")
           PY
-          # Native PG proof is outside the timed comparison. Same candidate source,
-          # service-enabled environment must invalidate prior configuration as needed.
-          if [ "$ARM" = pruned-lazy ]; then
-            trap 'docker rm -f research-check-pg >/dev/null 2>&1 || true; cp "$out/original.gradle.kts" build.gradle.kts' EXIT
-            docker run --detach --rm --name research-check-pg \
-              -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
-              -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:5432:5432 \
-              postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa
-            ready=0
-            for attempt in $(seq 1 60); do
-              if docker exec research-check-pg psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx 1; then
-                ready=1
-                break
-              fi
-              sleep 1
-            done
-            test "$ready" = 1
-            rm -rf build/test-results/postgresMaterializationRuntimeTest
-            ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME=1 ./gradlew --console=plain postgresMaterializationRuntimeTest --rerun 2>&1 | tee "$out/pg.log"
-            if grep -E 'AsyncLog\.log|Worker exited due to exception|TestLoggerAssertionError|IllegalStateException: Check failed' "$out/pg.log"; then
-              exit 1
-            fi
-            python3 - <<'PY'
-          import sys
-          from pathlib import Path
-          sys.path.insert(0, ".github/workflow-policy")
-          from verify_runtime_test_results import verify, NATIVE
-          count = verify(Path("build/test-results/postgresMaterializationRuntimeTest"), NATIVE, check_output=True)
-          assert count == 3, count
-          print("RESEARCH_CHECK_NATIVE_PG=PASS cases=3")
-          PY
-            cp -r build/test-results/postgresMaterializationRuntimeTest "$out/"
-            docker rm -f research-check-pg
-          fi
-          cp "$out/original.gradle.kts" build.gradle.kts
           git diff --exit-code HEAD --
       - name: Retain exact comparison evidence
         if: ${{ always() }}
