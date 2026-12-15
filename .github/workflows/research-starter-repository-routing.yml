@@ -1,0 +1,146 @@
+# lifecycle-owner: zMyBatis #596 / engineering-governance #52
+# lifecycle-retire: remove after repository routing equivalence and disposition
+# Isolated prep-only study; no product changes, cache writes or required gate.
+name: Research Starter repository routing
+on:
+  push:
+    branches: [exp/596-starter-repository-routing]
+permissions:
+  contents: read
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+  prep:
+    needs: javaLts
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [native, filtered]
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Install identical ARM64 EGL dependencies
+        run: bash .github/scripts/install-arm64-egl.sh
+      - name: Compare cold ordinary preparation
+        env:
+          ROUTE: ${{ matrix.route }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test ! -d .gradle/configuration-cache
+          test ! -d .intellijPlatform
+          out="$RUNNER_TEMP/starter-repository-routing"
+          mkdir -p "$out"
+          if [ "$ROUTE" = filtered ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path("build.gradle.kts")
+          text = p.read_text()
+          old = "    gradlePluginPortal()\n\n    mavenCentral()\n"
+          if text.count(old) != 1:
+              raise SystemExit("Unexpected repository declaration")
+          groups = ("com.jetbrains.intellij.tools", "com.jetbrains.intellij.driver",
+                    "com.jetbrains.intellij.platform", "com.jetbrains.intellij.codeowners",
+                    "com.jetbrains.intellij.pty4j")
+          content = "\n".join(f'            excludeGroup("{group}")' for group in groups)
+          replacement = "\n\n".join(
+              f"    {name} {{\n        content {{\n{content}\n        }}\n    }}"
+              for name in ("gradlePluginPortal", "mavenCentral")) + "\n"
+          p.write_text(text.replace(old, replacement))
+          PY
+            test "$(git diff --name-only)" = build.gradle.kts
+            git diff -- build.gradle.kts | tee "$out/route.patch"
+          else
+            test "$ROUTE" = native
+            git diff --quiet HEAD --
+          fi
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          args=(-Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain)
+          start=$(date +%s%3N)
+          ./gradlew "${args[@]}" --info integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest 2>&1 | tee "$out/prep.log"
+          end=$(date +%s%3N)
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:verifyStarterSecurityGraph outcome=SUCCESS duration_ms=[0-9]+$' "$out/prep.log"
+          for task in compileIntegrationTestKotlin prepareSandbox_integrationTest; do
+            grep -Eq "^ZMYBATIS_E2E_TASK task=:$task outcome=(SUCCESS|FROM_CACHE|UP_TO_DATE) duration_ms=[0-9]+$" "$out/prep.log"
+          done
+          if grep -Eq '^ZMYBATIS_E2E_TASK task=:(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' "$out/prep.log"; then exit 1; fi
+          test ! -d build/distributions
+          (cd build/classes/kotlin/integrationTest && find . -type f -name '*.class' -print0 | sort -z | xargs -0 -r sha256sum) > "$out/classes.sha256"
+          test -s "$out/classes.sha256"
+          echo "RESEARCH_ROUTE_PREP route=$ROUTE elapsed_ms=$((end-start)) class_count=$(wc -l < "$out/classes.sha256") class_manifest=$(sha256sum "$out/classes.sha256" | cut -d' ' -f1)"
+          python3 - "$out/prep.log" <<'PY'
+          import pathlib
+          import sys
+          lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+          print("RESEARCH_ROUTE_REQUESTS " + " ".join(f"{label}={sum(needle in x for x in lines)}" for label, needle in (
+              ("missing", "Resource missing."), ("download", "Downloading https:"),
+              ("metadata", "maven-metadata.xml"), ("evictions", "Cache entries evicted"))))
+          PY
+          # Outside the timed arm, record selected components and external file bytes.
+          cat > "$out/inventory.init.gradle" <<'GROOVY'
+          import java.security.MessageDigest
+          import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+          gradle.afterProject { p ->
+              if (p.path == ':') {
+                  p.tasks.register('researchResolvedInventory') {
+                      doLast {
+                          def rows = []
+                          def digest = { File file ->
+                              def md = MessageDigest.getInstance('SHA-256')
+                              file.withInputStream { stream ->
+                                  byte[] buf = new byte[65536]
+                                  int n
+                                  while ((n = stream.read(buf)) != -1) md.update(buf, 0, n)
+                              }
+                              md.digest().encodeHex().toString()
+                          }
+                          ['compileClasspath', 'integrationTestCompileClasspath', 'integrationTestRuntimeClasspath'].each { name ->
+                              def cfg = p.configurations.getByName(name)
+                              cfg.incoming.resolutionResult.allComponents.each { c ->
+                                  rows << "COMPONENT\t${name}\t${c.id.displayName}"
+                              }
+                              cfg.incoming.artifacts.artifacts.each { a ->
+                                  def id = a.id.componentIdentifier
+                                  if (id instanceof ModuleComponentIdentifier) {
+                                      if (a.file.isFile()) {
+                                          rows << "ARTIFACT\t${name}\t${id.displayName}\t${a.file.name}\t${digest(a.file)}"
+                                      } else {
+                                          rows << "DIRECTORY\t${name}\t${id.displayName}\t${a.file.name}"
+                                      }
+                                  } else {
+                                      rows << "LOCAL\t${name}\t${id.displayName}\t${a.file.name}"
+                                  }
+                              }
+                          }
+                          def output = new File(System.getenv('RESEARCH_INVENTORY'))
+                          output.text = rows.sort().join('\n') + '\n'
+                      }
+                  }
+              }
+          }
+          GROOVY
+          RESEARCH_INVENTORY="$out/resolved.tsv" ./gradlew "${args[@]}" --no-configuration-cache --init-script "$out/inventory.init.gradle" researchResolvedInventory
+          test -s "$out/resolved.tsv"
+          grep -q '^ARTIFACT' "$out/resolved.tsv"
+          echo "RESEARCH_ROUTE_INVENTORY route=$ROUTE rows=$(wc -l < "$out/resolved.tsv") digest=$(sha256sum "$out/resolved.tsv" | cut -d' ' -f1)"
+      - name: Retain evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: research-route-${{ matrix.route }}
+          path: ${{ runner.temp }}/starter-repository-routing
+          if-no-files-found: error
+          retention-days: 3
