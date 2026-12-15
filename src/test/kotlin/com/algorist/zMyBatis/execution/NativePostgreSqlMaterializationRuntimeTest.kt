@@ -839,6 +839,16 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                     println("ZMYBATIS_592_PREFLIGHT native_preflight=passed post_preflight_invalidation=verified " +
                         "native_dispatch=false document_restored=true editor_released=true " +
                         "sdk_view_lifetime=matches_preflight_only_control server_probe_unchanged=true")
+                    val originalPositionPreserved = observeBorrowedEditorRefusal(source, sql,
+                        foreignChange = false, assertNotExecuted = ::assertNotExecuted)
+                    val independentPositionPreserved = observeBorrowedEditorRefusal(source, sql,
+                        foreignChange = true, assertNotExecuted = ::assertNotExecuted)
+                    val changedTextPositionPreserved = observeBorrowedEditorRefusal(source, sql,
+                        foreignChange = false, assertNotExecuted = ::assertNotExecuted, originalSql = "SELECT 123456789")
+                    assertTrue("refusal must restore original borrowed editor position", originalPositionPreserved)
+                    assertTrue("refusal must preserve independent borrowed editor position", independentPositionPreserved)
+                    assertTrue("refusal after SQL replacement must restore original borrowed editor position",
+                        changedTextPositionPreserved)
                 }
             }
         }
@@ -902,6 +912,100 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
         return sdkEditors.size to retainedBeforeClose
     }
 
+    private data class BorrowedEditorState(val caret: Int, val selectionStart: Int, val selectionEnd: Int, val hasSelection: Boolean)
+
+    private fun captureBorrowedEditor(editor: Editor): BorrowedEditorState =
+        BorrowedEditorState(editor.caretModel.offset, editor.selectionModel.selectionStart,
+            editor.selectionModel.selectionEnd, editor.selectionModel.hasSelection())
+
+    /**
+     * Same-text arms isolate caret and selection ownership from replacement.
+     * A distinct original SQL arm checks the combined text/position rollback.
+     * Independent position changes are tested only for identical SQL: offset
+     * mapping across a replacement requires a separate explicit contract.
+     * Exercise actual native preflight then invalidate before dispatch.
+     */
+    private fun observeBorrowedEditorRefusal(
+        source: DbDataSource,
+        sql: String,
+        foreignChange: Boolean,
+        assertNotExecuted: () -> Unit,
+        originalSql: String = sql,
+    ): Boolean {
+        check(!foreignChange || originalSql == sql)
+        val factory = EditorFactory.getInstance()
+        val baseline = projectEditors()
+        val console = JdbcConsole.newConsole(project)
+            .fromDataSource(source)
+            .forFile(LightVirtualFile("NativeBorrowedEditor.sql",
+                FileTypeManager.getInstance().getFileTypeByExtension("sql"), originalSql))
+            .build()
+        val observed = withFixtureCleanup(cleanup = { closeFixtureConsole(console) }) {
+            val document = console.document
+            assertEquals(originalSql, document.text)
+            assertTrue(factory.getEditors(document, project).isEmpty())
+            val borrowed = factory.createEditor(document, project)
+            withFixtureCleanup(cleanup = { factory.releaseEditor(borrowed) }) {
+                assertTrue(borrowed is EditorEx)
+                borrowed.caretModel.moveToOffset(5)
+                borrowed.selectionModel.setSelection(2, 6)
+                val original = captureBorrowedEditor(borrowed)
+                assertTrue(original.hasSelection)
+                var afterPreflight: BorrowedEditorState? = null
+                var independent: BorrowedEditorState? = null
+                var checks = 0
+                var finished = 0
+                var dispatched = false
+                var refusal: DatabaseToolsSqlExecutionFailure? = null
+                DatabaseToolsConsoleAdapter.getInstance(project).executeSql(
+                    console = console,
+                    sql = sql,
+                    protectedSourceIds = emptySet(),
+                    preExecutionCheck = {
+                        ++checks
+                        if (checks == 4) {
+                            assertTrue(factory.getEditors(document, project).any { it === borrowed })
+                            assertEquals(sql, document.text)
+                            afterPreflight = captureBorrowedEditor(borrowed)
+                            if (foreignChange) {
+                                borrowed.caretModel.moveToOffset(8)
+                                borrowed.selectionModel.setSelection(7, 9)
+                                independent = captureBorrowedEditor(borrowed)
+                                assertTrue(independent != afterPreflight && independent != original)
+                            }
+                        }
+                        checks < 4
+                    },
+                    onExecuted = { dispatched = true },
+                    onFailure = { refusal = it },
+                    onFinished = { finished++ },
+                )
+                assertEquals(4, checks)
+                assertEquals(DatabaseToolsSqlExecutionFailure.InvocationInvalidated, refusal)
+                assertFalse(dispatched)
+                assertEquals(1, finished)
+                assertFalse("adapter must not dispose a borrowed editor", borrowed.isDisposed)
+                assertEquals(originalSql, document.text)
+                assertTrue("preflight must exercise an actual borrowed editor state change",
+                    requireNotNull(afterPreflight) != original)
+                assertNotExecuted()
+                val expected = if (foreignChange) requireNotNull(independent) else original
+                val actual = captureBorrowedEditor(borrowed)
+                // Record each case before enforcing the combined invariant
+                // in the caller. Never hide a refusal or dispatch.
+                val preserved = actual == expected
+                println("ZMYBATIS_592_BORROWED_EDITOR foreign_change=$foreignChange " +
+                    "text_replaced=${originalSql != sql} position_preserved=$preserved " +
+                    "document_preserved=true native_dispatch=false")
+                preserved
+            }
+        }
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertSameEditorSet(baseline, projectEditors())
+        assertNotExecuted()
+        return observed
+    }
+
     private fun projectEditors(): List<Editor> =
         EditorFactory.getInstance().allEditors.filter { it.project === project }
 
@@ -911,9 +1015,6 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
             expected.all { editor -> actual.any { it === editor } })
     }
 
-    // The exact pinned SDK's JdbcConsole.detached SESSION_SWITCH path calls
-    // this owner API. Test fixture cleanup only, while the console is still
-    // valid, not a shipping workaround or a project-close observation.
     private inline fun <T> withFixtureCleanup(cleanup: () -> Unit, body: () -> T): T {
         var primary: Throwable? = null
         try {
@@ -932,6 +1033,9 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
         }
     }
 
+    // The exact pinned SDK's JdbcConsole.detached SESSION_SWITCH path calls
+    // this owner API. Test fixture cleanup only, while the console is still
+    // valid, not a shipping workaround or a project-close observation.
     private fun closeFixtureConsole(console: JdbcConsole) {
         withFixtureCleanup(cleanup = { Disposer.dispose(console) }) {
             val views = DatabaseSessionViewService.getInstance()
