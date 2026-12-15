@@ -17,6 +17,23 @@ REPO = "luceat-lux-vestra/zMyBatis"
 WORKFLOW = ".github/workflows/e2e-main.yml"
 
 
+class BundleTooLarge(ValueError):
+    """Optional seed exceeds the publication budget."""
+
+
+def is_gradle_input(p):
+    # Match the main push filters for conventional Gradle inputs. The candidate
+    # archive init scripts are not loaded by the trusted metadata producer.
+    if p.parts[0] == ".github":
+        return p.as_posix() in (".github/scripts/e2e-metadata.init.gradle",
+                                ".github/workflow-policy/e2e_metadata_cache.py",
+                                ".github/workflows/java-lts.yml")
+    return (p.name in ("build.gradle", "settings.gradle", "build.gradle.kts",
+                       "settings.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat")
+            or p.suffix == ".lockfile"
+            or p.parts[0] in ("gradle", "buildSrc", "build-logic"))
+
+
 def command(args, timeout=30):
     return subprocess.check_output(args, timeout=timeout)
 
@@ -38,10 +55,7 @@ def input_key(root, home):
         if not name:
             continue
         p = Path(os.fsdecode(name))
-        if (p.name in ("gradle.properties", "gradlew", "gradlew.bat")
-                or str(p).endswith((".gradle", ".gradle.kts", ".lockfile"))
-                or p.parts[0] in ("gradle", "buildSrc", "build-logic")
-                or str(p) == ".github/workflows/java-lts.yml"):
+        if is_gradle_input(p):
             f = root / p
             if not f.is_file() or f.is_symlink():
                 raise ValueError("unsupported Gradle input")
@@ -77,7 +91,7 @@ def files(bundle):
             raise ValueError("invalid metadata file")
         total += p.stat().st_size
         if total > LIMIT or len(rows) >= MAX_FILES:
-            raise ValueError("oversized bundle")
+            raise BundleTooLarge("oversized bundle")
         rows[rel.as_posix()] = digest(p)
     if not any(x.startswith("metadata/") for x in rows) or not any(x.startswith("layoutIndex/") for x in rows):
         raise ValueError("incomplete bundle")
@@ -224,6 +238,23 @@ def self_test():
         for name, value in (("event", "pull_request"), ("head_branch", "test"),
                             ("conclusion", "failure"), ("path", "other"), ("head_repository", {})):
             assert not eligible(dict(run, **{name: value}))
+        # Budget exhaustion is distinguishable from invalid/tampered bundles.
+        for field, value in (("LIMIT", 1), ("MAX_FILES", 1)):
+            with patch.object(module, field, value):
+                try:
+                    pack(root, home, t / ("oversized-" + field), key, head)
+                except BundleTooLarge:
+                    pass
+                else:
+                    raise AssertionError("over-budget bundle accepted")
+        for path in ("gradle/libs.versions.toml", "buildSrc/src/main/Foo.kt",
+                     "build-logic/build.gradle.kts", "sub/build.gradle", "sub/gradle.lockfile",
+                     "gradlew", ".github/scripts/e2e-metadata.init.gradle",
+                     ".github/workflow-policy/e2e_metadata_cache.py", ".github/workflows/java-lts.yml"):
+            assert is_gradle_input(Path(path)), path
+        for path in (".github/scripts/verify-candidate-archive.init.gradle",
+                     ".github/scripts/e2e-candidate-archive.init.gradle", "src/Foo.kt"):
+            assert not is_gradle_input(Path(path)), path
     print("E2E_METADATA_SELF_TEST=PASS")
 
 
@@ -241,7 +272,13 @@ def main():
         if head != os.environ["GITHUB_SHA"]:
             raise ValueError("producer identity mismatch")
         key = input_key(root, home)
-        pack(root, home, Path(sys.argv[2]), key, head)
+        bundle = Path(sys.argv[2])
+        try:
+            pack(root, home, bundle, key, head)
+        except BundleTooLarge:
+            shutil.rmtree(bundle)
+            print("E2E_METADATA_PACK=SKIP_BUDGET")
+            return
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             out.write(f"name={key}\n")
         print("E2E_METADATA_PACK=PASS")

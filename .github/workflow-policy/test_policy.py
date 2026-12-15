@@ -926,10 +926,12 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
     )
     expected = {
         "build.gradle.kts", "settings.gradle.kts", "gradle.properties",
-        "gradle/**", "**/build.gradle.kts",
+        "gradle/**", "gradlew", "gradlew.bat", "buildSrc/**", "build-logic/**",
+        "**/*.lockfile", "**/build.gradle", "**/settings.gradle", "**/build.gradle.kts",
         "**/settings.gradle.kts", "**/gradle.properties",
         ".github/workflows/e2e.yml", ".github/workflows/e2e-main.yml",
         ".github/workflows/build.yml", ".github/workflows/java-lts.yml",
+        ".github/scripts/e2e-metadata.init.gradle", ".github/workflow-policy/e2e_metadata_cache.py",
     }
     actual = (
         set(re.findall(r"(?m)^      - '([^']+)'$", trigger["items"]))

@@ -101,7 +101,7 @@ jobs:
           ./gradlew --stop
           python3 .github/workflow-policy/e2e_metadata_cache.py pack "$RUNNER_TEMP/e2e-metadata"
       - name: Publish optional trusted-main metadata
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.metadata-prime.outputs.name != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.metadata-prime.outputs.name }}
