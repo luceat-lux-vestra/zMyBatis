@@ -21,6 +21,10 @@ class BundleTooLarge(ValueError):
     """Optional seed exceeds the publication budget."""
 
 
+class UnsupportedSeed(ValueError):
+    """Local cache contains unsupported source entries; do not publish."""
+
+
 def is_gradle_input(p):
     # Match the main push filters for conventional Gradle inputs. The candidate
     # archive init scripts are not loaded by the trusted metadata producer.
@@ -108,7 +112,21 @@ def validate(bundle, key, head):
 
 
 def pack(root, home, bundle, key, head):
-    total = count = 0
+    total = count = entries = 0
+
+    def source_entries(directory, names, ignore_bookkeeping=False):
+        nonlocal entries
+        ignored = set(shutil.ignore_patterns("*.lock", "gc.properties")(directory, names)) if ignore_bookkeeping else set()
+        for name in names:
+            if name in ignored:
+                continue
+            entry = Path(directory) / name
+            if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+                raise UnsupportedSeed("unsupported source entry")
+            entries += 1
+            if entries > 2 * MAX_FILES:
+                raise BundleTooLarge("too many source entries")
+        return ignored
 
     def bounded_copy(src, dst):
         nonlocal total, count
@@ -126,12 +144,15 @@ def pack(root, home, bundle, key, head):
     for p in sorted((home / "caches/modules-2").iterdir()):
         if METADATA.fullmatch(p.name):
             if p.is_symlink() or not p.is_dir():
-                raise ValueError("invalid source metadata")
+                raise UnsupportedSeed("invalid source metadata")
             shutil.copytree(p, bundle / "metadata" / p.name,
                             symlinks=True, copy_function=bounded_copy,
-                            ignore=shutil.ignore_patterns("*.lock", "gc.properties"))
-    shutil.copytree(root / ".intellijPlatform/ides/layoutIndex", bundle / "layoutIndex",
-                    symlinks=True, copy_function=bounded_copy)
+                            ignore=lambda directory, names: source_entries(directory, names, True))
+    layout = root / ".intellijPlatform/ides/layoutIndex"
+    if any(p.is_symlink() for p in (layout, layout.parent, layout.parent.parent)):
+        raise UnsupportedSeed("invalid source layout")
+    shutil.copytree(layout, bundle / "layoutIndex", symlinks=True,
+                    copy_function=bounded_copy, ignore=source_entries)
     (bundle / "manifest.json").write_text(json.dumps({"key": key, "head": head, "files": files(bundle)}, sort_keys=True))
     validate(bundle, key, head)
 
@@ -296,6 +317,18 @@ def self_test():
                     pass
                 else:
                     raise AssertionError("over-budget bundle accepted")
+        for directory in (m, layout):
+            link = directory / "unsupported-link"
+            link.symlink_to(t / "nonexistent")
+            staged = t / ("linked-source-" + directory.name)
+            try:
+                pack(root, home, staged, key, head)
+            except UnsupportedSeed:
+                assert not any(p.is_symlink() for p in staged.rglob("*"))
+            else:
+                raise AssertionError("symlink source accepted")
+            finally:
+                link.unlink()
         for path in ("gradle/libs.versions.toml", "buildSrc/src/main/Foo.kt",
                      "build-logic/build.gradle.kts", "sub/build.gradle", "sub/gradle.lockfile",
                      "gradlew", ".github/scripts/e2e-metadata.init.gradle",
@@ -329,6 +362,10 @@ def main():
         except BundleTooLarge:
             shutil.rmtree(bundle)
             print("E2E_METADATA_PACK=SKIP_BUDGET")
+            return
+        except UnsupportedSeed:
+            shutil.rmtree(bundle)
+            print("E2E_METADATA_PACK=SKIP_UNSUPPORTED_SOURCE")
             return
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             out.write(f"name={key}\n")
