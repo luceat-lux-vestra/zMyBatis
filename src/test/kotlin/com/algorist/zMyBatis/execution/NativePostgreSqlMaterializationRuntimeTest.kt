@@ -968,6 +968,8 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                             assertEquals(sql, document.text)
                             afterPreflight = captureBorrowedEditor(borrowed)
                             if (foreignChange) {
+                                // Test-only independent change AFTER successful SDK
+                                // preflight, before the adapter's final dispatch check.
                                 borrowed.caretModel.moveToOffset(8)
                                 borrowed.selectionModel.setSelection(7, 9)
                                 independent = captureBorrowedEditor(borrowed)
@@ -986,7 +988,7 @@ class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
                 assertEquals(1, finished)
                 assertFalse("adapter must not dispose a borrowed editor", borrowed.isDisposed)
                 assertEquals(originalSql, document.text)
-                assertTrue("preflight must exercise an actual borrowed editor state change",
+                assertTrue("adapter preparation must exercise an actual borrowed editor state change on the pinned SDK",
                     requireNotNull(afterPreflight) != original)
                 assertNotExecuted()
                 val expected = if (foreignChange) requireNotNull(independent) else original

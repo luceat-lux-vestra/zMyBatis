@@ -25,6 +25,29 @@ class NativeConsoleOwnershipProjectFixtureTest : LightJavaCodeInsightFixtureTest
         assertFalse(nativeTargetMatches(approved, approvedPath, approved, null))
     }
 
+    fun testBorrowedPositionOwnershipRejectsSamePositionAfterIndependentChanges() {
+        val doc = document()
+        val editor = myFixture.editor as com.intellij.openapi.editor.ex.EditorEx
+        WriteCommandAction.runWriteCommandAction(project) { doc.setText("SELECT 123456789") }
+        editor.caretModel.moveToOffset(5)
+        editor.selectionModel.setSelection(2, 6)
+        BorrowedConsolePositionGuard(editor).use { guard ->
+            guard.observe()
+            guard.captureOriginal()
+            editor.selectionModel.setSelection(0, doc.textLength)
+            editor.caretModel.moveToOffset(0)
+            guard.markPrepared()
+            assertTrue(guard.stillOwned())
+            val prepared = editor.caretModel.caretsAndSelections
+            editor.caretModel.moveToOffset(8)
+            editor.selectionModel.setSelection(7, 9)
+            assertFalse(guard.stillOwned())
+            editor.caretModel.setCaretsAndSelections(prepared, false)
+            assertFalse("position ABA cannot restore ownership", guard.stillOwned())
+        }
+        assertFalse(editor.isDisposed)
+    }
+
     fun testOwnedMutationCanBeRestored() {
         val doc = document()
         WriteCommandAction.runWriteCommandAction(project) { doc.setText("SELECT 1") }

@@ -27,11 +27,16 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.editor.CaretState
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.openapi.editor.event.CaretEvent
+import com.intellij.openapi.editor.event.CaretListener
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
+import com.intellij.openapi.editor.event.SelectionEvent
+import com.intellij.openapi.editor.event.SelectionListener
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
@@ -548,8 +553,8 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             val existingEditor = editorFactory.getEditors(consoleDoc, project)
                 .firstOrNull { it is EditorEx && !it.isDisposed } as? EditorEx
 
-            fun deliver(editor: EditorEx) {
-                when (val outcome = performExecution(console, sql, editor, protectedSourceIds, preExecutionCheck)) {
+            fun deliver(editor: EditorEx, borrowedPosition: BorrowedConsolePositionGuard? = null) {
+                when (val outcome = performExecution(console, sql, editor, protectedSourceIds, preExecutionCheck, borrowedPosition)) {
                     NativeDispatchOutcome.Dispatched -> onExecuted()
                     NativeDispatchOutcome.Abandoned -> Unit
                     is NativeDispatchOutcome.Refused -> onFailure(outcome.failure)
@@ -557,7 +562,11 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             }
 
             if (existingEditor != null) {
-                deliver(existingEditor)
+                val positionGuard = BorrowedConsolePositionGuard(existingEditor)
+                withNativeExecutionCleanup({ positionGuard.close() }) {
+                    positionGuard.observe()
+                    deliver(existingEditor, positionGuard)
+                }
                 return
             }
 
@@ -596,6 +605,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         consoleEditor: EditorEx,
         protectedSourceIds: Set<SourceFileId>,
         preExecutionCheck: () -> Boolean,
+        borrowedPosition: BorrowedConsolePositionGuard?,
     ): NativeDispatchOutcome {
         fun refuse(failure: DatabaseToolsSqlExecutionFailure) = NativeDispatchOutcome.Refused(failure)
         if (isProjectUnavailable()) return NativeDispatchOutcome.Abandoned
@@ -642,11 +652,22 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
             preserveNativeRollbackFailure(primary, { failure ->
                 LOG.warn("zMyBatis: failed to restore console document (type=${failure.javaClass.name})")
             }) {
-                if (!restoreOwnedConsoleDocument(project, consoleDoc, original, sql, revision) {
-                    !isProjectUnavailable() && console.isValid &&
+                var restorePosition = false
+                val rollbackChanges = if (original == sql) 0L else 1L
+                if (!restoreOwnedConsoleDocument(project, consoleDoc, original, sql, revision, onRestored = {
+                    if (restorePosition && surfaceStillIsolated() &&
+                        consoleDoc.text == original && changeGuard.generation - generation == rollbackChanges) {
+                        borrowedPosition?.restoreOriginal()
+                    }
+                }) {
+                    val owned = !isProjectUnavailable() && console.isValid &&
                         console.document === consoleDoc && console.file === consolePsiFile &&
                         isStandaloneSqlConsoleSurface(consolePsiFile, consoleDoc, protectedSourceIds) &&
                         changeGuard.unchangedSince(generation)
+                    // Test position ownership before document rollback remaps
+                    // carets. An independent change, even an ABA, revokes it.
+                    restorePosition = owned && !consoleEditor.isDisposed && borrowedPosition?.stillOwned() == true
+                    owned
                 }) {
                     LOG.warn("zMyBatis: console document restoration skipped (ownership changed)")
                 }
@@ -660,6 +681,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 WriteCommandAction.runWriteCommandAction(project, "zMyBatis: Inject SQL", null, {
                     if (surfaceStillIsolated()) {
                         originalText = consoleDoc.text
+                        borrowedPosition?.captureOriginal()
                         val generationBefore = changeGuard.generation
                         val expectedChanges = if (originalText == sql) 0L else 1L
                         if (originalText != sql) consoleDoc.setText(sql)
@@ -672,6 +694,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                         consoleEditor.selectionModel.setSelection(0, sql.length)
                         consoleEditor.caretModel.moveToOffset(0)
                         PsiDocumentManager.getInstance(project).commitDocument(consoleDoc)
+                        borrowedPosition?.markPrepared()
                     }
                 })
                 val generation = ownedGeneration
@@ -814,6 +837,58 @@ internal fun isApprovedNativeScript(
     approvedModel.textRange == TextRange(0, sql.length) &&
     approvedModel.statements().iterator().hasNext() && editor.document.text == sql
 
+/**
+ * Separate caret/selection ownership from document ownership. The synchronous
+ * write command owns preparation; any subsequent position event revokes the
+ * prepared snapshot, including a change back to identical offsets. Restore
+ * only inside the document's validated rollback boundary, before dispatch.
+ */
+internal class BorrowedConsolePositionGuard(private val editor: EditorEx) : AutoCloseable {
+    private val lifetime = Disposer.newDisposable("zMyBatis borrowed console position")
+    private val changes = AtomicLong()
+    private var original: List<CaretState>? = null
+    private var preparedGeneration: Long? = null
+    private var preparedPositions: List<List<Int>>? = null
+
+    fun observe() {
+        editor.caretModel.addCaretListener(object : CaretListener {
+            override fun caretPositionChanged(event: CaretEvent) { changes.incrementAndGet() }
+            override fun caretAdded(event: CaretEvent) { changes.incrementAndGet() }
+            override fun caretRemoved(event: CaretEvent) { changes.incrementAndGet() }
+        }, lifetime)
+        editor.selectionModel.addSelectionListener(object : SelectionListener {
+            override fun selectionChanged(event: SelectionEvent) { changes.incrementAndGet() }
+        }, lifetime)
+    }
+
+    fun captureOriginal() {
+        original = editor.caretModel.caretsAndSelections.toList()
+    }
+
+    private fun positions(): List<List<Int>> = editor.caretModel.allCarets.map { caret ->
+        listOf(caret.offset, caret.selectionStart, caret.selectionEnd, caret.leadSelectionOffset,
+            if (caret === editor.caretModel.primaryCaret) 1 else 0)
+    }
+
+    fun markPrepared() {
+        preparedPositions = positions()
+        preparedGeneration = changes.get()
+    }
+
+    fun stillOwned(): Boolean = !editor.isDisposed && original != null &&
+        preparedGeneration == changes.get() && preparedPositions == positions()
+
+    fun restoreOriginal() {
+        // Use the platform's all-caret snapshot; do not change the system
+        // selection/clipboard or release a Database Tools-owned editor.
+        if (!editor.isDisposed) {
+            original?.let { editor.caretModel.setCaretsAndSelections(it, false) }
+        }
+    }
+
+    override fun close() = Disposer.dispose(lifetime)
+}
+
 /** A modification stamp can be restored by undo; event generation never rewinds. */
 internal class ConsoleDocumentChangeGuard(private val document: Document) : AutoCloseable {
     private val changes = AtomicLong()
@@ -866,6 +941,7 @@ internal fun restoreOwnedConsoleDocument(
     originalText: String,
     ownedText: String,
     ownedRevision: Long,
+    onRestored: () -> Unit = {},
     surfaceStillOwned: () -> Boolean,
 ): Boolean {
     if (project.isDisposed) return false
@@ -873,9 +949,10 @@ internal fun restoreOwnedConsoleDocument(
     WriteCommandAction.runWriteCommandAction(project) {
         if (!project.isDisposed && surfaceStillOwned() &&
             document.modificationStamp == ownedRevision && document.text == ownedText) {
-            document.setText(originalText)
+            if (originalText != ownedText) document.setText(originalText)
             PsiDocumentManager.getInstance(project).commitDocument(document)
             restored = true
+            onRestored()
         }
     }
     return restored

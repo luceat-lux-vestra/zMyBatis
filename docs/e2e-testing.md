@@ -212,7 +212,16 @@ controls after normal IDE shutdown. No global setting change, harness cancel
 of either native backend, waiver of the default gate, or claim of stock wrapper
 equivalence. The restart lane also has independent borrowed-editor refusal
 diagnostics for same-text original/independent position and replaced-text
-original position. These are test candidates, not qualified runtime results.
+original position. CI49448151150 confirmed original position lost in both
+unmodified and replaced-text cases, independent position preserved and all
+three SQL refusals left the server untouched. The candidate repair tracks
+borrowed caret/selection events separately from document revisions, snapshots
+the prepared state, and restores the original all-caret snapshot only inside
+an owned pre-dispatch rollback when no subsequent position event occurred.
+A light IDE fixture also checks that a position ABA does not restore ownership.
+Independent position mapping across replaced SQL, nested callbacks during
+synchronous document rollback, and complex editor state remain separate
+qualification concerns; no SDK-owned editor release or post-dispatch rewrite.
 The restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
 class retains both deliberate launches and the strict theme reporter. Never
