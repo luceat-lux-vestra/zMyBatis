@@ -1,0 +1,93 @@
+name: Research ordinary E2E phase and wait profile
+
+on:
+  push:
+    branches: [exp/596-claim-phase-profile]
+
+permissions:
+  contents: read
+
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
+  profile:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup current Java LTS
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Build one exact shared candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME buildPlugin -PpluginVersion="$version"
+          mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
+          test "${#archives[@]}" -eq 1
+          mkdir -p "$RUNNER_TEMP/claim-profile-candidate"
+          cp "${archives[0]}" "$RUNNER_TEMP/claim-profile-candidate/"
+          artifact="$RUNNER_TEMP/claim-profile-candidate/$(basename "${archives[0]}")"
+          digest="$(sha256sum "$artifact" | awk '{print $1}')"
+          {
+            echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact"
+            echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$version"
+            echo "RESEARCH_CANDIDATE_DIGEST=$digest"
+          } >> "$GITHUB_ENV"
+          echo "RESEARCH_IDENTITY sha=$GITHUB_SHA version=$version digest=$digest arch=$(uname -m)"
+      - name: Install ARM64 EGL runtime
+        shell: bash
+        run: bash .github/scripts/install-arm64-egl.sh
+      - name: Profile ordinary E2E without changing proof
+        shell: bash
+        env:
+          ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: '0'
+        run: |
+          set -euo pipefail
+          cleanup() { docker rm -f zmybatis-postgres-e2e >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run --detach --rm --name zmybatis-postgres-e2e \
+            -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
+            -e POSTGRES_HOST_AUTH_METHOD=trust -p 5432:5432 \
+            postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa
+          for attempt in $(seq 1 60); do
+            if docker exec zmybatis-postgres-e2e pg_isready -h 127.0.0.1 -U zmybatis -d zmybatis >/dev/null &&
+               docker exec zmybatis-postgres-e2e psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx '1'; then
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then exit 1; fi
+            sleep 1
+          done
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
+          start=$(date +%s%N)
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain integrationTest --rerun \
+            --tests com.algorist.zMyBatis.e2e.ZMyBatisSharedPostgreSqlE2ETest --stacktrace \
+            2>&1 | tee profile.log
+          elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+          python3 .github/workflow-policy/verify_runtime_test_results.py ordinary
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:integrationTest outcome=SUCCESS duration_ms=[0-9]+$' profile.log
+          test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=.*result=PASS deferred_proof=VERIFIED' profile.log)" -eq 10
+          test "$(grep -c 'ZMYBATIS_E2E_SHARED claim=no_datasource_refusal .*result=BODY_AND_NORMAL_CLOSE deferred_proof=NONE' profile.log)" -eq 1
+          test "$(grep -c 'ZMYBATIS_E2E_PHASE scenario=sharedPostgreSqlOrdinary .*phase=scenario_end' profile.log)" -eq 1
+          test "$(grep -c 'ZMYBATIS_E2E_CLAIM_PHASE claim=.* stage=body elapsed_ms=' profile.log)" -eq 11
+          test "$(grep -c 'ZMYBATIS_E2E_CLAIM_PHASE claim=.* stage=pre_readiness elapsed_ms=' profile.log)" -eq 10
+          test "$(grep -c 'ZMYBATIS_E2E_CLAIM_PHASE claim=.* stage=post_readiness elapsed_ms=' profile.log)" -eq 10
+          grep -E 'ZMYBATIS_E2E_WAIT_PROFILE polls=[0-9]+ predicate_ms=[0-9]+ elapsed_ms=[0-9]+ passed=true' profile.log
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$RESEARCH_CANDIDATE_DIGEST"
+          echo "RESEARCH_PROFILE_PASS invocation_ms=$elapsed digest=$RESEARCH_CANDIDATE_DIGEST"
