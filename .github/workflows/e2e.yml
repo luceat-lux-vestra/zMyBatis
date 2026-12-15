@@ -7,18 +7,6 @@ on:
       java_lts:
         required: true
         type: string
-      candidate_artifact_name:
-        required: true
-        type: string
-      candidate_sha:
-        required: true
-        type: string
-      candidate_version:
-        required: true
-        type: string
-      candidate_sha256:
-        required: true
-        type: string
       idea_only:
         required: false
         type: boolean
@@ -31,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  actions: read # Read the exact candidate artifact produced earlier in the same Build run.
+  actions: read # Rendezvous with the exact candidate artifact in this Build run.
   contents: read
 
 jobs:
@@ -49,8 +37,31 @@ jobs:
       - name: Fetch Sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+
+      - name: Load exact workflow revision E2E policy
+        if: ${{ github.event_name != 'push' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Product code remains the exact PR head. Policy helpers belong to
+          # the caller's workflow revision, including for older PR branches.
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          product_head="$(git rev-parse HEAD)"
+          if ! git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          fi
+          test "$(git rev-parse "$GITHUB_SHA^{commit}")" = "$GITHUB_SHA"
+          policy_dir="$RUNNER_TEMP/zmybatis-e2e-policy"
+          mkdir "$policy_dir"
+          mkdir "$policy_dir/scripts" "$policy_dir/workflow-policy"
+          for file in scripts/resolve-e2e-candidate.sh workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
+            git show "$GITHUB_SHA:.github/$file" > "$policy_dir/$file"
+          done
+          test "$(git rev-parse HEAD)" = "$product_head"
+          echo "E2E_POLICY_REVISION=$GITHUB_SHA"
 
       - name: Setup current Java LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -75,16 +86,33 @@ jobs:
           # Qodana, or a competing Gradle cache writer on post-merge push.
           ./gradlew --no-daemon -Dorg.gradle.java.installations.fromEnv=JAVA_HOME buildPlugin :mybatis-engine:compileKotlin
 
+      - name: Install ARM64 EGL runtime for IntelliJ Skiko
+        if: ${{ github.event_name != 'push' }}
+        shell: bash
+        run: |
+          bash .github/scripts/install-arm64-egl.sh
+
+      - name: Prepare independent E2E tasks
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IDEA_LANE: ${{ matrix.lane }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          version="0.0.0-validation.sha${EXPECTED_HEAD_SHA:0:12}"
+          tasks=(integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest)
+          if [ "$IDEA_LANE" = restart ]; then tasks+=(testClasses); fi
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain "${tasks[@]}"
+
       - name: Resolve exact validation candidate
         if: ${{ github.event_name != 'push' }}
         env:
           IDEA_LANE: ${{ matrix.lane }}
           GH_TOKEN: ${{ github.token }}
           EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}
-          EXPECTED_ARTIFACT_NAME: ${{ inputs.candidate_artifact_name }}
-          EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
-          EXPECTED_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
-          EXPECTED_CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -92,38 +120,7 @@ jobs:
           [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
           test "$java_target" = "$EXPECTED_JAVA_MAJOR"
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            test -n "$EXPECTED_ARTIFACT_NAME"
-            test -n "$EXPECTED_CANDIDATE_SHA"
-            test -n "$EXPECTED_CANDIDATE_VERSION"
-            test -n "$EXPECTED_CANDIDATE_SHA256"
-            test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE_SHA"
-
-            candidate_dir="$RUNNER_TEMP/zmybatis-validation-candidate"
-            rm -rf "$candidate_dir"
-            mkdir -p "$candidate_dir"
-            gh run download "$GITHUB_RUN_ID" \
-              --repo "$GITHUB_REPOSITORY" \
-              --name "$EXPECTED_ARTIFACT_NAME" \
-              --dir "$candidate_dir"
-
-            mapfile -t manifests < <(find "$candidate_dir" -type f -name 'validation-candidate-manifest.txt' -print)
-            mapfile -t archives < <(find "$candidate_dir" -type f -name '*.zip' -print)
-            test "${#manifests[@]}" -eq 1
-            test "${#archives[@]}" -eq 1
-            manifest="${manifests[0]}"
-            artifact="$(realpath "${archives[0]}")"
-
-            manifest_value() { sed -n "s/^$1=//p" "$manifest"; }
-            test "$(manifest_value candidate_sha)" = "$EXPECTED_CANDIDATE_SHA"
-            test "$(manifest_value candidate_version)" = "$EXPECTED_CANDIDATE_VERSION"
-            test "$(manifest_value java_target)" = "$java_target"
-            test "$(manifest_value plugin_artifact)" = "$(basename "$artifact")"
-            test "$(manifest_value plugin_sha256)" = "$EXPECTED_CANDIDATE_SHA256"
-            actual_sha256="$(sha256sum "$artifact" | awk '{print $1}')"
-            test "$actual_sha256" = "$EXPECTED_CANDIDATE_SHA256"
-            candidate_sha="$EXPECTED_CANDIDATE_SHA"
-            candidate_version="$EXPECTED_CANDIDATE_VERSION"
-            candidate_artifact_name="$EXPECTED_ARTIFACT_NAME"
+            source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/resolve-e2e-candidate.sh" 600
           else
             candidate_sha="$(git rev-parse HEAD)"
             candidate_version="0.0.0-validation.sha${candidate_sha:0:12}"
@@ -133,17 +130,23 @@ jobs:
             artifact="$(realpath "${archives[0]}")"
             actual_sha256="$(sha256sum "$artifact" | awk '{print $1}')"
             candidate_artifact_name="standalone-local-build"
+            candidate_artifact_id="standalone"
           fi
 
-          echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact" >> "$GITHUB_ENV"
-          echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version" >> "$GITHUB_ENV"
+          {
+            echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact"
+            echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256"
+            echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version"
+          } >> "$GITHUB_ENV"
           {
             echo "tested_commit=$candidate_sha"
             echo "workflow_sha=$GITHUB_SHA"
+            echo "workflow_run_id=$GITHUB_RUN_ID"
             echo "host=IDEA"
             echo "idea_lane=$IDEA_LANE"
             echo "candidate_version=$candidate_version"
             echo "candidate_artifact_name=$candidate_artifact_name"
+            echo "candidate_artifact_id=$candidate_artifact_id"
             echo "java_target=$java_target"
             ide_release="$(sed -n 's/^platformVersion = //p' gradle.properties)"
             [[ "$ide_release" =~ ^[0-9]+(\.[0-9]+)+$ ]]
@@ -151,12 +154,6 @@ jobs:
             echo "plugin_artifact=$(basename "$artifact")"
             echo "plugin_sha256=$actual_sha256"
           } | tee e2e-artifact-manifest.txt
-
-      - name: Install ARM64 EGL runtime for IntelliJ Skiko
-        if: ${{ github.event_name != 'push' }}
-        shell: bash
-        run: |
-          bash .github/scripts/install-arm64-egl.sh
 
       - name: Start pinned PostgreSQL E2E service
         if: ${{ github.event_name != 'push' }}
@@ -222,20 +219,23 @@ jobs:
             *) echo "::error::Unknown IDEA lane"; exit 1 ;;
           esac
           rm -rf build/test-results/integrationTest build/test-results/postgresMaterializationRuntimeTest
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PzmybatisE2eTaskTiming=true --console=plain \
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain \
             "${tasks[@]}" --stacktrace \
             2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
           for task in "${required_tasks[@]}"; do
             grep -Eq "^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$" e2e.log
           done
           # Check the named required scenarios, not merely a nonempty report.
-          python3 .github/workflow-policy/verify_runtime_test_results.py "$IDEA_LANE"
+          python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/verify_runtime_test_results.py" "$IDEA_LANE"
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
 
       - name: Upload E2E artifact identity
         if: ${{ always() && github.event_name != 'push' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-artifact-identity-${{ matrix.lane }}
+          overwrite: true
           path: e2e-artifact-manifest.txt
           if-no-files-found: error
 
@@ -285,6 +285,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-failure-diagnostics-${{ matrix.lane }}
+          overwrite: true
           # Preserve actionable test/IDE evidence without archiving the entire
           # Starter test tree (which includes downloaded/runtime bulk data).
           path: |
@@ -305,8 +306,31 @@ jobs:
       - name: Fetch Sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+
+      - name: Load exact workflow revision E2E policy
+        if: ${{ github.event_name != 'push' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Product code remains the exact PR head. Policy helpers belong to
+          # the caller's workflow revision, including for older PR branches.
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          product_head="$(git rev-parse HEAD)"
+          if ! git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          fi
+          test "$(git rev-parse "$GITHUB_SHA^{commit}")" = "$GITHUB_SHA"
+          policy_dir="$RUNNER_TEMP/zmybatis-e2e-policy"
+          mkdir "$policy_dir"
+          mkdir "$policy_dir/scripts" "$policy_dir/workflow-policy"
+          for file in scripts/resolve-e2e-candidate.sh workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
+            git show "$GITHUB_SHA:.github/$file" > "$policy_dir/$file"
+          done
+          test "$(git rev-parse HEAD)" = "$product_head"
+          echo "E2E_POLICY_REVISION=$GITHUB_SHA"
 
       - name: Setup current Java LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -322,14 +346,27 @@ jobs:
           # starterDriver job as the single trusted cache owner.
           cache-read-only: true
 
+      - name: Install ARM64 EGL runtime for DataGrip Skiko
+        shell: bash
+        run: |
+          bash .github/scripts/install-arm64-egl.sh
+
+      - name: Prepare independent DataGrip E2E tasks
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          version="0.0.0-validation.sha${EXPECTED_HEAD_SHA:0:12}"
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_dataGripIntegrationTest
+
       - name: Resolve exact validation candidate
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}
-          EXPECTED_ARTIFACT_NAME: ${{ inputs.candidate_artifact_name }}
-          EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
-          EXPECTED_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
-          EXPECTED_CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -337,38 +374,7 @@ jobs:
           [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
           test "$java_target" = "$EXPECTED_JAVA_MAJOR"
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            test -n "$EXPECTED_ARTIFACT_NAME"
-            test -n "$EXPECTED_CANDIDATE_SHA"
-            test -n "$EXPECTED_CANDIDATE_VERSION"
-            test -n "$EXPECTED_CANDIDATE_SHA256"
-            test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE_SHA"
-
-            candidate_dir="$RUNNER_TEMP/zmybatis-validation-candidate"
-            rm -rf "$candidate_dir"
-            mkdir -p "$candidate_dir"
-            gh run download "$GITHUB_RUN_ID" \
-              --repo "$GITHUB_REPOSITORY" \
-              --name "$EXPECTED_ARTIFACT_NAME" \
-              --dir "$candidate_dir"
-
-            mapfile -t manifests < <(find "$candidate_dir" -type f -name 'validation-candidate-manifest.txt' -print)
-            mapfile -t archives < <(find "$candidate_dir" -type f -name '*.zip' -print)
-            test "${#manifests[@]}" -eq 1
-            test "${#archives[@]}" -eq 1
-            manifest="${manifests[0]}"
-            artifact="$(realpath "${archives[0]}")"
-
-            manifest_value() { sed -n "s/^$1=//p" "$manifest"; }
-            test "$(manifest_value candidate_sha)" = "$EXPECTED_CANDIDATE_SHA"
-            test "$(manifest_value candidate_version)" = "$EXPECTED_CANDIDATE_VERSION"
-            test "$(manifest_value java_target)" = "$java_target"
-            test "$(manifest_value plugin_artifact)" = "$(basename "$artifact")"
-            test "$(manifest_value plugin_sha256)" = "$EXPECTED_CANDIDATE_SHA256"
-            actual_sha256="$(sha256sum "$artifact" | awk '{print $1}')"
-            test "$actual_sha256" = "$EXPECTED_CANDIDATE_SHA256"
-            candidate_sha="$EXPECTED_CANDIDATE_SHA"
-            candidate_version="$EXPECTED_CANDIDATE_VERSION"
-            candidate_artifact_name="$EXPECTED_ARTIFACT_NAME"
+            source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/resolve-e2e-candidate.sh" 600
           else
             candidate_sha="$(git rev-parse HEAD)"
             candidate_version="0.0.0-validation.sha${candidate_sha:0:12}"
@@ -378,14 +384,21 @@ jobs:
             artifact="$(realpath "${archives[0]}")"
             actual_sha256="$(sha256sum "$artifact" | awk '{print $1}')"
             candidate_artifact_name="standalone-local-build"
+            candidate_artifact_id="standalone"
           fi
 
-          echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact" >> "$GITHUB_ENV"
+          {
+            echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact"
+            echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256"
+            echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version"
+          } >> "$GITHUB_ENV"
           {
             echo "tested_commit=$candidate_sha"
             echo "workflow_sha=$GITHUB_SHA"
+            echo "workflow_run_id=$GITHUB_RUN_ID"
             echo "candidate_version=$candidate_version"
             echo "candidate_artifact_name=$candidate_artifact_name"
+            echo "candidate_artifact_id=$candidate_artifact_id"
             echo "java_target=$java_target"
             echo "host=DATAGRIP"
             ide_release="$(sed -n 's/^dataGripPlatformVersion = //p' gradle.properties)"
@@ -394,11 +407,6 @@ jobs:
             echo "plugin_artifact=$(basename "$artifact")"
             echo "plugin_sha256=$actual_sha256"
           } | tee datagrip-e2e-artifact-manifest.txt
-
-      - name: Install ARM64 EGL runtime for DataGrip Skiko
-        shell: bash
-        run: |
-          bash .github/scripts/install-arm64-egl.sh
 
       - name: Start pinned PostgreSQL E2E service for DataGrip
         shell: bash
@@ -430,14 +438,20 @@ jobs:
       - name: Run DataGrip Starter / Driver E2E
         shell: bash
         run: |
-          set -o pipefail
-          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME dataGripIntegrationTest --stacktrace 2>&1 | tee datagrip-e2e.log
+          set -euo pipefail
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
+          rm -rf build/test-results/dataGripIntegrationTest
+          ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain dataGripIntegrationTest --rerun --stacktrace 2>&1 | tee datagrip-e2e.log
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:dataGripIntegrationTest outcome=SUCCESS duration_ms=[0-9]+$' datagrip-e2e.log
+          python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/verify_runtime_test_results.py" datagrip
+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
 
       - name: Upload DataGrip E2E artifact identity
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: datagrip-e2e-artifact-identity
+          overwrite: true
           path: datagrip-e2e-artifact-manifest.txt
           if-no-files-found: error
 
@@ -446,6 +460,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: datagrip-e2e-failure-diagnostics
+          overwrite: true
           path: |
             datagrip-e2e.log
             build/reports/tests/dataGripIntegrationTest
@@ -453,4 +468,3 @@ jobs:
             out/ide-tests/tests/**/log/idea.log
             out/ide-tests/tests/**/screenshots/**
           if-no-files-found: warn
-

@@ -31,6 +31,13 @@ RESTART = {
         "known262ThemeFailureIsStrictlyReportedOn263",
     }
 }
+DATAGRIP = {
+    E2E + "ZMyBatisDataGripStarterDriverE2ETest": {
+        "packagedPluginLoadsAndProductionServiceIsCallableOnDataGrip",
+        "registeredXmlActionReachesTypedFailClosedBoundaryOnDataGrip",
+        "registeredXmlBoundExecutionUsesNativeDatabaseToolsResultOnDataGrip",
+    }
+}
 NATIVE = {
     EXECUTION + "NativePostgreSqlMaterializationRuntimeTest": {
         "testNativeMaterializedCommonScalarEnvelopeThroughDatabaseToolsOwnedSession",
@@ -101,6 +108,8 @@ def verify_lane(lane, root):
         return verify(root / "test", DIAGNOSTIC, check_output=True)
     if lane == "ordinary":
         return verify(root / "integrationTest", ORDINARY)
+    if lane == "datagrip":
+        return verify(root / "dataGripIntegrationTest", DATAGRIP)
     if lane == "restart":
         return (verify(root / "integrationTest", RESTART)
                 + verify(root / "postgresMaterializationRuntimeTest", NATIVE))
@@ -118,7 +127,7 @@ def self_test():
             ET.ElementTree(root).write(directory / ("TEST-" + name + ".xml"))
 
     controls = 0
-    for lane in ("ordinary", "restart", "diagnostic"):
+    for lane in ("ordinary", "restart", "datagrip", "diagnostic"):
         for fault in ("none", "missing", "partial", "skip", "failure", "duplicate", "foreign",
                       "malformed", "count", "captured"):
             if fault == "captured" and lane != "diagnostic":
@@ -130,6 +139,8 @@ def self_test():
                 elif lane == "restart":
                     fixture(root / "integrationTest", RESTART)
                     directory, required = root / "postgresMaterializationRuntimeTest", NATIVE
+                elif lane == "datagrip":
+                    directory, required = root / "dataGripIntegrationTest", DATAGRIP
                 else:
                     directory, required = root / "test", DIAGNOSTIC
                 fixture(directory, required)
@@ -164,7 +175,7 @@ def self_test():
                 else:
                     if fault != "none":
                         raise AssertionError(f"{lane}/{fault} was accepted")
-                    if count != {"ordinary": 13, "restart": 6, "diagnostic": 7}[lane]:
+                    if count != {"ordinary": 13, "restart": 6, "datagrip": 3, "diagnostic": 7}[lane]:
                         raise AssertionError("wrong positive control count")
                 controls += 1
     print(f"Runtime result verifier: {controls} controls passed")
@@ -172,7 +183,7 @@ def self_test():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("lane", nargs="?", choices=("ordinary", "restart", "diagnostic"))
+    parser.add_argument("lane", nargs="?", choices=("ordinary", "restart", "datagrip", "diagnostic"))
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--root", type=Path, default=Path("build/test-results"))
     args = parser.parse_args()

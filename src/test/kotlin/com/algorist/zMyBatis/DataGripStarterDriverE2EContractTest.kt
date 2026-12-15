@@ -73,7 +73,8 @@ class DataGripStarterDriverE2EContractTest {
                 "docker exec zmybatis-postgres-datagrip-e2e \\",
             ),
         )
-        assertTrue(workflow.contains("dataGripIntegrationTest --stacktrace"))
+        assertTrue(workflow.contains("dataGripIntegrationTest --rerun --stacktrace"))
+        assertTrue(workflow.contains("verify_runtime_test_results.py\" datagrip"))
         assertTrue(workflow.contains("echo \"host=DATAGRIP\""))
         assertTrue(workflow.contains("echo \"ide_release=\$ide_release\""))
     }
