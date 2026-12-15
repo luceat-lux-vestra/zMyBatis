@@ -1,6 +1,6 @@
 # lifecycle-owner: zMyBatis #596 / engineering-governance #52
 # lifecycle-retire: after matched check qualification and disposition
-name: Research check execution parity
+name: Research check matched DSL and conditional driver
 on:
   push:
     branches: [exp/596-check-graph-attribution]
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [baseline, pruned]
+        arm: [baseline, pruned, pruned-lazy]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     steps:
@@ -44,7 +44,7 @@ jobs:
           test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/research-check-graph-attribution.yml"
           test -z "$(git status --porcelain)"
           unset ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME
-          case "$ARM" in baseline|pruned) ;; *) exit 1 ;; esac
+          case "$ARM" in baseline|pruned|pruned-lazy) ;; *) exit 1 ;; esac
           out="$RUNNER_TEMP/check-parity"
           mkdir -p "$out"
           cp build.gradle.kts "$out/original.gradle.kts"
@@ -52,21 +52,37 @@ jobs:
           # Default UI source eligibility must hold, not be assumed.
           git ls-files 'src/testUi/**' > "$out/default-ui-sources.txt"
           test ! -s "$out/default-ui-sources.txt"
-          python3 - "$ARM" <<'PY'
+          python3 - <<'PY'
           from pathlib import Path
-          import sys
           p = Path("build.gradle.kts")
           source = p.read_text()
-          anchor = '            disabledForTestTasks.add("dataGripIntegrationTest")'
-          assert source.count(anchor) == 1
-          if sys.argv[1] == "pruned":
-              addition = '''
-                      disabledForTestTasks.add("testUi")
-                      if (providers.environmentVariable("ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME").orNull != "1") {
-                          disabledForTestTasks.add("postgresMaterializationRuntimeTest")
-                      }'''
-              p.write_text(source.replace(anchor, anchor + addition))
+          def replace(old, new):
+              global source
+              assert source.count(old) == 1, old
+              source = source.replace(old, new)
+          # Every arm uses byte-identical Kotlin DSL source. Runtime inputs alone
+          # select the research arm; configuration cache tracks environment inputs.
+          replace('val postgresMaterializationDriverJarPath: String = postgresMaterializationDriverClasspath',
+                  '''val researchCheckArm = providers.environmentVariable("ARM").get()
+          val researchPgEnabled = providers.environmentVariable("ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME").orNull == "1"
+          val postgresMaterializationDriverJarPath: String? =
+              if (researchCheckArm == "pruned-lazy" && !researchPgEnabled) null
+              else postgresMaterializationDriverClasspath''')
+          replace('        systemProperty("zmybatis.postgresql.materialization.driverJar", postgresMaterializationDriverJarPath)',
+                  '''        postgresMaterializationDriverJarPath?.let {
+                      systemProperty("zmybatis.postgresql.materialization.driverJar", it)
+                  }''')
+          replace('            disabledForTestTasks.add("dataGripIntegrationTest")',
+                  '''            disabledForTestTasks.add("dataGripIntegrationTest")
+                      if (researchCheckArm != "baseline") {
+                          disabledForTestTasks.add("testUi")
+                          if (!researchPgEnabled) {
+                              disabledForTestTasks.add("postgresMaterializationRuntimeTest")
+                          }
+                      }''')
+          p.write_text(source)
           PY
+          echo "RESEARCH_CHECK_SCRIPT_SHA256=$(sha256sum build.gradle.kts | cut -d' ' -f1)"
           git diff -- build.gradle.kts > "$out/build-script.patch"
           java -version
           nproc
@@ -75,7 +91,7 @@ jobs:
           test ! -d core/build/test-results
           test ! -d mybatis-engine/build/test-results
           start=$(python3 -c 'import time; print(time.monotonic_ns())')
-          ./gradlew check :core:check :mybatis-engine:check 2>&1 | tee "$out/check.log"
+          ./gradlew --info --console=plain check :core:check :mybatis-engine:check 2>&1 | tee "$out/check.log"
           finish=$(python3 -c 'import time; print(time.monotonic_ns())')
           echo "RESEARCH_CHECK_ELAPSED arm=$ARM elapsed_ms=$(((finish-start)/1000000))"
           if grep -E 'AsyncLog\.log|Worker exited due to exception|TestLoggerAssertionError|IllegalStateException: Check failed' "$out/check.log"; then
@@ -137,6 +153,40 @@ jobs:
           (out / "coverage.xml").write_bytes(report.read_bytes())
           print("RESEARCH_CHECK_LOCAL_PROOF=PASS")
           PY
+          # Native PG proof is outside the timed comparison. Same candidate source,
+          # service-enabled environment must invalidate prior configuration as needed.
+          if [ "$ARM" = pruned-lazy ]; then
+            trap 'docker rm -f research-check-pg >/dev/null 2>&1 || true; cp "$out/original.gradle.kts" build.gradle.kts' EXIT
+            docker run --detach --rm --name research-check-pg \
+              -e POSTGRES_USER=zmybatis -e POSTGRES_DB=zmybatis \
+              -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:5432:5432 \
+              postgres@sha256:0b2882c46a2b8d8e148431b333394348cf4d7f15aec6df7f17d51dc641e56cfa
+            ready=0
+            for attempt in $(seq 1 60); do
+              if docker exec research-check-pg psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx 1; then
+                ready=1
+                break
+              fi
+              sleep 1
+            done
+            test "$ready" = 1
+            rm -rf build/test-results/postgresMaterializationRuntimeTest
+            ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME=1 ./gradlew --console=plain postgresMaterializationRuntimeTest --rerun 2>&1 | tee "$out/pg.log"
+            if grep -E 'AsyncLog\.log|Worker exited due to exception|TestLoggerAssertionError|IllegalStateException: Check failed' "$out/pg.log"; then
+              exit 1
+            fi
+            python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, ".github/workflow-policy")
+          from verify_runtime_test_results import verify, NATIVE
+          count = verify(Path("build/test-results/postgresMaterializationRuntimeTest"), NATIVE, check_output=True)
+          assert count == 3, count
+          print("RESEARCH_CHECK_NATIVE_PG=PASS cases=3")
+          PY
+            cp -r build/test-results/postgresMaterializationRuntimeTest "$out/"
+            docker rm -f research-check-pg
+          fi
           cp "$out/original.gradle.kts" build.gradle.kts
           git diff --exit-code HEAD --
       - name: Retain exact comparison evidence
