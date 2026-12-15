@@ -506,6 +506,12 @@ class StarterDatabaseE2EIsolationContractTest {
             readinessFollowsSwitchCallback(claim.replace("aroundSwitch.invoke(this) { switchProject(switchTo) }",
                 "aroundSwitch.invoke(this) { switchProject(switchTo); finishProjectSwitch(previousId) }")
                 .replace("\n                    finishProjectSwitch(previousId)", "")))
+        assertFalse("provisioning between callback and readiness must fail",
+            readinessFollowsSwitchCallback(claim.replace("finishProjectSwitch(previousId)",
+                "ensureDataSource()\n                    finishProjectSwitch(previousId)")))
+        assertFalse("readiness after the preview branch begins must fail",
+            readinessFollowsSwitchCallback(claim.replace("finishProjectSwitch(previousId)", "")
+                .replace("if (preview == null) {", "if (preview == null) {\n                    finishProjectSwitch(previousId)")))
         val schemaMethod = shared.substringAfter("fun registeredActionSwitchesSchemasOnSameBackendConnection()")
             .substringBefore("@Test")
         assertFalse("schema provisioning before quarantine guard must not pass",
@@ -792,9 +798,16 @@ class StarterDatabaseE2EIsolationContractTest {
         val readiness = "finishProjectSwitch(previousId)"
         val start = claim.indexOf(callback)
         val finish = claim.indexOf(readiness)
-        return start >= 0 && finish >= start + callback.length &&
-            claim.indexOf(readiness, finish + readiness.length) == -1 &&
-            claim.substring(start + callback.length, finish).contains("assertEquals(switchTo.toRealPath(), projectDir)\n                    }")
+        if (start < 0 || finish < start + callback.length ||
+            claim.indexOf(readiness, finish + readiness.length) != -1) return false
+        // Bounded source shape: only the known assertion, callback closure,
+        // whitespace and full-line comments may precede readiness.
+        val between = claim.substring(start + callback.length, finish)
+            .lineSequence().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("//") }.toList()
+        return between == listOf("assertEquals(switchTo.toRealPath(), projectDir)", "}") &&
+            claim.substring(finish + readiness.length).trimStart().startsWith("}\n") &&
+            finish < claim.indexOf("if (preview == null)")
     }
 
     private fun countTestAnnotations(source: String): Int =

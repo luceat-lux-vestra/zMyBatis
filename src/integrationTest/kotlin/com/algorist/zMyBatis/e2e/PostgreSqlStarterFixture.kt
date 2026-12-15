@@ -454,20 +454,23 @@ internal class PostgreSqlExecutionProbe private constructor(
             try {
                 block(barrier)
             } catch (primary: Throwable) {
-                // A failed fixture must not release its lock while an observed
-                // exact waiter can still reach the sequence projection.
-                // This is failure cleanup only, never automatic-close evidence.
+                // Attempt to stop every observed exact waiter under the held
+                // lock before release. If observation/cancellation fails or
+                // expires, retain the primary failure with a cleanup failure;
+                // connection close still releases the lock. Never claim
+                // automatic-close evidence or successful cleanup in that case.
                 try {
-                    val live = barrier.activeBackendStates()
-                    if (live.isNotEmpty()) {
-                        check(live.size == 1 && live.values.single()) {
-                            "failure cleanup requires one exact blocked fixture waiter"
+                    check(pollUntil(5_000) {
+                        val live = barrier.activeBackendStates()
+                        // A query still reaching the lock is not eligible for
+                        // cancellation yet. Reobserve it under the held lock.
+                        // The cancellation SQL independently rechecks each PID.
+                        live.filterValues { it }.keys.forEach { pid ->
+                            barrier.cancelControlIfStillBlocked(pid, "failed_fixture")
                         }
-                        val pid = live.keys.single()
-                        barrier.cancelControlIfStillBlocked(pid, "failed_fixture")
-                        check(pollUntil(5_000) { barrier.activeBackendStates().isEmpty() }) {
-                            "failed fixture waiter did not stop before lock release"
-                        }
+                        live.isEmpty()
+                    }) {
+                        "failed fixture waiters did not stop before lock release"
                     }
                     assertNotExecuted()
                 } catch (cleanup: Throwable) {

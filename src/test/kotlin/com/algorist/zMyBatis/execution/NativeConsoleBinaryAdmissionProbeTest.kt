@@ -356,9 +356,8 @@ class NativeConsoleBinaryAdmissionProbeTest {
             "com.intellij.openapi.project.Project", "com.intellij.psi.PsiFile", "com.intellij.openapi.editor.Editor",
             "com.intellij.openapi.util.TextRange", "com.intellij.database.settings.DatabaseSettings" + '$' + "ExecOption")
         val fields = listOf("editor", "model", "execOption").map { factory.returnType.getField(it) }
-        // Qualify the actual membership fence declarations as well. Keep
-        // their reflected descriptors visible for pinned-SDK evidence;
-        // do not invent a golden return descriptor before observing it.
+        // Membership ABI observed on the pinned SDK in CI 49559703217.
+        // Include it in the independent golden signature inventory below.
         val membership = listOf(
             DatabaseSessionManager::class.java.methods.single { method ->
                 method.name == "getSessions" && method.parameterCount == 2 &&
@@ -379,11 +378,15 @@ class NativeConsoleBinaryAdmissionProbeTest {
         }
         val production = direct + factory + membership
         val methods = production + comparison
-        val pinnedMethods = methods - membership.toSet()
-        // Golden ABI contract from the qualified pinned SDK (CI 49366455902).
+        val pinnedMethods = methods
+        // Golden ABI contract from the qualified pinned SDK (CI 49366455902 and 49559703217).
         // Do not derive these expectations from the reflection result under test:
         // a changed return type, declaring owner or field type must fail admission.
         val expectedMethods = mapOf(
+            "com.intellij.database.console.session.DatabaseSessionManager.getSessions" to
+                "(Lcom/intellij/openapi/project/Project;Lcom/intellij/database/dataSource/LocalDataSource;)Ljava/util/List;",
+            "com.intellij.database.console.session.DatabaseSession.getClients" to
+                "()[Lcom/intellij/database/console/client/DatabaseSessionClient;",
             "com.intellij.database.console.JdbcConsole.getSession" to
                 "()Lcom/intellij/database/console/session/DatabaseSession;",
             "com.intellij.database.console.JdbcConsole.getSearchPath" to
@@ -427,6 +430,7 @@ class NativeConsoleBinaryAdmissionProbeTest {
         val staticMethods = pinnedMethods.filter { Modifier.isStatic(it.modifiers) }
             .map { it.declaringClass.name + "." + it.name }.toSet()
         assertEquals("qualified native static access changed", setOf(
+            "com.intellij.database.console.session.DatabaseSessionManager.getSessions",
             "com.intellij.database.console.JdbcConsoleProvider.findScriptModelNoInject",
             "com.intellij.database.console.JdbcConsoleProvider.doRunQueryInConsole",
             "com.intellij.database.console.JdbcConsoleProvider.chooseStatements",
