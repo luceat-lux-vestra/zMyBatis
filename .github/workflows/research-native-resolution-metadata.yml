@@ -1,0 +1,137 @@
+# lifecycle-owner: zMyBatis #596 / engineering-governance #52
+# lifecycle-retire: remove after metadata reuse feasibility and disposition
+# Isolated prep-only study; no product changes, cache writes or required gate.
+name: Research native resolution metadata
+on:
+  push:
+    branches: [exp/596-native-resolution-metadata]
+permissions:
+  contents: read
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+  prep:
+    needs: javaLts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Install identical ARM64 EGL dependencies
+        run: bash .github/scripts/install-arm64-egl.sh
+      - name: Isolate native metadata and layout reuse
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          root="$GITHUB_WORKSPACE"
+          out="$RUNNER_TEMP/native-resolution-metadata"
+          work="$RUNNER_TEMP/metadata-worktree"
+          home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          modules="$home/caches/modules-2"
+          test -d "$modules"
+          test ! -e "$work"
+          mkdir -p "$out"
+          git worktree add --detach "$work" "$GITHUB_SHA"
+          cd "$work"
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          args=(-Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain)
+          snapshot() {
+            local dest="$1"
+            mkdir -p "$dest"
+            find "$modules" -mindepth 1 -maxdepth 1 -type d -name 'metadata-*' -exec cp -a -t "$dest" -- {} +
+            find "$dest" -type f \( -name '*.lock' -o -name gc.properties \) -delete
+            test -n "$(find "$dest" -type f -print -quit)"
+            du -sb "$dest"
+          }
+          restore() {
+            local source="$1"
+            test -d "$source"
+            find "$modules" -mindepth 1 -maxdepth 1 -type d -name 'metadata-*' -exec rm -rf -- {} +
+            cp -a "$source"/metadata-* "$modules/"
+          }
+          fresh() {
+            cd "$root"
+            git worktree remove --force "$work"
+            git worktree add --detach "$work" "$GITHUB_SHA"
+            cd "$work"
+            test ! -d .gradle/configuration-cache
+            test ! -d .intellijPlatform
+            test ! -d build
+          }
+          prep() {
+            local arm="$1" start end
+            mkdir -p "$out/$arm"
+            start=$(date +%s%3N)
+            ./gradlew "${args[@]}" --info integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest 2>&1 | tee "$out/$arm/prep.log"
+            end=$(date +%s%3N)
+            grep -Eq '^ZMYBATIS_E2E_TASK task=:verifyStarterSecurityGraph outcome=SUCCESS duration_ms=[0-9]+$' "$out/$arm/prep.log"
+            for task in compileIntegrationTestKotlin prepareSandbox_integrationTest; do
+              grep -Eq "^ZMYBATIS_E2E_TASK task=:$task outcome=(SUCCESS|FROM_CACHE|UP_TO_DATE) duration_ms=[0-9]+$" "$out/$arm/prep.log"
+            done
+            if grep -Eq '^ZMYBATIS_E2E_TASK task=:(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' "$out/$arm/prep.log"; then exit 1; fi
+            test ! -d build/distributions
+            (cd build/classes/kotlin/integrationTest && find . -type f -name '*.class' -print0 | sort -z | xargs -0 -r sha256sum) > "$out/$arm/classes.sha256"
+            test -s "$out/$arm/classes.sha256"
+            echo "RESEARCH_METADATA_PREP arm=$arm elapsed_ms=$((end-start)) classes=$(wc -l < "$out/$arm/classes.sha256") digest=$(sha256sum "$out/$arm/classes.sha256" | cut -d' ' -f1)"
+            python3 - "$out/$arm/prep.log" "$arm" <<'PY'
+          import pathlib
+          import sys
+          lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+          print("RESEARCH_METADATA_REQUESTS arm=" + sys.argv[2] + " " + " ".join(f"{label}={sum(needle in x for x in lines)}" for label, needle in (
+              ("missing", "Resource missing."), ("download", "Downloading https:"), ("metadata", "maven-metadata.xml"), ("evictions", "Cache entries evicted"))))
+          PY
+          }
+          ./gradlew --stop
+          snapshot "$out/original-metadata"
+          prep seed
+          ./gradlew --stop
+          snapshot "$out/warm-metadata"
+          test -d .intellijPlatform/ides/layoutIndex
+          test -n "$(find .intellijPlatform/ides/layoutIndex -type f -name '*.json' -print -quit)"
+          cp -a .intellijPlatform/ides/layoutIndex "$out/layoutIndex"
+          du -sb "$out/layoutIndex"
+          # The artifact store and transforms remain warm for all measured replay arms.
+          # Only binary dependency metadata and the native layout index are restored.
+          for arm in original1 metadata metadata_layout original2; do
+            fresh
+            start=$(date +%s%3N)
+            if [[ "$arm" == original* ]]; then
+              restore "$out/original-metadata"
+            else
+              restore "$out/warm-metadata"
+            fi
+            if [ "$arm" = metadata_layout ]; then
+              mkdir -p .intellijPlatform/ides
+              cp -a "$out/layoutIndex" .intellijPlatform/ides/layoutIndex
+            fi
+            echo "RESEARCH_METADATA_RESTORE arm=$arm elapsed_ms=$(($(date +%s%3N)-start))"
+            prep "$arm"
+            cmp "$out/seed/classes.sha256" "$out/$arm/classes.sha256"
+            ./gradlew --stop
+          done
+          # Do not upload Gradle binary metadata or layout paths; only measurements.
+          rm -rf -- "$out/original-metadata" "$out/warm-metadata" "$out/layoutIndex"
+          cd "$root"
+          git worktree remove --force "$work"
+          echo RESEARCH_METADATA_CLASS_PARITY=PASS
+      - name: Retain evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: research-native-resolution-metadata
+          path: |
+            ${{ runner.temp }}/native-resolution-metadata/*/prep.log
+            ${{ runner.temp }}/native-resolution-metadata/*/classes.sha256
+          if-no-files-found: error
+          retention-days: 3
