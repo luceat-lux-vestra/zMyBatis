@@ -16,6 +16,9 @@ import java.sql.Connection
 import java.sql.SQLException
 import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.postgresql.Driver as PostgreSqlDriver
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.time.Duration.Companion.minutes
@@ -377,6 +380,25 @@ internal class PostgreSqlExecutionProbe private constructor(
 
         fun blockedBackendPids(): List<Int> = backendPids(blockedByHolder = true)
         fun activeBackendPids(): List<Int> = backendPids(blockedByHolder = false)
+
+        // Only for an isolated JDBC control after its observation, never for
+        // the packaged native query or as evidence of automatic termination.
+        internal fun cancelControlIfStillBlocked(pid: Int) {
+            val sql = "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ? AND state = 'active'" +
+                " AND strpos(query, ?) > 0 AND strpos(query, 'pg_advisory_xact_lock') > 0" +
+                " AND wait_event_type = 'Lock' AND wait_event = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            connection.prepareStatement(sql).use { statement ->
+                statement.queryTimeout = 5
+                statement.setInt(1, pid)
+                statement.setString(2, sequence)
+                statement.executeQuery().use { rows ->
+                    if (rows.next()) {
+                        println("ZMYBATIS_592_DISCONNECT_CONTROL cleanup_cancel_requested=${rows.getBoolean(1)}")
+                        check(!rows.next())
+                    }
+                }
+            }
+        }
     }
 
     fun withExecutionBarrier(block: (ExecutionBarrier) -> Unit) {
@@ -393,6 +415,100 @@ internal class PostgreSqlExecutionProbe private constructor(
             // Session-owned lock is held throughout the project switch. The
             // independent connection's close releases it even on test failure.
             block(ExecutionBarrier(holder, sequence))
+        }
+    }
+
+    /**
+     * Calibrate transport loss without any IDE or zMyBatis dispatch. The same
+     * actual server and pinned JDBC driver execute a distinct disposable
+     * locked query. A bounded poll measures server state, not elapsed time
+     * alone. The default arm is an observation, not a forced result.
+     */
+    private fun observeJdbcDisconnect(intervalMs: Int?): Boolean {
+        var stopped = false
+        withExecutionBarrier { barrier ->
+            val properties = Properties().apply {
+                setProperty("user", "zmybatis")
+                setProperty("connectTimeout", "5")
+                setProperty("socketTimeout", "20")
+                if (intervalMs != null) setProperty("options", "-c client_connection_check_interval=$intervalMs")
+            }
+            checkNotNull(PostgreSqlDriver().connect(POSTGRES_E2E_URL, properties)).use { client ->
+                val (pid, observedInterval) = client.createStatement().use { statement ->
+                    statement.queryTimeout = 5
+                    statement.executeQuery("SELECT pg_backend_pid(), setting::integer FROM pg_settings " +
+                        "WHERE name = 'client_connection_check_interval'").use { rows ->
+                        check(rows.next()) { "server must expose client_connection_check_interval" }
+                        val identity = rows.getInt(1) to rows.getInt(2)
+                        check(!rows.next())
+                        identity
+                    }
+                }
+                if (intervalMs != null) check(observedInterval == intervalMs)
+                val worker = Executors.newSingleThreadExecutor()
+                var primary: Throwable? = null
+                try {
+                    val future = worker.submit<Boolean> {
+                        try {
+                            client.createStatement().use { statement ->
+                                statement.queryTimeout = 20
+                                statement.executeQuery(blockedExecutionSql).use { rows -> rows.next() }
+                            }
+                        } catch (_: SQLException) {
+                            false
+                        }
+                    }
+                    check(pollUntil(5_000) { barrier.blockedBackendPids() == listOf(pid) }) {
+                        "JDBC disconnect control must reach the independent lock"
+                    }
+                    assertNotExecuted()
+                    // Abort the transport, not Statement.cancel(). The server
+                    // may retain the query after the client has gone away.
+                    client.abort(Executor { task -> task.run() })
+                    check(!future.get(5, TimeUnit.SECONDS)) { "aborted client must not return a successful row" }
+                    stopped = pollUntil(5_000) { pid !in barrier.activeBackendPids() }
+                    val stillBlocked = pid in barrier.blockedBackendPids()
+                    assertNotExecuted()
+                    println("ZMYBATIS_592_DISCONNECT_CONTROL interval_ms=$observedInterval " +
+                        "transport_abort=true stopped_before_cleanup=$stopped still_blocked=$stillBlocked")
+                } catch (failure: Throwable) {
+                    primary = failure
+                    throw failure
+                } finally {
+                    fun cleanup(action: () -> Unit) {
+                        try {
+                            action()
+                        } catch (failure: Throwable) {
+                            val original = primary
+                            if (original == null) primary = failure
+                            else if (original !== failure) original.addSuppressed(failure)
+                        }
+                    }
+                    cleanup { if (!client.isClosed) client.abort(Executor { task -> task.run() }) }
+                    cleanup { barrier.cancelControlIfStillBlocked(pid) }
+                    cleanup {
+                        check(pollUntil(5_000) { pid !in barrier.activeBackendPids() }) {
+                            "isolated JDBC control must not survive its cleanup"
+                        }
+                    }
+                    cleanup {
+                        worker.shutdownNow()
+                        check(worker.awaitTermination(5, TimeUnit.SECONDS))
+                    }
+                    primary?.let { throw it }
+                }
+            }
+        }
+        assertNotExecuted()
+        return stopped
+    }
+
+    private fun pollUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (true) {
+            if (condition()) return true
+            if (System.nanoTime() >= deadline) return false
+            Thread.sleep(100)
         }
     }
 
@@ -506,6 +622,20 @@ internal class PostgreSqlExecutionProbe private constructor(
         private fun connect(): Connection = checkNotNull(
             PostgreSqlDriver().connect(POSTGRES_E2E_URL, Properties().apply { setProperty("user", "zmybatis") }),
         )
+
+        fun calibrateClientDisconnect() {
+            val defaultStopped = reserve().use { probe ->
+                probe.provision()
+                probe.observeJdbcDisconnect(intervalMs = null)
+            }
+            val checkedStopped = reserve().use { probe ->
+                probe.provision()
+                probe.observeJdbcDisconnect(intervalMs = 1_000)
+            }
+            println("ZMYBATIS_592_DISCONNECT_CONTROL default_stopped=$defaultStopped " +
+                "checked_stopped=$checkedStopped native_equivalence=unverified")
+            check(checkedStopped) { "enabled server connection-check control must stop after transport abort" }
+        }
 
         // Reserve SQL identifiers without contacting PostgreSQL. Mapper sources
         // can be written before IDEA indexes them; only the selected DB claim

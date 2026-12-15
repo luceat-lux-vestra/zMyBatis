@@ -188,7 +188,17 @@ after normal IDE shutdown and execute the exact SQL as a JDBC positive control. 
 IDE launch or named JUnit case; no forced-exit PASS. This is a bounded in-flight query
 termination test, not proof of automatic SDK document/history editor disposal after
 pre-dispatch invalidation, universal native cancellation, or schema change inside preflight.
-Actual host behavior must be established by the exact candidate CI.
+Actual host behavior must be established by the exact candidate CI. The default
+server-setting native gate remains strict; CI49434077707 observed real project
+switch and JDBC remote-process termination request, but the server query remained
+active beyond the deadline. PostgreSQL's documented client_connection_check_interval
+may affect disconnect detection during a running query. Before the native case,
+two separately provisioned JDBC-only controls now measure transport abort at the
+actual default setting and at 1000 ms, with live server readback, independent lock,
+bounded polling and unchanged sequences. Any control cancellation is explicitly
+fixture cleanup after the observation; it is not a native cancellation result.
+No server-wide or native datasource setting change, no waiver of the original
+native deadline, and no inference of legacy-wrapper equivalence from JDBC controls.
 The restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
 class retains both deliberate launches and the strict theme reporter. Never

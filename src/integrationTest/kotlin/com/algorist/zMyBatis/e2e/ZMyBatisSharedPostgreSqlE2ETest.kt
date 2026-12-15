@@ -1225,6 +1225,9 @@ class ZMyBatisSharedPostgreSqlE2ETest {
      * invalidation fixture and does not identify disposed SDK editor objects.
      */
     private fun Driver.switchWithNativeQueryInFlight(switch: () -> Unit) {
+        // Distinguish server-side transport-loss behavior from IDE lifecycle.
+        // These independent probes do not change the native datasource or gate.
+        PostgreSqlExecutionProbe.calibrateClientDisconnect()
         projectCloseProbe.withExecutionBarrier { barrier ->
             projectCloseProbe.assertNotExecuted()
             check(barrier.activeBackendPids().isEmpty()) { "fixture query must not already be active" }
@@ -1265,8 +1268,20 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             // A forced IDE exit, timeout or merely closing the result grid is
             // insufficient: the fixture must reach the new live project.
             switch()
-            waitFor("old native query no longer active while independent lock remains held", timeout = 30.seconds) {
-                barrier.activeBackendPids().isEmpty()
+            try {
+                waitFor("old native query no longer active while independent lock remains held", timeout = 30.seconds) {
+                    barrier.activeBackendPids().isEmpty()
+                }
+            } catch (failure: Throwable) {
+                runCatching {
+                    val active = barrier.activeBackendPids()
+                    val waiting = barrier.blockedBackendPids()
+                    println("ZMYBATIS_592_PROJECT_CLOSE timeout_observation=true " +
+                        "original_backend_active=${blocked in active} original_backend_still_blocked=${blocked in waiting} " +
+                        "active_count=${active.size} blocked_count=${waiting.size}")
+                    projectCloseProbe.assertNotExecuted()
+                }.exceptionOrNull()?.let { if (it !== failure) failure.addSuppressed(it) }
+                throw failure
             }
             projectCloseProbe.assertNotExecuted()
             println("ZMYBATIS_592_PROJECT_CLOSE old_project_closed=true native_query_active=false server_sentinel=unchanged sdk_editor_disposal=unverified")
