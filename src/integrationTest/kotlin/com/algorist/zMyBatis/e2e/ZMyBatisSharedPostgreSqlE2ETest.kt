@@ -830,16 +830,31 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 button("Execute").click()
             }
 
+            // Database Tools may leave its Output tab selected even after
+            // successfully fetching the first result. Observe the existing
+            // native grid, or select the uniquely identified result tab once.
+            // Never execute the query again or infer the value from Output.
+            var selectedResultTab = false
             waitFor(
                 message = "PostgreSQL Database Tools result grid contains the direct Java raw value",
                 timeout = 2.minutes,
             ) {
-                try {
-                    freshNativeResult("45002")
-                } catch (_: com.intellij.driver.sdk.WaitForException) {
+                if (freshNativeResult("45002")) {
+                    true
+                } else {
+                    if (!selectedResultTab && nativeMatrices().isEmpty()) {
+                        ideFrame {
+                            val tabs = getAllTexts { it.text == "RESULT_VALUE:integer" }
+                            if (tabs.size == 1) {
+                                tabs.single().click()
+                                selectedResultTab = true
+                            }
+                        }
+                    }
                     false
                 }
             }
+            println("ZMYBATIS_592_JAVA_RAW native_grid_verified=true selected_result_tab=$selectedResultTab")
             ui.waitForNoOpenedDialogs()
             probe.assertExecutedOnce()
         }

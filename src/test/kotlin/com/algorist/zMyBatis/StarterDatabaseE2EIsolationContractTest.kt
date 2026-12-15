@@ -574,6 +574,11 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("it.component.isShowing()") &&
                 shared.contains("nativeMatrices().singleOrNull { it.containsNativeValue(value) } == mapOf(0 to mapOf(0 to value))") &&
                 shared.contains("nativeMatrices().any { it.containsNativeValue(value) }") &&
+                shared.contains("getAllTexts { it.text == \"RESULT_VALUE:integer\" }") &&
+                shared.contains("if (!selectedResultTab && nativeMatrices().isEmpty())") &&
+                shared.contains("tabs.size == 1") &&
+                shared.contains("freshNativeResult(\"45002\")") &&
+                shared.contains("native_grid_verified=true selected_result_tab=") &&
                 shared.contains("stale visible native result must not satisfy a new claim") &&
                 shared.contains("probe.assertNotExecuted()") &&
                 shared.contains("probe.assertExecutedOnce()") &&
