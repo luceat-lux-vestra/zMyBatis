@@ -286,10 +286,17 @@ class StarterDatabaseE2EIsolationContractTest {
         )
 
         val workflow = source(".github/workflows/e2e.yml")
+        val ideaWorkflow = workflow.substringBefore("\n  dataGripStarterDriver:")
+        val candidateResolution = ideaWorkflow.substringAfter("      - name: Resolve exact validation candidate")
+            .substringBefore("      - name: Start pinned PostgreSQL E2E service")
         assertTrue(
-            "IDEA workflow must pass the resolved candidate version into the IDE process identity proof",
-            workflow.contains(
-                "echo \"ZMYBATIS_E2E_CANDIDATE_VERSION=\$candidate_version\" >> \"\$GITHUB_ENV\"",
+            "IDEA workflow must export the resolved archive, digest and candidate version together",
+            candidateResolution.contains(
+                "          {\n" +
+                    "            echo \"ZMYBATIS_E2E_PLUGIN_ARCHIVE=\$artifact\"\n" +
+                    "            echo \"ZMYBATIS_E2E_CANDIDATE_SHA256=\$actual_sha256\"\n" +
+                    "            echo \"ZMYBATIS_E2E_CANDIDATE_VERSION=\$candidate_version\"\n" +
+                    "          } >> \"\$GITHUB_ENV\"",
             ),
         )
     }
