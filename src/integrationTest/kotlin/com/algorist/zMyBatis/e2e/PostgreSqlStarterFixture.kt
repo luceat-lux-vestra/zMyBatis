@@ -696,6 +696,7 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     credential: RestartPostgreSqlCredential? = null,
     clientConnectionCheckIntervalMs: Int? = null,
 ): String = withContext {
+    // Only the isolated test-only checked datasource may override the interval.
     check(clientConnectionCheckIntervalMs == null ||
         (credential == null && dataSourceName == POSTGRES_CHECKED_DATA_SOURCE_NAME && clientConnectionCheckIntervalMs == 1000))
     val project = singleProject()
@@ -795,8 +796,9 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
         message = "fixture: Database Tools persisted the exact datasource and pinned driver reference",
         timeout = 30.seconds,
     ) {
-        val file = projectDir.resolve(".idea/dataSources.xml")
-        Files.isRegularFile(file) && readPostgreSqlDataSourceId(projectDir, driverId, dataSourceName) == fixtureId
+        // A previous datasource may already have created the file. Absence
+        // of this new named entry is a pending save, not a failed identity.
+        readPersistedPostgreSqlDataSourceIdOrNull(projectDir, driverId, dataSourceName) == fixtureId
     }
     println("ZMYBATIS_E2E_FIXTURE phase=identity_persisted")
     fixtureId
@@ -806,11 +808,19 @@ internal fun readPostgreSqlDataSourceId(
     projectDir: Path,
     driverId: String = POSTGRES_E2E_DRIVER_ID,
     dataSourceName: String = POSTGRES_E2E_DATA_SOURCE_NAME,
-): String {
+): String = checkNotNull(readPersistedPostgreSqlDataSourceIdOrNull(projectDir, driverId, dataSourceName)) {
+    "Database Tools-created PostgreSQL datasource '$dataSourceName' was not persisted"
+}
+
+// Only absence is retryable while the asynchronous save is pending.
+// Malformed XML, duplicate identity, or incorrect driver must still fail.
+private fun readPersistedPostgreSqlDataSourceIdOrNull(
+    projectDir: Path,
+    driverId: String,
+    dataSourceName: String,
+): String? {
     val dataSourcesFile = projectDir.resolve(".idea/dataSources.xml")
-    check(Files.isRegularFile(dataSourcesFile)) {
-        "Database Tools must persist .idea/dataSources.xml before target binding"
-    }
+    if (!Files.isRegularFile(dataSourcesFile)) return null
 
     val factory = DocumentBuilderFactory.newInstance().apply {
         setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
@@ -823,6 +833,7 @@ internal fun readPostgreSqlDataSourceId(
         factory.newDocumentBuilder().parse(input)
     }
     val dataSources = document.getElementsByTagName("data-source")
+    var matchedId: String? = null
     for (index in 0 until dataSources.length) {
         val attributes = dataSources.item(index).attributes
         if (attributes.getNamedItem("name")?.nodeValue == dataSourceName) {
@@ -837,10 +848,11 @@ internal fun readPostgreSqlDataSourceId(
             check(!uuid.isNullOrBlank()) {
                 "Database Tools-created PostgreSQL datasource must have a stable UUID"
             }
-            return uuid
+            check(matchedId == null) { "Duplicate persisted datasource '$dataSourceName'" }
+            matchedId = uuid
         }
     }
-    error("Database Tools-created PostgreSQL datasource '$dataSourceName' was not persisted")
+    return matchedId
 }
 
 private fun xmlFixtureValue(value: String): String =
