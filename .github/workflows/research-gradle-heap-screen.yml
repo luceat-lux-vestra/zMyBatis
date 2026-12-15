@@ -1,0 +1,103 @@
+# lifecycle-owner: zMyBatis #596 / engineering-governance #52
+# lifecycle-retire: remove after measured heap screen and disposition
+# Isolated prep-only study; no product changes, cache writes or required gate.
+name: Research fresh Gradle heap screen
+on:
+  push:
+    branches: [exp/596-gradle-heap-screen]
+permissions:
+  contents: read
+jobs:
+  javaLts:
+    uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
+    permissions: {}
+  prep:
+    needs: javaLts
+    strategy:
+      fail-fast: false
+      matrix:
+        heap: [512m, 2048m]
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.javaLts.outputs.major }}
+          check-latest: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Install identical ARM64 EGL dependencies
+        run: bash .github/scripts/install-arm64-egl.sh
+      - name: Fresh daemon ordinary prep with GC evidence
+        env:
+          HEAP: ${{ matrix.heap }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          case "$HEAP" in 512m|2048m) ;; *) exit 1 ;; esac
+          out="$RUNNER_TEMP/gradle-heap-screen"
+          mkdir -p "$out"
+          test ! -d .gradle/configuration-cache
+          test ! -d .intellijPlatform
+          free -m
+          nproc
+          java -version
+          version="0.0.0-validation.sha${GITHUB_SHA:0:12}"
+          # Pin the Kotlin daemon to the original observed 512m/384m settings;
+          # vary only Gradle daemon max heap, add identical GC logging.
+          jvm="-Xms256m -Xmx$HEAP -XX:MaxMetaspaceSize=384m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8 -Xlog:gc*,safepoint:file=$out/gc.log:uptime,level,tags"
+          start=$(date +%s%3N)
+          ./gradlew "-Dorg.gradle.jvmargs=$jvm" \
+            "-Pkotlin.daemon.jvmargs=-Xmx512m -XX:MaxMetaspaceSize=384m" \
+            -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain --info \
+            integrationTestClasses verifyStarterSecurityGraph koverFindJar prepareSandbox_integrationTest \
+            2>&1 | tee "$out/prep.log"
+          end=$(date +%s%3N)
+          grep -F "Starting build in new daemon" "$out/prep.log"
+          grep -F -- "-Xmx$HEAP" "$out/prep.log"
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:verifyStarterSecurityGraph outcome=SUCCESS duration_ms=[0-9]+$' "$out/prep.log"
+          for task in compileIntegrationTestKotlin prepareSandbox_integrationTest; do
+            grep -Eq "^ZMYBATIS_E2E_TASK task=:$task outcome=(SUCCESS|FROM_CACHE|UP_TO_DATE) duration_ms=[0-9]+$" "$out/prep.log"
+          done
+          if grep -Eq '^ZMYBATIS_E2E_TASK task=:(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' "$out/prep.log"; then
+            echo "::error::Unexpected product producer"
+            exit 1
+          fi
+          test ! -d build/distributions
+          (
+            cd build/classes/kotlin/integrationTest
+            find . -type f -name '*.class' -print0 | sort -z | xargs -0 -r sha256sum
+          ) > "$out/classes.sha256"
+          test -s "$out/classes.sha256"
+          test -s "$out/gc.log"
+          echo "RESEARCH_HEAP_PASS heap=$HEAP elapsed_ms=$((end-start)) class_count=$(wc -l < "$out/classes.sha256") class_manifest=$(sha256sum "$out/classes.sha256" | cut -d' ' -f1) sha=$GITHUB_SHA"
+          python3 - "$out/gc.log" <<'PY'
+          import pathlib
+          import re
+          import sys
+          lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+          pauses = []
+          for line in lines:
+              if "[gc]" in line and "Pause " in line:
+                  match = re.search(r" ([0-9.]+)ms$", line)
+                  if match:
+                      pauses.append(float(match.group(1)))
+          print(f"RESEARCH_HEAP_GC pause_count={len(pauses)} pause_total_ms={sum(pauses):.3f} max_pause_ms={max(pauses, default=0):.3f}")
+          PY
+          free -m
+          git diff --quiet HEAD --
+      - name: Retain GC and preparation evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: research-gradle-heap-${{ matrix.heap }}
+          path: ${{ runner.temp }}/gradle-heap-screen
+          if-no-files-found: error
+          retention-days: 3
