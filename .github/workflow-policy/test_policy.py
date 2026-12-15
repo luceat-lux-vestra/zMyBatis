@@ -489,15 +489,28 @@ jobs:
            all(fragment in build_source for fragment in (
                "\n  prScope:",
                "\n  starterDriver:",
-               "needs: [ prScope, build, javaLts ]",
+               "needs: [ prScope, javaLts ]",
                "java_lts: ${{ needs.javaLts.outputs.major }}",
                "uses: ./.github/workflows/e2e.yml",
-               "candidate_artifact_name: ${{ needs.build.outputs.candidate_artifact_name }}",
-               "candidate_sha256: ${{ needs.build.outputs.candidate_sha256 }}",
+               "EXPECTED_ARTIFACT_NAME: ${{ needs.build.outputs.candidate_artifact_name }}",
+               "EXPECTED_CANDIDATE_SHA256: ${{ needs.build.outputs.candidate_sha256 }}",
+               "EXPECTED_CANDIDATE_ARTIFACT_ID: ${{ needs.build.outputs.candidate_artifact_id }}",
+               "python3 .github/workflow-policy/verify_e2e_overlap_identity.py gate",
                "needs: [ prScope, build, test, dependencySubmissionValidation, verify, lint, dependencyReview, starterDriver ]",
                "E2E_RESULT: ${{ needs.starterDriver.result }}",
                "E2E_REQUIRED:",
            )), failures)
+    starter_job = build_source.split("\n  starterDriver:", 1)[1].split("\n  mergeGate:", 1)[0]
+    expect("E2E starts independently of Build; only Merge Gate accepts the independent artifact identity",
+           "needs: [ prScope, javaLts ]" in starter_job
+           and "needs.build.outputs" not in starter_job
+           and e2e_source.count("source .github/scripts/resolve-e2e-candidate.sh") == 2
+           and e2e_source.index("Prepare independent E2E tasks") < e2e_source.index("Resolve exact validation candidate")
+           and e2e_source.index("Prepare independent DataGrip E2E tasks") < e2e_source.rindex("Resolve exact validation candidate")
+           and build_source.index('exit "$failed"') < build_source.index("verify_e2e_overlap_identity.py gate")
+           and "candidate_artifact_id: ${{ steps.upload-candidate.outputs.artifact-id }}" in build_source
+           and "python3 .github/workflow-policy/test_verify_e2e_overlap_identity.py" in build_source,
+           failures)
     idea_e2e_dir = REPO_ROOT / "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e"
     idea_fixture_source = (idea_e2e_dir / "IdeaStarterFixture.kt").read_text(encoding="utf-8")
     idea_e2e_sources = [
@@ -516,11 +529,20 @@ jobs:
                "candidate_sha256: ${{ steps.artifact.outputs.candidate_sha256 }}",
            ))
            and all(fragment in e2e_source for fragment in (
-               "EXPECTED_CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}",
-               'gh run download "$GITHUB_RUN_ID"',
-               'test "$actual_sha256" = "$EXPECTED_CANDIDATE_SHA256"',
+               'source .github/scripts/resolve-e2e-candidate.sh',
+               'echo "candidate_artifact_id=$candidate_artifact_id"',
+               'echo "workflow_run_id=$GITHUB_RUN_ID"',
+               'echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256" >> "$GITHUB_ENV"',
                'echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact" >> "$GITHUB_ENV"',
            ))
+           and all(fragment in (REPO_ROOT / ".github/scripts/resolve-e2e-candidate.sh").read_text(encoding="utf-8")
+                   for fragment in (
+                       'gh run download "$GITHUB_RUN_ID"',
+                       'test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"',
+                       'test "$(jq -r \'.[0].id\' <<< "$matches")" = "$candidate_artifact_id"',
+                       "verify_e2e_overlap_identity.py consume",
+                       "deadline=$((SECONDS + 600))",
+                   ))
            and 'System.getenv("ZMYBATIS_E2E_PLUGIN_ARCHIVE")' in idea_fixture_source
            and "PluginConfigurator(this).installPluginFromPath(pluginArchive)" in idea_fixture_source
            and "fun starterContext(" in idea_fixture_source
@@ -836,7 +858,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            and "    needs: javaLts" in caller
            and "    uses: ./.github/workflows/e2e.yml" in caller
            and "java_lts: ${{ needs.javaLts.outputs.major }}" in caller
-           and all(f"      {key}: ''" in caller for key in (
+           and all(f"      {key}:" not in caller for key in (
                "candidate_artifact_name", "candidate_sha", "candidate_version", "candidate_sha256"
            )), failures)
     # Exercise the caller's exact event/input authority without changing
