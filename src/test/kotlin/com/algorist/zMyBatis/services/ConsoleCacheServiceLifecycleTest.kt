@@ -12,6 +12,7 @@ import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.session.DatabaseSessionManager
 import com.intellij.database.dataSource.LocalDataSource
 import com.intellij.database.dataSource.LocalDataSourceManager
+import com.intellij.database.model.DasNamespace
 import com.intellij.database.psi.DbDataSource
 import com.intellij.database.psi.DbPsiFacade
 import com.intellij.database.util.DbImplUtil
@@ -20,6 +21,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import java.lang.reflect.Proxy
 
 class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
 
@@ -129,11 +131,20 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             val revision = foreignConsole.document.modificationStamp
             val path = foreignConsole.searchPath
             cache.rememberConsole(key, target, foreignConsole)
+            // Negative control only: datasource rejection must precede even
+            // reading the non-null namespace, never reach a schema mutation.
+            // This poison is not a fabricated resolved SDK schema or positive proof.
+            val forbiddenSchema = Proxy.newProxyInstance(
+                DasNamespace::class.java.classLoader,
+                arrayOf(DasNamespace::class.java),
+            ) { _, method, _ ->
+                throw AssertionError("foreign datasource touched namespace: ${method.name}")
+            } as DasNamespace
             var delivered = false
             var failure: DatabaseToolsConsoleAcquisitionFailure? = null
             DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(
                 dataSource = approved,
-                schema = null,
+                schema = forbiddenSchema,
                 targetId = target,
                 resourceKey = key,
                 protectedSourceIds = emptySet(),

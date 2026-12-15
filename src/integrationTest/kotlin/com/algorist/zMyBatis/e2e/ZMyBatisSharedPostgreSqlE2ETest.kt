@@ -832,9 +832,19 @@ class ZMyBatisSharedPostgreSqlE2ETest {
 
             // Database Tools may leave its Output tab selected even after
             // successfully fetching the first result. Observe the existing
-            // native grid, or select the uniquely identified result tab once.
-            // Never execute the query again or infer the value from Output.
-            var selectedResultTab = false
+            // native grid, or select the uniquely identified result tab.
+            // A missed click permits a bounded retry, never another SQL dispatch.
+            // Do not infer result delivery from Output or from the click itself.
+            fun canSelectResultTab(attempts: Int, elapsed: Long, noGrid: Boolean, matches: Int): Boolean =
+                attempts < 3 && (attempts == 0 || elapsed >= 2.seconds.inWholeNanoseconds) && noGrid && matches == 1
+            assertTrue(canSelectResultTab(0, 0, true, 1))
+            assertFalse(canSelectResultTab(1, 0, true, 1))
+            assertTrue(canSelectResultTab(1, 2.seconds.inWholeNanoseconds, true, 1))
+            assertFalse(canSelectResultTab(3, 2.seconds.inWholeNanoseconds, true, 1))
+            assertFalse(canSelectResultTab(0, 0, false, 1))
+            assertFalse(canSelectResultTab(0, 0, true, 2))
+            var resultTabAttempts = 0
+            var lastResultTabClick = 0L
             waitFor(
                 message = "PostgreSQL Database Tools result grid contains the direct Java raw value",
                 timeout = 2.minutes,
@@ -842,19 +852,23 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 if (freshNativeResult("45002")) {
                     true
                 } else {
-                    if (!selectedResultTab && nativeMatrices().isEmpty()) {
+                    val noGrid = nativeMatrices().isEmpty()
+                    if (resultTabAttempts < 3 && noGrid) {
                         ideFrame {
                             val tabs = getAllTexts { it.text == "RESULT_VALUE:integer" }
-                            if (tabs.size == 1) {
+                            if (canSelectResultTab(resultTabAttempts, System.nanoTime() - lastResultTabClick,
+                                    nativeMatrices().isEmpty(), tabs.size)) {
                                 tabs.single().click()
-                                selectedResultTab = true
+                                resultTabAttempts++
+                                lastResultTabClick = System.nanoTime()
                             }
                         }
                     }
                     false
                 }
             }
-            println("ZMYBATIS_592_JAVA_RAW native_grid_verified=true selected_result_tab=$selectedResultTab")
+            println("ZMYBATIS_592_JAVA_RAW native_grid_verified=true selected_result_tab=${resultTabAttempts > 0} " +
+                "result_tab_click_attempts=$resultTabAttempts")
             ui.waitForNoOpenedDialogs()
             probe.assertExecutedOnce()
         }

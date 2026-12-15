@@ -656,6 +656,10 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                 var restorePosition = false
                 val rollbackChanges = if (original == sql) 0L else 1L
                 if (!restoreOwnedConsoleDocument(project, consoleDoc, original, sql, revision, onRestored = {
+                    // Position events emitted during synchronous rollback cannot
+                    // distinguish platform remapping from reentrant external edits.
+                    // Only pre-rollback ownership is qualified; do not claim
+                    // arbitrary nested-callback position preservation.
                     if (restorePosition && surfaceStillIsolated() &&
                         consoleDoc.text == original && changeGuard.generation - generation == rollbackChanges) {
                         borrowedPosition?.restoreOriginal()
