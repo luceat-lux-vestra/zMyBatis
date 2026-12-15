@@ -80,6 +80,25 @@ def merge_gate_components_line(policy_text: str) -> tuple[int, str]:
     raise RuntimeError("Merge Gate components declaration not found")
 
 
+def candidate_export_contract(host: str) -> bool:
+    marker = "      - name: Resolve exact validation candidate\n"
+    if host.count(marker) != 1:
+        return False
+    resolution = host.split(marker, 1)[1].split("\n      - name: ", 1)[0]
+    blocks = re.findall(
+        r'(?m)^          \{\n((?:            echo "[^\n]+"\n)+)          \} >> "\$GITHUB_ENV"$',
+        resolution,
+    )
+    required = {
+        'echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact"',
+        'echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256"',
+        'echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version"',
+    }
+    return any(len(block.splitlines()) == len(required)
+               and {line.strip() for line in block.splitlines()} == required
+               for block in blocks)
+
+
 def check_local_policy(failures: list[str]) -> None:
     for fixture in BAD_FIXTURES:
         pins_rc = run(
@@ -504,7 +523,10 @@ jobs:
     expect("E2E starts independently of Build; only Merge Gate accepts the independent artifact identity",
            "needs: [ prScope, javaLts ]" in starter_job
            and "needs.build.outputs" not in starter_job
-           and e2e_source.count("source .github/scripts/resolve-e2e-candidate.sh 600") == 2
+           and e2e_source.count('source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/resolve-e2e-candidate.sh" 600') == 2
+           and e2e_source.count("Load exact workflow revision E2E policy") == 2
+           and e2e_source.count('git show "$GITHUB_SHA:.github/$file" > "$policy_dir/$file"') == 2
+           and e2e_source.count('test "$(git rev-parse HEAD)" = "$product_head"') == 2
            and e2e_source.index("Prepare independent E2E tasks") < e2e_source.index("Resolve exact validation candidate")
            and e2e_source.index("Prepare independent DataGrip E2E tasks") < e2e_source.rindex("Resolve exact validation candidate")
            and build_source.index('exit "$failed"') < build_source.index("verify_e2e_overlap_identity.py gate")
@@ -529,24 +551,20 @@ jobs:
                "candidate_sha256: ${{ steps.artifact.outputs.candidate_sha256 }}",
            ))
            and all(fragment in e2e_source for fragment in (
-               'source .github/scripts/resolve-e2e-candidate.sh 600',
+               'source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/resolve-e2e-candidate.sh" 600',
                'echo "candidate_artifact_id=$candidate_artifact_id"',
                'echo "workflow_run_id=$GITHUB_RUN_ID"',
            ))
-           and e2e_source.count(
-               '          {\n'
-               '            echo "ZMYBATIS_E2E_PLUGIN_ARCHIVE=$artifact"\n'
-               '            echo "ZMYBATIS_E2E_CANDIDATE_SHA256=$actual_sha256"\n'
-               '            echo "ZMYBATIS_E2E_CANDIDATE_VERSION=$candidate_version"\n'
-               '          } >> "$GITHUB_ENV"'
-           ) == 2
+           and all(candidate_export_contract(host)
+                   for host in e2e_source.split("\n  dataGripStarterDriver:"))
+           and len(e2e_source.split("\n  dataGripStarterDriver:")) == 2
            and e2e_source.count("ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}") == 2
            and all(fragment in (REPO_ROOT / ".github/scripts/resolve-e2e-candidate.sh").read_text(encoding="utf-8")
                    for fragment in (
                        'bounded_gh run download "$GITHUB_RUN_ID"',
                        'test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"',
                        'test "$(jq -r \'.[0].id\' <<< "$matches")" = "$candidate_artifact_id"',
-                       "verify_e2e_overlap_identity.py consume",
+                       'python3 "$policy_root/verify_e2e_overlap_identity.py" consume',
                        "deadline=$((SECONDS + budget))",
                        'timeout --signal=KILL "${remaining}s" gh "$@"',
                    ))
@@ -909,7 +927,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            "  dataGripStarterDriver:" in workflow
            and "    name: Starter / Driver E2E (DataGrip)" in workflow
            and "dataGripIntegrationTest --rerun --stacktrace" in workflow
-           and "verify_runtime_test_results.py datagrip" in workflow
+           and 'python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/verify_runtime_test_results.py" datagrip' in workflow
            and 'echo "host=DATAGRIP"' in workflow,
            failures)
     expect("DataGrip host evidence never becomes a second protected-main cache writer",
@@ -963,6 +981,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            all(
                f"      - name: {step}\n        if: ${{{{ github.event_name != 'push' }}}}" in workflow
                for step in (
+                   "Load exact workflow revision E2E policy",
                    "Resolve exact validation candidate",
                    "Install ARM64 EGL runtime for IntelliJ Skiko",
                    "Run Starter / Driver E2E",
@@ -980,7 +999,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
                "required_tasks=(postgresMaterializationRuntimeTest integrationTest)",
                "for task in \"${required_tasks[@]}\"; do",
                "grep -Eq \"^ZMYBATIS_E2E_TASK task=:${task} outcome=SUCCESS duration_ms=[0-9]+$\" e2e.log",
-               "python3 .github/workflow-policy/verify_runtime_test_results.py \"$IDEA_LANE\"",
+               'python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/verify_runtime_test_results.py" "$IDEA_LANE"',
                "rm -rf build/test-results/integrationTest build/test-results/postgresMaterializationRuntimeTest",
                "name: e2e-artifact-identity-${{ matrix.lane }}",
                "name: e2e-failure-diagnostics-${{ matrix.lane }}",

@@ -286,19 +286,27 @@ class StarterDatabaseE2EIsolationContractTest {
         )
 
         val workflow = source(".github/workflows/e2e.yml")
-        val ideaWorkflow = workflow.substringBefore("\n  dataGripStarterDriver:")
-        val candidateResolution = ideaWorkflow.substringAfter("      - name: Resolve exact validation candidate")
-            .substringBefore("      - name: Start pinned PostgreSQL E2E service")
-        assertTrue(
-            "IDEA workflow must export the resolved archive, digest and candidate version together",
-            candidateResolution.contains(
-                "          {\n" +
-                    "            echo \"ZMYBATIS_E2E_PLUGIN_ARCHIVE=\$artifact\"\n" +
-                    "            echo \"ZMYBATIS_E2E_CANDIDATE_SHA256=\$actual_sha256\"\n" +
-                    "            echo \"ZMYBATIS_E2E_CANDIDATE_VERSION=\$candidate_version\"\n" +
-                    "          } >> \"\$GITHUB_ENV\"",
-            ),
+        val hostWorkflows = workflow.split("\n  dataGripStarterDriver:")
+        assertTrue("both IDEA and DataGrip workflow sections must exist", hostWorkflows.size == 2)
+        val marker = "      - name: Resolve exact validation candidate"
+        val requiredExports = setOf(
+            "echo \"ZMYBATIS_E2E_PLUGIN_ARCHIVE=\$artifact\"",
+            "echo \"ZMYBATIS_E2E_CANDIDATE_SHA256=\$actual_sha256\"",
+            "echo \"ZMYBATIS_E2E_CANDIDATE_VERSION=\$candidate_version\"",
         )
+        hostWorkflows.forEach { host ->
+            assertTrue("candidate resolution step must exist", host.contains(marker))
+            val candidateResolution = host.substringAfter(marker)
+                .substringBefore("\n      - name: ")
+            assertTrue(
+                "each host must export the resolved archive, digest and candidate version together",
+                candidateResolution.lines().windowed(5).any { block ->
+                    block.first() == "          {" &&
+                        block.last() == "          } >> \"\$GITHUB_ENV\"" &&
+                        block.subList(1, 4).map { it.trim() }.toSet() == requiredExports
+                },
+            )
+        }
     }
 
     @Test

@@ -1,6 +1,7 @@
 """Run the actual shell rendezvous with deterministic fake GitHub responses."""
 import hashlib
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -49,6 +50,15 @@ class RendezvousTest(unittest.TestCase):
             git = bin_dir / "git"
             git.write_text(f"#!/bin/sh\nprintf '%s\\n' '{SHA}'\n", encoding="utf-8")
             git.chmod(0o755)
+            policy = root / "policy"
+            (policy / "scripts").mkdir(parents=True)
+            (policy / "workflow-policy").mkdir()
+            resolver = policy / "scripts/resolve-e2e-candidate.sh"
+            shutil.copyfile(REPO / ".github/scripts/resolve-e2e-candidate.sh", resolver)
+            for name in ("verify_candidate_archive.py", "verify_e2e_overlap_identity.py"):
+                shutil.copyfile(REPO / ".github/workflow-policy" / name, policy / "workflow-policy" / name)
+            product = root / "old-head-without-policy"
+            product.mkdir()
             fixture = root / "fixture"
             fixture.mkdir()
             zipname = f"plugin-{VERSION}.zip"
@@ -67,9 +77,9 @@ class RendezvousTest(unittest.TestCase):
                    "FAKE_NAME": NAME, "FAKE_FIXTURE": str(fixture)}
             return subprocess.run(
                 ["bash", "-c", 'set -euo pipefail; java_target=25; '
-                 'source .github/scripts/resolve-e2e-candidate.sh "$1"; '
-                 'printf "RESOLVED=%s\\n" "$candidate_artifact_id"', "test", str(budget)],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=15,
+                 'source "$1" "$2"; '
+                 'printf "RESOLVED=%s\\n" "$candidate_artifact_id"', "test", str(resolver), str(budget)],
+                cwd=product, env=env, capture_output=True, text=True, timeout=15,
             )
 
     def test_ready_and_publication_race(self):

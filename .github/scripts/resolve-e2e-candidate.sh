@@ -5,6 +5,7 @@
 [[ "$EXPECTED_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
 test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
 name="zmybatis-validation-candidate-$EXPECTED_HEAD_SHA"
+policy_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../workflow-policy" && pwd -P)"
 candidate_dir="$RUNNER_TEMP/zmybatis-validation-candidate"
 mkdir "$candidate_dir"
 
@@ -66,7 +67,7 @@ matches="$(lookup_candidate)"
 test "$(jq 'length' <<< "$matches")" -eq 1
 test "$(jq -r '.[0].id' <<< "$matches")" = "$candidate_artifact_id"
 result="$(OBSERVED_CANDIDATE_ARTIFACT_ID="$candidate_artifact_id" \
-  python3 .github/workflow-policy/verify_e2e_overlap_identity.py consume "$candidate_dir" "$java_target")"
+  python3 "$policy_root/verify_e2e_overlap_identity.py" consume "$candidate_dir" "$java_target")"
 artifact="$(jq -er '.archive' <<< "$result")"
 candidate_sha="$(jq -er '.candidate_sha' <<< "$result")"
 candidate_version="$(jq -er '.candidate_version' <<< "$result")"
