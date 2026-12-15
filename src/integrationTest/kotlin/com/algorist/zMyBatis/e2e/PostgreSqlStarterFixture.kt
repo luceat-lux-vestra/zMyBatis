@@ -9,6 +9,7 @@ import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.singleProject
 import com.intellij.driver.sdk.waitFor
 import org.junit.jupiter.api.Assertions.assertEquals
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -21,6 +22,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.postgresql.Driver as PostgreSqlDriver
 import javax.xml.parsers.DocumentBuilderFactory
+import org.xml.sax.SAXException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -792,14 +794,34 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     // Verify real persisted driver binding and UUID as an independent readback,
     // not as a substitute for the live model and native execution assertions.
     invokeAction("SaveAll")
-    waitFor(
-        message = "fixture: Database Tools persisted the exact datasource and pinned driver reference",
-        timeout = 30.seconds,
-    ) {
-        // A previous datasource may already have created the file. Absence
-        // of this new named entry is a pending save, not a failed identity.
-        readPersistedPostgreSqlDataSourceIdOrNull(projectDir, driverId, dataSourceName) == fixtureId
+    var lastReadFailure: Exception? = null
+    try {
+        waitFor(
+            message = "fixture: Database Tools persisted the exact datasource and pinned driver reference",
+            timeout = 30.seconds,
+        ) {
+            // The previous datasource's file may already exist while a new
+            // entry is pending, replaced, or temporarily incomplete.
+            val persisted = try {
+                readPersistedPostgreSqlDataSourceIdOrNull(projectDir, driverId, dataSourceName).also {
+                    lastReadFailure = null
+                }
+            } catch (failure: IOException) {
+                lastReadFailure = failure
+                null
+            } catch (failure: SAXException) {
+                lastReadFailure = failure
+                null
+            }
+            persisted == fixtureId
+        }
+    } catch (failure: Throwable) {
+        lastReadFailure?.let { if (it !== failure) failure.addSuppressed(it) }
+        throw failure
     }
+    // A valid named entry and exact UUID are mandatory; the retry policy
+    // applies only to the wait, never the strict independent readback.
+    check(readPostgreSqlDataSourceId(projectDir, driverId, dataSourceName) == fixtureId)
     println("ZMYBATIS_E2E_FIXTURE phase=identity_persisted")
     fixtureId
 }
@@ -812,8 +834,9 @@ internal fun readPostgreSqlDataSourceId(
     "Database Tools-created PostgreSQL datasource '$dataSourceName' was not persisted"
 }
 
-// Only absence is retryable while the asynchronous save is pending.
-// Malformed XML, duplicate identity, or incorrect driver must still fail.
+// This reader never hides malformed XML or I/O failures. The bounded
+// registration poll may retry them, but a strict readback must still pass.
+// Duplicate identity or incorrect driver always fails immediately.
 private fun readPersistedPostgreSqlDataSourceIdOrNull(
     projectDir: Path,
     driverId: String,

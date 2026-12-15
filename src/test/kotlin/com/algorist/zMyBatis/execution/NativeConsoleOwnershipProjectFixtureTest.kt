@@ -50,6 +50,29 @@ class NativeConsoleOwnershipProjectFixtureTest : LightJavaCodeInsightFixtureTest
         assertFalse(editor.isDisposed)
     }
 
+    fun testOwnedBorrowedPositionRestoresSingleCaretAndSelection() {
+        val doc = document()
+        val editor = myFixture.editor as EditorEx
+        WriteCommandAction.runWriteCommandAction(project) { doc.setText("SELECT 123456789") }
+        val model = editor.caretModel
+        model.moveToOffset(5)
+        editor.selectionModel.setSelection(2, 6)
+        val original = listOf(model.offset, editor.selectionModel.selectionStart,
+            editor.selectionModel.selectionEnd, model.primaryCaret.leadSelectionOffset)
+        BorrowedConsolePositionGuard(editor).use { guard ->
+            guard.observe()
+            guard.captureOriginal()
+            editor.selectionModel.setSelection(0, doc.textLength)
+            model.moveToOffset(0)
+            guard.markPrepared()
+            assertTrue(guard.stillOwned())
+            guard.restoreOriginal()
+            assertEquals(original, listOf(model.offset, editor.selectionModel.selectionStart,
+                editor.selectionModel.selectionEnd, model.primaryCaret.leadSelectionOffset))
+        }
+        assertFalse(editor.isDisposed)
+    }
+
     fun testOwnedBorrowedPositionRestoresMultipleCaretsAcrossTextRollback() {
         val original = "SELECT 12345;\nSELECT 67890;"
         val injected = "SELECT 1"
