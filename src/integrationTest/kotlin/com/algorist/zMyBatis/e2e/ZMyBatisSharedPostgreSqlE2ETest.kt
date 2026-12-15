@@ -240,10 +240,15 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         }
         val obligation = Obligation(claim, afterClose).also { obligations.add(it) }
         val testStarted = System.nanoTime()
+        fun mark(stage: String) {
+            val elapsed = (System.nanoTime() - testStarted) / 1_000_000
+            println("ZMYBATIS_E2E_CLAIM_PHASE claim=$claim stage=$stage elapsed_ms=$elapsed")
+        }
         try {
             check(requiredProbes.all { it in probes }) { "claim must use class-owned probes" }
             check(preview != null || requiredProbes.isEmpty()) { "refusal must not provision database probes" }
             requiredProbes.forEach { it.provision() }
+            mark("probe_setup")
             val started = checkNotNull(run)
             assertTrue(started.process.isAlive)
             assertEquals(processId, started.process.id)
@@ -252,25 +257,34 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
                 assertTrue(isConnected)
                 ui.waitForNoOpenedDialogs()
                 assertTrue(ui.popups().list().isEmpty())
+                mark("entry_ui")
                 if (switchTo != null) switchProject(switchTo)
+                mark("project_switch")
                 if (preview == null) {
                     check(dataSourceId == null) { "no-datasource claim must precede fixture registration" }
                     assertFreshProject()
                     assertTrue(service(ZMyBatisSettingsRemote::class).getAutoFormatSql(),
                         "no-datasource claim must observe the real default setting")
+                    mark("pre_fresh")
                     body()
+                    mark("body")
                     assertFreshProject()
+                    mark("post_fresh")
                 } else {
                     ensureDataSource()
+                    mark("datasource_setup")
                     service(ZMyBatisSettingsRemote::class).apply {
                         setAutoFormatSql(false)
                         setSqlPreview(preview)
                     }
-                    assertSharedBoundary(preview)
+                    mark("settings_write")
+                    assertSharedBoundary(preview) { mark("pre_$it") }
                     body()
-                    assertSharedBoundary(preview)
+                    mark("body")
+                    assertSharedBoundary(preview) { mark("post_$it") }
                 }
             }
+            mark("context_exit")
             obligation.completed = true
             val elapsed = (System.nanoTime() - testStarted) / 1_000_000
             println("ZMYBATIS_E2E_SHARED claim=$claim process=$processId result=BODY_COMPLETE duration_ms=$elapsed")
@@ -332,14 +346,17 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         println("ZMYBATIS_E2E_SHARED phase=project_switched process=$processId")
     }
 
-    private fun Driver.assertSharedBoundary(preview: Boolean) {
+    private fun Driver.assertSharedBoundary(preview: Boolean, mark: (String) -> Unit) {
         ui.waitForNoOpenedDialogs()
         assertTrue(ui.popups().list().isEmpty(), "shared fixture must not retain a chooser or popup")
+        mark("ui")
         val project = singleProject()
         assertEquals(projectDir.toAbsolutePath().normalize(), Path.of(project.getBasePath()).toAbsolutePath().normalize())
+        mark("project_identity")
         waitFor("shared project has no active indicators or dumb mode", timeout = 2.minutes) {
             !indicatorsRunningOrDumbMode(project)
         }
+        mark("readiness")
         val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
         val sources = facade.getDataSources()
         assertEquals(1, sources.size, "shared fixture must contain one real datasource")
@@ -349,11 +366,14 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         assertEquals(dataSourceId, delegate.getUniqueId())
         assertEquals(POSTGRES_E2E_DRIVER_ID, delegate.getDatabaseDriver().getId())
         assertEquals(dataSourceId, readPostgreSqlDataSourceId(projectDir))
+        mark("datasource_identity")
         val schemas = utility(FixtureDasUtil::class).getSchemas(source).toList().map { it.getName() }
         assertEquals(1, schemas.count { it == "public" })
+        mark("schema")
         val settings = service(ZMyBatisSettingsRemote::class)
         assertFalse(settings.getAutoFormatSql())
         assertEquals(preview, settings.getSqlPreview())
+        mark("settings_readback")
     }
 
     fun close() {
