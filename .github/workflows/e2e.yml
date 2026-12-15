@@ -57,7 +57,7 @@ jobs:
           policy_dir="$RUNNER_TEMP/zmybatis-e2e-policy"
           mkdir "$policy_dir"
           mkdir "$policy_dir/scripts" "$policy_dir/workflow-policy"
-          for file in scripts/resolve-e2e-candidate.sh scripts/e2e-candidate-archive.init.gradle workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
+          for file in scripts/resolve-e2e-candidate.sh scripts/e2e-candidate-archive.init.gradle scripts/mount-e2e-ide.sh workflow-policy/validate_local_ide.py workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
             git show "$GITHUB_SHA:.github/$file" > "$policy_dir/$file"
           done
           test "$(git rev-parse HEAD)" = "$product_head"
@@ -224,9 +224,23 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
           fi
+          # Legacy heads predate the adapter; keep their full stock Starter path.
+          # Once the adapter is present, a mount error is fatal, not a fallback.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if git cat-file -e "HEAD:src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/LocalIdeDistribution.kt" 2>/dev/null; then
+              source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
+              mount_e2e_distribution integrationTest
+            else
+              echo "E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained"
+            fi
+          fi
           ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain \
             "${tasks[@]}" --stacktrace \
             2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
+          if [ -n "${ZMYBATIS_E2E_LOCAL_IDE:-}" ]; then
+            test "$(grep -c "ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=IU build=$ZMYBATIS_E2E_LOCAL_IDE_BUILD " e2e.log)" -eq 2
+            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
+          fi
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' e2e.log; then
             echo "::error::Exact candidate consumer unexpectedly ran a producer packaging task"
             exit 1
@@ -334,7 +348,7 @@ jobs:
           policy_dir="$RUNNER_TEMP/zmybatis-e2e-policy"
           mkdir "$policy_dir"
           mkdir "$policy_dir/scripts" "$policy_dir/workflow-policy"
-          for file in scripts/resolve-e2e-candidate.sh scripts/e2e-candidate-archive.init.gradle workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
+          for file in scripts/resolve-e2e-candidate.sh scripts/e2e-candidate-archive.init.gradle scripts/mount-e2e-ide.sh workflow-policy/validate_local_ide.py workflow-policy/verify_candidate_archive.py workflow-policy/verify_e2e_overlap_identity.py workflow-policy/verify_runtime_test_results.py; do
             git show "$GITHUB_SHA:.github/$file" > "$policy_dir/$file"
           done
           test "$(git rev-parse HEAD)" = "$product_head"
@@ -453,7 +467,21 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
           fi
+          # Legacy heads predate the adapter; keep their full stock Starter path.
+          # Once the adapter is present, a mount error is fatal, not a fallback.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if git cat-file -e "HEAD:src/integrationTest/kotlin/com/algorist/zMyBatis/e2e/LocalIdeDistribution.kt" 2>/dev/null; then
+              source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
+              mount_e2e_distribution dataGripIntegrationTest
+            else
+              echo "E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained"
+            fi
+          fi
           ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain dataGripIntegrationTest --rerun --stacktrace 2>&1 | tee datagrip-e2e.log
+          if [ -n "${ZMYBATIS_E2E_LOCAL_IDE:-}" ]; then
+            test "$(grep -c "ZMYBATIS_E2E_LOCAL_DISTRIBUTION product=DB build=$ZMYBATIS_E2E_LOCAL_IDE_BUILD " datagrip-e2e.log)" -eq 3
+            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
+          fi
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' datagrip-e2e.log; then
             echo "::error::Exact candidate consumer unexpectedly ran a producer packaging task"
             exit 1

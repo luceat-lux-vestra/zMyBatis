@@ -88,7 +88,11 @@ internal object IdeaStarterFixture {
         val context =
             Starter.newContext(
                 testName,
-                TestCase(IdeInfo.IdeaUltimate, LocalProjectInfo(projectDir)).useRelease(IDE_RELEASE),
+                LocalIdeDistribution.releaseCase(
+                    TestCase(IdeInfo.IdeaUltimate, LocalProjectInfo(projectDir)).useRelease(IDE_RELEASE),
+                    "IU",
+                    IDE_RELEASE,
+                ),
             ).apply {
                 System.getenv("LICENSE_KEY")
                     ?.takeIf { it.isNotBlank() }
@@ -127,7 +131,11 @@ internal object IdeaStarterFixture {
         val seedContext =
             Starter.newContext(
                 "activation-seed",
-                TestCase(IdeInfo.IdeaUltimate, LocalProjectInfo(sampleProject)).useRelease(IDE_RELEASE),
+                LocalIdeDistribution.releaseCase(
+                    TestCase(IdeInfo.IdeaUltimate, LocalProjectInfo(sampleProject)).useRelease(IDE_RELEASE),
+                    "IU",
+                    IDE_RELEASE,
+                ),
             ).apply {
                 System.getenv("LICENSE_KEY")
                     ?.takeIf { it.isNotBlank() }

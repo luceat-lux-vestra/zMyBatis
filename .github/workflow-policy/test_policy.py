@@ -563,6 +563,14 @@ jobs:
            ))
            and ".github/scripts/e2e-candidate-archive.init.gradle|" in build_source,
            failures)
+    expect("PR-only local IDE distribution reuse retains mount and runtime proof",
+           e2e_source.count('source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"') == 2
+           and e2e_source.count("E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained") == 2
+           and "mount_e2e_distribution integrationTest" in e2e_source
+           and "mount_e2e_distribution dataGripIntegrationTest" in e2e_source
+           and e2e_source.count('findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE"') == 2
+           and "python3 .github/workflow-policy/test_validate_local_ide.py" in build_source,
+           failures)
     idea_e2e_dir = REPO_ROOT / "src/integrationTest/kotlin/com/algorist/zMyBatis/e2e"
     idea_fixture_source = (idea_e2e_dir / "IdeaStarterFixture.kt").read_text(encoding="utf-8")
     idea_e2e_sources = [
