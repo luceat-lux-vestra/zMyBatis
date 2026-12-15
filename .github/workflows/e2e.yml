@@ -393,31 +393,7 @@ jobs:
           test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
           rm -rf build/test-results/dataGripIntegrationTest
           ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain dataGripIntegrationTest --rerun --stacktrace 2>&1 | tee datagrip-e2e.log
-          grep -Eq '^ZMYBATIS_E2E_TASK task=:dataGripIntegrationTest outcome=SUCCESS duration_ms=[0-9]+          test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
-
-      - name: Upload DataGrip E2E artifact identity
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: datagrip-e2e-artifact-identity
-          overwrite: true
-          path: datagrip-e2e-artifact-manifest.txt
-          if-no-files-found: error
-
-      - name: Upload DataGrip E2E failure diagnostics
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: datagrip-e2e-failure-diagnostics
-          path: |
-            datagrip-e2e.log
-            build/reports/tests/dataGripIntegrationTest
-            build/test-results/dataGripIntegrationTest
-            out/ide-tests/tests/**/log/idea.log
-            out/ide-tests/tests/**/screenshots/**
-          if-no-files-found: warn
-
- datagrip-e2e.log
+          grep -Eq '^ZMYBATIS_E2E_TASK task=:dataGripIntegrationTest outcome=SUCCESS duration_ms=[0-9]+$' datagrip-e2e.log
           python3 .github/workflow-policy/verify_runtime_test_results.py datagrip
           test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
 
@@ -442,4 +418,3 @@ jobs:
             out/ide-tests/tests/**/log/idea.log
             out/ide-tests/tests/**/screenshots/**
           if-no-files-found: warn
-
