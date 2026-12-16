@@ -37,7 +37,7 @@ while :; do
   count="$(jq 'length' <<< "$matches")"
   test "$count" -le 1
   if [ "$count" -eq 1 ]; then break; fi
-  jobs="$(bounded_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" | jq -sc '[.[].jobs[] | select(.name == "Build" or .name == "Full qualification / Build")]')"
+  jobs="$(bounded_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" | jq -sc '[.[].jobs[] | select(.name == "Build")]')"
   if jq -e 'any(.[]; .status == "completed")' <<< "$jobs" >/dev/null; then
     # The upload can become visible between the artifact and job-status calls.
     matches="$(lookup_candidate)"

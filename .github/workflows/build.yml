@@ -16,15 +16,14 @@
 
 name: Build
 on:
-  workflow_call:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main]
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && github.run_id || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -34,10 +33,12 @@ permissions:
 
 jobs:
   javaLts:
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'
     uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
     permissions: {}
 
   prScope:
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'
     name: PR scope
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
@@ -496,6 +497,7 @@ jobs:
           name: pluginVerifier-result
           path: ${{ github.workspace }}/build/reports/pluginVerifier
   lint:
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'
     name: Lint workflows
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
@@ -638,6 +640,7 @@ jobs:
           python3 .github/workflow-policy/e2e_metadata_cache.py self-test
 
   dependencyReview:
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'
     name: Dependency Review
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
@@ -663,9 +666,10 @@ jobs:
       mount_required: ${{ needs.prScope.outputs.mount_required != 'false' }}
 
   mergeGate:
-    name: Merge Gate
+    # A skipped job on an unrelated label must never satisfy branch protection.
+    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && 'Unrelated label' || 'Merge Gate' }}
     needs: [ prScope, build, test, dependencySubmissionValidation, verify, lint, dependencyReview, starterDriver ]
-    if: ${{ always() }}
+    if: always() && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e')
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     steps:

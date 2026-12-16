@@ -1046,10 +1046,10 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
     build = (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
     expect("full Build and seed remain independent",
            "  push:\n    branches: [main]" in build
-           and "ready_for_review]" in build
-           and "  workflow_call:" in build
-           and "github.event.label.name == 'run-full-e2e'" in (WORKFLOWS_DIR / "full-pr.yml").read_text()
-           and "uses: ./.github/workflows/build.yml" in (WORKFLOWS_DIR / "full-pr.yml").read_text()
+           and "ready_for_review, labeled]" in build
+           and "workflow_call:" not in build
+           and "github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && github.run_id || github.event.pull_request.number" in build
+           and build.count("    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'") == 4
            and "contains(github.event.pull_request.labels.*.name, 'run-full-e2e')" in build
            and 'if [ "$REQUEST_FULL" = false ]' in build
            and "      build_candidate: true" in build

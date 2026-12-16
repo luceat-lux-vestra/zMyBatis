@@ -23,7 +23,7 @@ on:
 concurrency:
   # Keep a distinct identity when invoked from Build; github.workflow in a called
   # workflow resolves to the caller and must not cancel its own parent run.
-  group: zmybatis-e2e-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: zmybatis-e2e-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
