@@ -23,7 +23,7 @@ on:
 concurrency:
   # Keep a distinct identity when invoked from Build; github.workflow in a called
   # workflow resolves to the caller and must not cancel its own parent run.
-  group: zmybatis-e2e-${{ github.event.pull_request.number || github.run_id }}
+  group: zmybatis-e2e-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -265,7 +265,7 @@ jobs:
           fi
           # Only a proven pre-adoption HEAD/merge-base may use the stock path.
           # Required mount failure is fatal, not a fallback.
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          if [ "$BUILD_CANDIDATE" = true ]; then
             if [ "$MOUNT_REQUIRED" = true ]; then
               source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
               mount_e2e_distribution integrationTest
@@ -276,7 +276,7 @@ jobs:
           ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain \
             "${tasks[@]}" --stacktrace \
             2>&1 | sed "s/$ZMYBATIS_RESTART_FIXTURE_PASSWORD/[REDACTED]/g" | tee e2e.log
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$MOUNT_REQUIRED" = true ]; then
+          if [ "$BUILD_CANDIDATE" = true ] && [ "$MOUNT_REQUIRED" = true ]; then
             test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
             python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records e2e.log IU "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 2
             findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -x ro >/dev/null
@@ -521,7 +521,7 @@ jobs:
           fi
           # Only a proven pre-adoption HEAD/merge-base may use the stock path.
           # Required mount failure is fatal, not a fallback.
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          if [ "$BUILD_CANDIDATE" = true ]; then
             if [ "$MOUNT_REQUIRED" = true ]; then
               source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"
               mount_e2e_distribution dataGripIntegrationTest
@@ -530,7 +530,7 @@ jobs:
             fi
           fi
           ./gradlew "${archive_args[@]}" -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$ZMYBATIS_E2E_CANDIDATE_VERSION" -PzmybatisE2eTaskTiming=true --console=plain dataGripIntegrationTest --rerun --stacktrace 2>&1 | tee datagrip-e2e.log
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$MOUNT_REQUIRED" = true ]; then
+          if [ "$BUILD_CANDIDATE" = true ] && [ "$MOUNT_REQUIRED" = true ]; then
             test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
             python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records datagrip-e2e.log DB "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 3
             findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -x ro >/dev/null

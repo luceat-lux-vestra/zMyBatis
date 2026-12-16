@@ -562,7 +562,7 @@ jobs:
                "t.archiveFile.disallowChanges()",
            ))
            and "      build_candidate: true" in build_source
-           and e2e_source.count('if [ "$BUILD_CANDIDATE" = true ]; then') == 4
+           and e2e_source.count('if [ "$BUILD_CANDIDATE" = true ]; then') == 6
            and e2e_source.count('BUILD_CANDIDATE: ${{ inputs.build_candidate }}') == 4,
            failures)
     mount_helper = (REPO_ROOT / ".github/scripts/mount-e2e-ide.sh").read_text(encoding="utf-8")
@@ -580,7 +580,7 @@ jobs:
                'if [ "$status" -ne 0 ]; then',
            )),
            failures)
-    expect("PR-only local IDE distribution reuse retains mount and runtime proof",
+    expect("Build candidate local IDE distribution reuse retains mount and runtime proof",
            e2e_source.count('source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/mount-e2e-ide.sh"') == 2
            and e2e_source.count("E2E_LOCAL_DISTRIBUTION_LEGACY_HEAD stock Starter retained") == 2
            and "mount_e2e_distribution integrationTest" in e2e_source
@@ -1046,7 +1046,10 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
     build = (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
     expect("full Build and seed remain independent",
            "  push:\n    branches: [main]" in build
-           and "ready_for_review, labeled]" in build
+           and "ready_for_review]" in build
+           and "  workflow_call:" in build
+           and "github.event.label.name == 'run-full-e2e'" in (WORKFLOWS_DIR / "full-pr.yml").read_text()
+           and "uses: ./.github/workflows/build.yml" in (WORKFLOWS_DIR / "full-pr.yml").read_text()
            and "contains(github.event.pull_request.labels.*.name, 'run-full-e2e')" in build
            and 'if [ "$REQUEST_FULL" = false ]' in build
            and "      build_candidate: true" in build
