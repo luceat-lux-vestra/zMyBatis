@@ -9,7 +9,12 @@ mount_e2e_distribution() {
     *) return 1 ;;
   esac
   test "$(uname -m)" = aarch64 || return 1
-  test "$GITHUB_EVENT_NAME" = pull_request || return 1
+  test "${BUILD_CANDIDATE:-false}" = true || return 1
+  case "$GITHUB_EVENT_NAME" in
+    pull_request|workflow_dispatch) ;;
+    push) test "$GITHUB_REF" = refs/heads/main || return 1 ;;
+    *) return 1 ;;
+  esac
   test -z "$(trap -p EXIT)" || { echo "::error::Mount step already owns an EXIT trap"; return 1; }
   local policy_dir prep_start runner_temp
   policy_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../workflow-policy" && pwd -P)" || return 1

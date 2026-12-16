@@ -105,12 +105,13 @@ class CandidateVerifierTest(unittest.TestCase):
                 git.assert_not_called()
 
     def test_manual_requires_exact_checkout(self):
-        env = {**self.env, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": self.sha}
-        with patch("verify_candidate_archive.git", side_effect=[self.sha, "tree-a", "tree-a"]):
-            self.assertEqual(select_mode(env), "reuse")
-        with patch("verify_candidate_archive.git", return_value=self.merge):
-            with self.assertRaisesRegex(ValueError, "manual verifier checkout is not the Build candidate"):
-                select_mode({**env, "GITHUB_SHA": self.merge})
+        for event in ("push", "workflow_dispatch"):
+            env = {**self.env, "GITHUB_EVENT_NAME": event, "GITHUB_SHA": self.sha}
+            with patch("verify_candidate_archive.git", side_effect=[self.sha, "tree-a", "tree-a"]):
+                self.assertEqual(select_mode(env), "reuse")
+            with patch("verify_candidate_archive.git", return_value=self.merge):
+                with self.assertRaisesRegex(ValueError, "non-PR verifier checkout is not the Build candidate"):
+                    select_mode({**env, "GITHUB_SHA": self.merge})
 
     def create_artifact(self, root):
         archive = root / f"plugin-{self.version}.zip"

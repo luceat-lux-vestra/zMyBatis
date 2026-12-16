@@ -196,7 +196,7 @@ Baseline evidence for ordinary code changes is selected by the changed contract 
 
 Leap evidence must be indexed by the maintained contract/domain boundary rather than by removed legacy class names. Historical legacy evidence may explain past decisions, but current product proof comes from maintained contract tests and packaged/runtime evidence.
 
-PR validation uses a small local policy: docs-only changes skip product work; ordinary CI-only changes run Build/Test, workflow and dependency checks; product/build changes and extended-tier workflow/helper changes described in [docs/e2e-testing.md](docs/e2e-testing.md) also require Plugin Verifier and IDEA/DataGrip E2E when ready. Unknown scope uses extended validation. Full Qodana runs in the existing weekly/manual workflow and release preflight, not every PR. For CI changes affecting actual host behavior or compatibility, run the existing manual qualification if the ordinary route does not cover it. Review substantive changes and unresolved defects; no separate exact-HEAD or composition certificate, historical replay, or blanket full-review rerun. Optimize PR feedback and aggregate runner work with native cache/concurrency and real bottleneck reduction.
+Ordinary PRs run Build, headless tests, workflow and dependency checks without Kover. Documentation-only paths exclude README, which contributes to packaging. Main pushes, Build dispatches and ready PRs labeled `run-full-e2e` also run coverage, Plugin Verifier and all IDEA and DataGrip lanes. Unknown scope selects full validation. Require full qualification before release. Full Qodana runs in the existing weekly/manual workflow and release preflight, not every PR. For CI changes affecting actual host behavior or compatibility, run the existing manual qualification if the ordinary route does not cover it. Review substantive changes and unresolved defects; no separate exact-HEAD or composition certificate, historical replay, or blanket full-review rerun. Optimize PR feedback and aggregate runner work with native cache/concurrency and real bottleneck reduction.
 
 Do not delete, ignore, soften, or bypass assertions/checks to obtain green CI. UNKNOWN/UNVERIFIED evidence is not a PASS.
 
@@ -317,7 +317,7 @@ Review substantive changes and unresolved defects for:
 
 For Leap architecture work, additionally review dependency direction, whether a legacy component is being preserved by inertia, whether a bridge has a deletion point, and whether an adapter is leaking platform objects into core models.
 
-Use incremental or targeted follow-up review for small changes. Merge by squash when native checks, applicable review and local product gates are satisfied; guard the merge against concurrent branch changes. Post-merge workflows are reserved for checks or actions that require merged/default-branch state; ordinary product validation is not repeated merely because main advanced.
+Use incremental or targeted follow-up review for small changes. Merge by squash when native checks, applicable review and local product gates are satisfied; guard the merge against concurrent branch changes. Main pushes run the full qualification route (Build, Kover coverage, Plugin Verifier, and all IDEA/DataGrip E2E lanes as defined in section 7), while ordinary PRs stay on the fast feedback path unless labeled `run-full-e2e`.
 
 ## 12. Native Database Tools UX parity
 

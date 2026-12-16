@@ -29,3 +29,10 @@ tasks.withType<Test>().configureEach {
             .forEach { logger.lifecycle(it) }
     }
 }
+
+// Only the isolated JVM modules may fork. IDE fixtures share platform state.
+tasks.test {
+    if (providers.gradleProperty("fastCi").orNull == "true") {
+        maxParallelForks = 2
+    }
+}

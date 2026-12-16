@@ -148,13 +148,14 @@ class LocalIdeCleanupTest(unittest.TestCase):
         script = Path(__file__).resolve().parents[1] / "scripts/mount-e2e-ide.sh"
         result = subprocess.run(
             ["bash", "-c", 'set -euo pipefail; source "$1"; '
-             'uname() { echo aarch64; }; export GITHUB_EVENT_NAME=pull_request; '
+             'uname() { echo aarch64; }; export GITHUB_EVENT_NAME=pull_request BUILD_CANDIDATE=true; '
              'trap "echo ORIGINAL_TRAP" EXIT; '
              'if mount_e2e_distribution integrationTest; then exit 99; fi; '
              'test -z "${ZMYBATIS_E2E_LOCAL_IDE:-}"', "test", str(script)],
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Mount step already owns an EXIT trap", result.stdout)
         self.assertIn("ORIGINAL_TRAP", result.stdout)
         self.assertNotIn("E2E_LOCAL_DISTRIBUTION_MOUNT_PASS", result.stdout)
 
