@@ -129,7 +129,7 @@ jobs:
           bash .github/scripts/install-arm64-egl.sh
 
       - name: Prepare independent E2E tasks
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ inputs.build_candidate || github.event_name == 'pull_request' }}
         env:
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IDEA_LANE: ${{ matrix.lane }}
@@ -422,7 +422,7 @@ jobs:
           bash .github/scripts/install-arm64-egl.sh
 
       - name: Prepare independent DataGrip E2E tasks
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ inputs.build_candidate || github.event_name == 'pull_request' }}
         env:
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash

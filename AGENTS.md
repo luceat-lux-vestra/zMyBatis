@@ -317,7 +317,7 @@ Review substantive changes and unresolved defects for:
 
 For Leap architecture work, additionally review dependency direction, whether a legacy component is being preserved by inertia, whether a bridge has a deletion point, and whether an adapter is leaking platform objects into core models.
 
-Use incremental or targeted follow-up review for small changes. Merge by squash when native checks, applicable review and local product gates are satisfied; guard the merge against concurrent branch changes. Post-merge workflows are reserved for checks or actions that require merged/default-branch state; ordinary product validation is not repeated merely because main advanced.
+Use incremental or targeted follow-up review for small changes. Merge by squash when native checks, applicable review and local product gates are satisfied; guard the merge against concurrent branch changes. Main pushes run the full qualification route (Build, Kover coverage, Plugin Verifier, and all IDEA/DataGrip E2E lanes as defined in section 7), while ordinary PRs stay on the fast feedback path unless labeled `run-full-e2e`.
 
 ## 12. Native Database Tools UX parity
 

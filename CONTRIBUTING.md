@@ -66,7 +66,7 @@ Historical Actions runs/artifacts are not automatically evidence. Preserve them 
 
 The active release policy is documented in AGENTS.md section 9 and enforced by `.github/workflow-policy/check_release_provenance.py`.
 
-- Ordinary PR CI uses the deterministic non-publishing development path; merged main does not repeat the same product-validation suite.
+- Ordinary PR CI uses the fast non-publishing path (compilation, headless tests without Kover, workflow and dependency checks); merged `main` pushes run full qualification (Kover coverage, Plugin Verifier, and all IDEA/DataGrip E2E lanes).
 - Publication tags follow protected `vMAJOR.MINOR.PATCH[-PRERELEASE]` identity; the supported publication line starts at `v1.0.0` and rejects `v0.x` tags.
 - The plugin version is the validated tag with one leading `v` removed.
 - Release tag ancestry, artifact version, signing, and Marketplace publication must stay bound to that one effective version.

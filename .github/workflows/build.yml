@@ -33,6 +33,7 @@ permissions:
 
 jobs:
   javaLts:
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'
     uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
     permissions: {}
 
