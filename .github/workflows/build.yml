@@ -32,8 +32,9 @@ permissions:
   pull-requests: read # Read the exact PR changed-file set for the bounded docs-only fast path.
 
 jobs:
+  # Intentionally ungated on unrelated PR label events: trusted_dependency_submission_validation.py
+  # requires an isolated, unconditional same-repository javaLts resolver (~3s, zero permissions).
   javaLts:
-    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'
     uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
     permissions: {}
 
