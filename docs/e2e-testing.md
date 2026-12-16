@@ -173,7 +173,7 @@ with the ordinary lane. Independent artifacts identify the IDEA lane
 diagnostics also have distinct lane names. Manual `idea_only=true` still runs
 both IDEA lanes but omits DataGrip, so it is not full PR evidence.
 
-The main push seed starts only the ordinary lane and no runtime tests. Only
+The separate e2e-main.yml seed starts only the ordinary lane and no runtime tests. Only
 ordinary trusted-main push/manual execution may write the Gradle cache; restart,
 DataGrip and all PR lanes are read-only. The extra runtime runner trades
 duplicated preparation/activation for reduced critical-path time. Adopt only
@@ -181,7 +181,7 @@ after measuring actual full-gate latency, proof completeness and aggregate cost.
 
 On failure it archives the Gradle/JUnit result plus bounded per-test IDE diagnostics (`log/idea.log` and screenshots when present); it deliberately does not archive the entire Starter test tree. For pull requests, the canonical Build DAG feeds the applicable reusable Starter/Driver E2E result into `Merge Gate` alongside Build, Test, Plugin Verifier, workflow-policy, dependency-submission validation, and Dependency Review.
 
-Issue #130 completed the harness and its initial repeatability rollout. The intended required-check configuration in `.github/merge-gate-policy.yml` specifies the aggregate `Merge Gate` context rather than an unconditional standalone E2E status. E2E applicability is decided inside the Build DAG: ready PRs with product/build changes or Build/E2E/JDK workflow or EGL bootstrap or verifier runtime helper (`.github/scripts/verify-candidate-archive.init.gradle`, `.github/workflow-policy/verify_candidate_archive.py`) or early-E2E artifact resolver/identity verifier and its tests (`.github/scripts/resolve-e2e-candidate.sh`, `.github/scripts/e2e-candidate-archive.init.gradle`, `.github/scripts/mount-e2e-ide.sh`, `.github/workflow-policy/validate_local_ide.py`, `.github/workflow-policy/test_validate_local_ide.py`, `.github/workflow-policy/verify_e2e_overlap_identity.py`, `.github/workflow-policy/test_verify_e2e_overlap_identity.py`, `.github/workflow-policy/test_resolve_e2e_candidate.py`, `.github/workflow-policy/verify_runtime_test_results.py`) or trusted-main metadata helpers (`.github/scripts/e2e-metadata.init.gradle`, `.github/workflow-policy/e2e_metadata_cache.py`) changes require the reusable Starter/Driver job. Docs and other CI-only changes omit this extended tier. Unknown scope uses the full route. For CI changes affecting packaging or runtime, use the existing manual E2E workflow on the relevant branch when needed.
+Issue #130 completed the harness and its initial repeatability rollout. The intended required-check configuration in `.github/merge-gate-policy.yml` specifies the aggregate `Merge Gate` context rather than an unconditional standalone E2E status. Main pushes, Build dispatches and ready PRs with the `run-full-e2e` label run all three E2E lanes against the same Build ZIP. Apply the label to request full validation before merge. Keep it on the PR for later commits. Uncertain change classification selects full validation. Ordinary PRs retain headless checks without Kover. The core and engine JUnit 4 tests may use two Gradle forks. IDE fixture tasks stay serial. Qodana remains scheduled and required for release. A fast result does not qualify an artifact for release.
 
 ## E2E applicability for future work
 

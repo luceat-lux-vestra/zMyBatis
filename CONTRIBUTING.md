@@ -20,7 +20,7 @@ zMyBatis is a public Apache-2.0 repository. This document covers contribution me
 
 Run the narrowest evidence capable of falsifying the changed contract and record it in the PR description.
 
-- Documentation-only changes skip heavy product jobs. CI-only changes run core Build/Test, lint and dependency checks. Product/build changes and extended-tier workflow/helper changes described in [docs/e2e-testing.md](docs/e2e-testing.md) additionally run Plugin Verifier and real IDEA/DataGrip E2E for ready PRs. Full Qodana runs on the existing weekly/manual and release routes. For a workflow change affecting host behavior, qualify it using the maintained manual E2E/Verifier paths when not automatically covered.
+- Ordinary PRs run compilation, headless tests, workflow checks and dependency checks. The docs-only shortcut covers CONTRIBUTING.md, AGENTS.md and Markdown under docs. Apply `run-full-e2e` to a ready PR for pre-merge Kover, Plugin Verifier and real IDEA and DataGrip E2E. Keep the label for later pushes. Use it when host behavior or compatibility needs qualification. Main pushes and Build dispatches also run the [full route](docs/e2e-testing.md). Full Qodana stays on weekly, manual and release routes.
 - Product code: `./gradlew check`; `./gradlew buildPlugin`; `./gradlew verifyPlugin` when IntelliJ/Database API compatibility is plausibly affected.
 - Workflow/policy changes: `python3 .github/workflow-policy/test_policy.py` and `python3 .github/workflow-policy/test_release_provenance.py` as applicable. The internal `Lint workflows` job additionally runs immutable-pin checks, trust-boundary checks, required-context/release-provenance checks, actionlint, and zizmor.
 - Parsing/parameter/evaluation/rendering changes: add or update a falsifiable product contract test. See `docs/test-contracts.md`; the old template/debug tests were removed and must not be cited as evidence.
@@ -66,7 +66,7 @@ Historical Actions runs/artifacts are not automatically evidence. Preserve them 
 
 The active release policy is documented in AGENTS.md section 9 and enforced by `.github/workflow-policy/check_release_provenance.py`.
 
-- Ordinary PR CI uses the deterministic non-publishing development path; merged main does not repeat the same product-validation suite.
+- Ordinary PR CI uses the fast non-publishing path (compilation, headless tests without Kover, workflow and dependency checks); merged `main` pushes run full qualification (Kover coverage, Plugin Verifier, and all IDEA/DataGrip E2E lanes).
 - Publication tags follow protected `vMAJOR.MINOR.PATCH[-PRERELEASE]` identity; the supported publication line starts at `v1.0.0` and rejects `v0.x` tags.
 - The plugin version is the validated tag with one leading `v` removed.
 - Release tag ancestry, artifact version, signing, and Marketplace publication must stay bound to that one effective version.

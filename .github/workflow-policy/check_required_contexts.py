@@ -175,7 +175,14 @@ def check_entry(entry: dict[str, str], repo_root: Path, classification: str) -> 
         return [f"{classification} '{context}': no job '{job_id}' found in {produced_by}"]
 
     name = job_name_field(job)
-    if name != context:
+    # Exact pair only. All PR revisions and explicit full requests retain
+    # the same always() gate. Other label events publish no required check.
+    label_gate = (
+        context == "Merge Gate" and job_id == "mergeGate"
+        and name == "${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && 'Unrelated label' || 'Merge Gate' }}"
+        and job_if_value(job) == "always() && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e')"
+    )
+    if name != context and not label_gate:
         failures.append(f"'{context}': job '{job_id}' in {produced_by} has name '{name}', expected '{context}'")
 
     components, components_error = declared_components(entry)
@@ -206,7 +213,7 @@ def check_entry(entry: dict[str, str], repo_root: Path, classification: str) -> 
                 )
 
     job_if = job_if_value(job)
-    if job_if not in (None, "${{ always() }}", "always()"):
+    if not label_gate and job_if not in (None, "${{ always() }}", "always()"):
         failures.append(
             f"'{context}': job '{job_id}' in {produced_by} has conditional if={job_if!r}; "
             "only an unconditional job or exact always() aggregate is allowed"

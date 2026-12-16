@@ -43,8 +43,8 @@ def select_mode(env: dict[str, str]) -> str:
         require(bool(re.fullmatch(r"[0-9a-f]{40}", base)), "invalid base SHA")
         require(git("show", "-s", "--format=%P", "HEAD").split() == [base, sha],
                 "unexpected synthetic merge parents")
-    elif event == "workflow_dispatch":
-        require(checked_out == sha, "manual verifier checkout is not the Build candidate")
+    elif event in ("workflow_dispatch", "push"):
+        require(checked_out == sha, "non-PR verifier checkout is not the Build candidate")
     else:
         raise ValueError(f"unsupported verifier event: {event}")
     return "reuse" if git("rev-parse", "HEAD^{tree}") == git("rev-parse", f"{sha}^{{tree}}") else "synthetic"
