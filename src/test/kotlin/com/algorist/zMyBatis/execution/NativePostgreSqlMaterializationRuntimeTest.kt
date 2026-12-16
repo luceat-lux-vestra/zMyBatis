@@ -36,6 +36,8 @@ import com.algorist.zMyBatis.core.source.StatementSourceGraph
 import com.algorist.zMyBatis.mybatis.MyBatisInvocationContractFactory
 import com.algorist.zMyBatis.mybatis.MyBatisPreparationEngine
 import com.intellij.database.console.JdbcConsole
+import com.intellij.database.console.JdbcConsoleProvider
+import com.intellij.database.console.session.DatabaseSessionViewService
 import com.intellij.database.dataSource.DatabaseAuthProviderNames
 import com.intellij.database.dataSource.DatabaseDriver
 import com.intellij.database.dataSource.DatabaseDriverImpl
@@ -49,8 +51,16 @@ import com.intellij.database.remote.jdbc.RemotePreparedStatement
 import com.intellij.database.dataSource.DatabaseConnectionCore
 import com.intellij.database.psi.DbDataSource
 import com.intellij.database.psi.DbPsiFacade
+import com.intellij.database.settings.DatabaseSettings
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.fileTypes.FileTypeManager
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.TextRange
+import com.intellij.psi.PsiDocumentManager
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
@@ -87,7 +97,7 @@ import java.util.concurrent.atomic.AtomicReference
 class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
 
     fun testNativeMaterializedCommonScalarEnvelopeThroughDatabaseToolsOwnedSession() {
-        val fixture = registerPostgreSqlDataSource()
+        val fixture = registerPostgreSqlDataSource(project)
         try {
             val instant = Instant.parse("2026-11-18T03:00:17Z")
             val captured = prepareCapturedBindingExecution(
@@ -154,7 +164,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 rawInterpolations = captured.rawInterpolations,
                 preparationMetadata = captured.preparationMetadata,
             )
-            val dbDataSource = resolveDbDataSource(fixture.dataSource)
+            val dbDataSource = resolveDbDataSource(project, fixture.dataSource)
             val target = materializationTarget(dbDataSource)
             val plan = when (val frozen = PreparedExecutionPlanner.freeze(execution, target)) {
                 is PreparedExecutionPlanResult.Ready -> frozen.plan
@@ -220,7 +230,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
     // mapper statement and input through stock MyBatis/JDBC and the exact approved
     // SQL-text artifact. No product execution backend is introduced by this test.
     fun testUncastBigintBindingMatchesStockMyBatisJdbcType() {
-        val fixture = registerPostgreSqlDataSource()
+        val fixture = registerPostgreSqlDataSource(project)
         try {
             val input = 42L
             val script = "<script>SELECT pg_typeof(#{id,javaType=java.lang.Long,jdbcType=BIGINT})::text</script>"
@@ -232,7 +242,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 ),
                 effectiveDatabaseId = databaseId,
             )
-            val target = materializationTarget(resolveDbDataSource(fixture.dataSource))
+            val target = materializationTarget(resolveDbDataSource(project, fixture.dataSource))
             val plan = when (val frozen = PreparedExecutionPlanner.freeze(captured, target)) {
                 is PreparedExecutionPlanResult.Ready -> frozen.plan
                 is PreparedExecutionPlanResult.Failed -> error("differential plan failed: ${frozen.failure.code}")
@@ -331,10 +341,10 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
             ScalarDifferentialCase("varchar-null", "java.lang.String", "VARCHAR", null,
                 InputValue.NullValue, "character varying"),
         )
-        val fixture = registerPostgreSqlDataSource()
+        val fixture = registerPostgreSqlDataSource(project)
         try {
             val databaseId = MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.POSTGRESQL)
-            val target = materializationTarget(resolveDbDataSource(fixture.dataSource))
+            val target = materializationTarget(resolveDbDataSource(project, fixture.dataSource))
             val divergences = mutableListOf<String>()
             withOracleConnection(checkNotNull(fixture.dataSource.url)) { connection ->
                 // Independent controls prove that pg_typeof observes literal inference,
@@ -426,18 +436,6 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
             check(!result.next()) { "differential SELECT returned multiple rows" }
             value
         }
-
-    private fun withOracleConnection(url: String, block: (Connection) -> Unit) {
-        val jar = Path.of(checkNotNull(System.getProperty("zmybatis.postgresql.materialization.driverJar")))
-        check(Files.isRegularFile(jar)) { "pinned PostgreSQL driver artifact is missing" }
-        URLClassLoader(arrayOf(jar.toUri().toURL()), ClassLoader.getPlatformClassLoader()).use { loader ->
-            val driverType = loader.loadClass("org.postgresql.Driver")
-            check(driverType.classLoader === loader) { "oracle must use the pinned local driver" }
-            val driver = driverType.getDeclaredConstructor().newInstance() as Driver
-            checkNotNull(driver.connect(url, Properties())) { "oracle JDBC connection unavailable" }.use(block)
-        }
-    }
-
 
     private fun prepareCapturedBindingExecution(
         byteValue: Byte,
@@ -594,65 +592,6 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
     }
 
 
-    private fun registerPostgreSqlDataSource(): Fixture {
-        val postgresJar = Path.of(
-            checkNotNull(System.getProperty("zmybatis.postgresql.materialization.driverJar")) {
-                "PostgreSQL materialization driver JAR path must be supplied by the dedicated Gradle task"
-            },
-        )
-        check(postgresJar.toFile().isFile) {
-            "PostgreSQL materialization driver JAR path must resolve to a local file"
-        }
-
-        val driverManager = DatabaseDriverManager.getInstance()
-        val driver = driverManager.createDriver(
-            "zmybatis-postgres-materialization-${UUID.randomUUID()}",
-            "zMyBatis PostgreSQL materialization runtime proof",
-            UrlTemplate("default", "jdbc:postgresql://{host::127.0.0.1}:{port::5432}/{database::zmybatis}"),
-        ) as DatabaseDriverImpl
-        driver.apply {
-            setDriverClass("org.postgresql.Driver")
-            setSqlDialect("PostgreSQL")
-            setAdditionalClasspathElements(
-                SimpleClasspathElementFactory.createElements("jar://$postgresJar!/"),
-            )
-            setOption(DatabaseDriver.OPTION_AUTO_COMMIT, true)
-        }
-        driverManager.updateDriver(driver)
-
-        val dataSource = LocalDataSource().apply {
-            name = "zMyBatis PostgreSQL materialization runtime proof"
-            databaseDriver = driver
-            driverClass = "org.postgresql.Driver"
-            // Match the packaged PostgreSQL E2E fixture: the user connection property is
-            // part of the configured datasource authority, while Database Tools owns the
-            // connection/session lifecycle. The CI PostgreSQL service uses trust auth.
-            url = "jdbc:postgresql://127.0.0.1:5432/zmybatis?user=zmybatis"
-            username = "zmybatis"
-            authProviderId = DatabaseAuthProviderNames.CREDENTIALS_ID
-            isAutoSynchronize = false
-            // BasePlatformTestCase replaces and deletes its per-test project directory between
-            // methods, while Database Tools may launch/relaunch the JDBC remote process after that
-            // teardown. Keep the process working directory outside that disposable fixture root.
-            workingDir = Files.createDirectories(
-                Path.of("build", "postgres-materialization-remote-working-dir"),
-            ).toAbsolutePath().toString()
-        }
-
-        val manager = LocalDataSourceManager.getInstance(project)
-        manager.addDataSource(dataSource)
-        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
-
-        return Fixture(
-            dataSource = dataSource,
-            dispose = {
-                manager.removeDataSource(dataSource)
-                driverManager.removeDriver(driver)
-            },
-        )
-    }
-
-
     private fun <T> executeRaw(
         dataSource: LocalDataSource,
         name: String,
@@ -701,11 +640,6 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
     }
 
 
-    private fun resolveDbDataSource(dataSource: LocalDataSource): DbDataSource =
-        checkNotNull(DbPsiFacade.getInstance(project).findDataSource(dataSource.uniqueId)) {
-            "native materialization runtime fixture must resolve to DbDataSource after datasource registration events"
-        }
-
     private fun materializationTarget(dataSource: DbDataSource): ResolvedExecutionTarget =
         ResolvedExecutionTarget(
             descriptor = ExecutionTargetDescriptor(
@@ -752,9 +686,481 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
     }
 
 
-    private data class Fixture(
-        val dataSource: LocalDataSource,
-        val dispose: () -> Unit,
-    )
 
 }
+
+/**
+ * Bounded native preflight regression. The SDK-owned view has an explicit
+ * destroyView lifecycle distinct from console disposal (see #592 binary
+ * inventory). Close only the test-created view through its SDK owner before
+ * disposing the fixture console; never release SDK editors directly.
+ * Actual packaged project shutdown remains a separate unresolved proof.
+ */
+class NativePostgreSqlPreflightRuntimeTest : BasePlatformTestCase() {
+    /**
+     * Exercise the actual SDK preflight with a real registered PostgreSQL
+     * console. The existing delivery-authority callback invalidates the
+     * invocation at its fourth (post-preflight) check; no production hook,
+     * fake preflight or dispatch replacement.
+     */
+    fun testNativePreflightInvalidationRestoresConsoleWithoutDispatch() {
+        val fixture = registerPostgreSqlDataSource(project)
+        withFixtureCleanup(cleanup = { fixture.dispose() }) {
+            val source = resolveDbDataSource(project, fixture.dataSource)
+            val sequence = "zmb592_preflight_" + UUID.randomUUID().toString().replace("-", "")
+            withOracleConnection(checkNotNull(fixture.dataSource.url)) { oracle ->
+                oracle.createStatement().use { it.execute("CREATE SEQUENCE public.$sequence") }
+                withFixtureCleanup(cleanup = {
+                    oracle.createStatement().use { it.execute("DROP SEQUENCE public.$sequence") }
+                }) {
+                    fun assertNotExecuted() {
+                        oracle.createStatement().use { statement ->
+                            statement.executeQuery("SELECT last_value, is_called FROM public.$sequence").use { result ->
+                                assertTrue(result.next())
+                                assertEquals(1L, result.getLong(1))
+                                assertFalse("native SQL must not advance the independent server probe", result.getBoolean(2))
+                                assertFalse(result.next())
+                            }
+                        }
+                    }
+
+                    assertNotExecuted()
+                    val adapter = DatabaseToolsConsoleAdapter.getInstance(project)
+                    val key = "vfs:file:///tmp/zmybatis/NativePreflight.xml"
+                    val cache = com.algorist.zMyBatis.services.ConsoleCacheService.getInstance(project)
+                    val sql = "SELECT nextval('public.$sequence')"
+                    val factory = EditorFactory.getInstance()
+                    val baseline = projectEditors()
+                    val console = JdbcConsole.newConsole(project)
+                        .fromDataSource(source)
+                        .forFile(LightVirtualFile("NativePreflight.sql",
+                            FileTypeManager.getInstance().getFileTypeByExtension("sql"), "SELECT 0"))
+                        .build()
+                    val (document, preflightEditors, retainedBeforeClose) = withFixtureCleanup(
+                        cleanup = { closeFixtureConsole(console) },
+                    ) {
+                        val document = console.document
+                        val editorFactory = EditorFactory.getInstance()
+                        var invocationEditor: Editor? = null
+                        var preflightEditors = emptyList<Editor>()
+                        var allPreflightEditors = emptyList<Editor>()
+                        val original = document.text
+                        assertTrue("cold console must have no existing document editors",
+                            editorFactory.getEditors(document, project).isEmpty())
+                        var acquisitionFailure: DatabaseToolsConsoleAcquisitionFailure? = null
+                        var failure: DatabaseToolsSqlExecutionFailure? = null
+                        var checks = 0
+                        var finished = 0
+                        var dispatched = false
+                        adapter.acquireAndDeliverConsole(
+                            dataSource = source,
+                            schema = null,
+                            resourceKey = key,
+                            protectedSourceIds = emptySet(),
+                            onConsoleReady = { acquired, targetCheck, release ->
+                                withFixtureCleanup(cleanup = { release() }) {
+                                    assertSame(console, acquired)
+                                    adapter.executeSql(
+                                        console = acquired,
+                                        sql = sql,
+                                        protectedSourceIds = emptySet(),
+                                        preExecutionCheck = {
+                                            assertTrue("the real console target must remain valid", targetCheck())
+                                            ++checks
+                                            // Check 2 follows executeSql's editor acquisition, before
+                                            // model preparation. Check 4 follows actual SDK preflight,
+                                            // which may lazily construct its own client view editor.
+                                            if (checks == 2) {
+                                                invocationEditor = editorFactory.getEditors(document, project).single()
+                                                assertFalse(requireNotNull(invocationEditor).isDisposed)
+                                            }
+                                            if (checks == 4) {
+                                                val owned = requireNotNull(invocationEditor)
+                                                val live = editorFactory.getEditors(document, project)
+                                                assertTrue(live.any { it === owned })
+                                                preflightEditors = live.filter { it !== owned }
+                                                allPreflightEditors = projectEditors().filter { editor ->
+                                                    editor !== owned && baseline.none { it === editor }
+                                                }
+                                            }
+                                            checks < 4
+                                        },
+                                        onExecuted = { dispatched = true },
+                                        onFailure = { failure = it },
+                                        onFinished = { finished += 1; release() },
+                                    )
+                                    assertEquals(1, finished)
+                                    assertTrue("terminal callback must release the source lease before fallback cleanup",
+                                        cache.beginReuseLease(key))
+                                    cache.endReuseLease(key)
+                                    var reacquired = false
+                                    var reacquisitionFailure: DatabaseToolsConsoleAcquisitionFailure? = null
+                                    adapter.acquireAndDeliverConsole(
+                                        dataSource = source, schema = null, resourceKey = key,
+                                        protectedSourceIds = emptySet(),
+                                        onConsoleReady = { same, check, done ->
+                                            try {
+                                                assertSame(console, same)
+                                                assertTrue(check())
+                                                reacquired = true
+                                            } finally {
+                                                done()
+                                            }
+                                        },
+                                        onFailure = { reacquisitionFailure = it },
+                                    )
+                                    assertNull(reacquisitionFailure)
+                                    assertTrue("terminal callback must release the same console lease", reacquired)
+                                }
+                            },
+                            onFailure = { acquisitionFailure = it },
+                        )
+                        assertNull(acquisitionFailure)
+                        assertEquals("fourth check is reached only after successful SDK preflight", 4, checks)
+                        assertEquals(DatabaseToolsSqlExecutionFailure.InvocationInvalidated, failure)
+                        assertFalse(dispatched)
+                        assertEquals(1, finished)
+                        assertEquals(original, document.text)
+                        val owned = requireNotNull(invocationEditor)
+                        assertTrue("zMyBatis must dispose its own transient editor", owned.isDisposed)
+                        val remaining = editorFactory.getEditors(document, project)
+                        assertFalse(remaining.any { it === owned })
+                        assertTrue("no additional editor may appear after preflight",
+                            remaining.all { editor -> preflightEditors.any { it === editor } })
+                        assertTrue("SDK client-view editors must remain live or already be disposed by the SDK",
+                            preflightEditors.all { editor -> editor.isDisposed || remaining.any { it === editor } })
+                        assertTrue("invocation must release its source lease", cache.beginReuseLease(key))
+                        cache.endReuseLease(key)
+                        assertNotExecuted()
+                        val newEditors = projectEditors().filter { editor -> baseline.none { it === editor } }
+                        assertTrue(newEditors.all { current -> allPreflightEditors.any { it === current } })
+                        assertTrue("candidate must create a console-document SDK view", preflightEditors.isNotEmpty())
+                        Triple(document, allPreflightEditors, newEditors.size)
+                    }
+                    PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+                    assertNotExecuted()
+                    assertTrue("explicit SDK view closure must release document editors",
+                        factory.getEditors(document, project).isEmpty())
+                    assertTrue("explicit SDK view closure must release exact document/history editors",
+                        preflightEditors.all { it.isDisposed })
+                    assertSameEditorSet(baseline, projectEditors())
+                    val control = observeSdkPreflightViewLifetime(source, sql)
+                    assertNotExecuted()
+                    assertTrue("candidate must exercise SDK view editor creation", preflightEditors.isNotEmpty())
+                    assertTrue("SDK-only control must exercise view editor creation", control.first > 0)
+                    assertEquals("adapter must not create extra SDK editors", control.first, preflightEditors.size)
+                    assertEquals("adapter must not retain extra SDK editors before explicit fixture close",
+                        control.second, retainedBeforeClose)
+                    println("ZMYBATIS_592_PREFLIGHT_VIEW candidate_created=${preflightEditors.size} " +
+                        "candidate_before_explicit_close=$retainedBeforeClose sdk_control_created=${control.first} " +
+                        "sdk_control_before_explicit_close=${control.second} " +
+                        "explicit_sdk_view_close=verified project_close=unverified")
+                    println("ZMYBATIS_592_PREFLIGHT native_preflight=passed post_preflight_invalidation=verified " +
+                        "native_dispatch=false document_restored=true editor_released=true " +
+                        "sdk_view_lifetime=matches_preflight_only_control server_probe_unchanged=true")
+                    val originalPositionPreserved = observeBorrowedEditorRefusal(source, sql,
+                        foreignChange = false, assertNotExecuted = ::assertNotExecuted)
+                    val independentPositionPreserved = observeBorrowedEditorRefusal(source, sql,
+                        foreignChange = true, assertNotExecuted = ::assertNotExecuted)
+                    val changedTextPositionPreserved = observeBorrowedEditorRefusal(source, sql,
+                        foreignChange = false, assertNotExecuted = ::assertNotExecuted, originalSql = "SELECT 123456789")
+                    assertTrue("refusal must restore original borrowed editor position", originalPositionPreserved)
+                    assertTrue("refusal must preserve independent borrowed editor position", independentPositionPreserved)
+                    assertTrue("refusal after SQL replacement must restore original borrowed editor position",
+                        changedTextPositionPreserved)
+                }
+            }
+        }
+    }
+
+    /**
+     * Native SDK preflight only, with the same SQL/model preparation and
+     * rollback, on an independent cold console. No plugin dispatch or SQL
+     * execution. Not a legacy wrapper or project-shutdown proof.
+     */
+    private fun observeSdkPreflightViewLifetime(source: DbDataSource, sql: String): Pair<Int, Int> {
+        val factory = EditorFactory.getInstance()
+        val baseline = projectEditors()
+        val control = JdbcConsole.newConsole(project)
+            .fromDataSource(source)
+            .forFile(LightVirtualFile("NativePreflightControl.sql",
+                FileTypeManager.getInstance().getFileTypeByExtension("sql"), "SELECT 0"))
+            .build()
+        val (document, sdkEditors, retainedBeforeClose) = withFixtureCleanup(
+            cleanup = { closeFixtureConsole(control) },
+        ) {
+            val document = control.document
+            assertTrue(factory.getEditors(document, project).isEmpty())
+            val original = document.text
+            val editor = factory.createEditor(document, project)
+            val created = withFixtureCleanup(cleanup = { factory.releaseEditor(editor) }) {
+                val nativeEditor = editor as EditorEx
+                WriteCommandAction.runWriteCommandAction(project) {
+                    document.setText(sql)
+                    nativeEditor.selectionModel.setSelection(0, sql.length)
+                    nativeEditor.caretModel.moveToOffset(0)
+                    PsiDocumentManager.getInstance(project).commitDocument(document)
+                }
+                val info = requireNotNull(JdbcConsoleProvider.findScriptModelNoInject(
+                    project, control.file, nativeEditor, TextRange(0, sql.length), DatabaseSettings.getDefaultExecOption(),
+                ))
+                assertTrue(isApprovedNativeScript(info, nativeEditor, info.model, sql))
+                assertTrue("SDK-only control must pass real native preflight", control.beforeExecuteQueries(info.model))
+                val live = factory.getEditors(document, project)
+                assertTrue(live.any { it === editor })
+                val viewEditors = projectEditors().filter { current ->
+                    current !== editor && baseline.none { it === current }
+                }
+                WriteCommandAction.runWriteCommandAction(project) {
+                    document.setText(original)
+                    PsiDocumentManager.getInstance(project).commitDocument(document)
+                }
+                viewEditors
+            }
+            assertTrue(editor.isDisposed)
+            assertEquals(original, document.text)
+            assertTrue(factory.getEditors(document, project).all { current -> created.any { it === current } })
+            val retained = projectEditors().filter { current -> baseline.none { it === current } }
+            assertTrue(retained.all { current -> created.any { it === current } })
+            Triple(document, created, retained.size)
+        }
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertTrue(factory.getEditors(document, project).isEmpty())
+        assertTrue(sdkEditors.all { it.isDisposed })
+        assertSameEditorSet(baseline, projectEditors())
+        return sdkEditors.size to retainedBeforeClose
+    }
+
+    private data class BorrowedEditorState(
+        val caret: Int,
+        val selectionStart: Int,
+        val selectionEnd: Int,
+        val hasSelection: Boolean,
+        val leadSelectionOffset: Int,
+    )
+
+    private fun captureBorrowedEditor(editor: Editor): BorrowedEditorState =
+        BorrowedEditorState(editor.caretModel.offset, editor.selectionModel.selectionStart,
+            editor.selectionModel.selectionEnd, editor.selectionModel.hasSelection(),
+            editor.caretModel.primaryCaret.leadSelectionOffset)
+
+    /**
+     * Same-text arms isolate caret and selection ownership from replacement.
+     * A distinct original SQL arm checks the combined text/position rollback.
+     * Independent position changes are tested only for identical SQL: offset
+     * mapping across a replacement requires a separate explicit contract.
+     * Exercise actual native preflight then invalidate before dispatch.
+     */
+    private fun observeBorrowedEditorRefusal(
+        source: DbDataSource,
+        sql: String,
+        foreignChange: Boolean,
+        assertNotExecuted: () -> Unit,
+        originalSql: String = sql,
+    ): Boolean {
+        check(!foreignChange || originalSql == sql)
+        val factory = EditorFactory.getInstance()
+        val baseline = projectEditors()
+        val console = JdbcConsole.newConsole(project)
+            .fromDataSource(source)
+            .forFile(LightVirtualFile("NativeBorrowedEditor.sql",
+                FileTypeManager.getInstance().getFileTypeByExtension("sql"), originalSql))
+            .build()
+        val observed = withFixtureCleanup(cleanup = { closeFixtureConsole(console) }) {
+            val document = console.document
+            assertEquals(originalSql, document.text)
+            assertTrue(factory.getEditors(document, project).isEmpty())
+            val borrowed = factory.createEditor(document, project)
+            withFixtureCleanup(cleanup = { factory.releaseEditor(borrowed) }) {
+                assertTrue(borrowed is EditorEx)
+                borrowed.caretModel.moveToOffset(5)
+                borrowed.selectionModel.setSelection(2, 6)
+                val original = captureBorrowedEditor(borrowed)
+                assertTrue(original.hasSelection)
+                var afterPreparation: BorrowedEditorState? = null
+                var afterPreflight: BorrowedEditorState? = null
+                var independent: BorrowedEditorState? = null
+                var checks = 0
+                var finished = 0
+                var dispatched = false
+                var refusal: DatabaseToolsSqlExecutionFailure? = null
+                DatabaseToolsConsoleAdapter.getInstance(project).executeSql(
+                    console = console,
+                    sql = sql,
+                    protectedSourceIds = emptySet(),
+                    preExecutionCheck = {
+                        ++checks
+                        if (checks == 3) {
+                            // Adapter injection and model preparation have completed;
+                            // SDK preflight has not been invoked yet.
+                            assertTrue(factory.getEditors(document, project).any { it === borrowed })
+                            assertEquals(sql, document.text)
+                            afterPreparation = captureBorrowedEditor(borrowed)
+                            assertTrue("adapter preparation must change the initial borrowed position",
+                                afterPreparation != original)
+                        }
+                        if (checks == 4) {
+                            assertTrue(factory.getEditors(document, project).any { it === borrowed })
+                            assertEquals(sql, document.text)
+                            afterPreflight = captureBorrowedEditor(borrowed)
+                            if (foreignChange) {
+                                // Test-only independent change AFTER successful SDK
+                                // preflight, before the adapter's final dispatch check.
+                                borrowed.caretModel.moveToOffset(8)
+                                borrowed.selectionModel.setSelection(7, 9)
+                                independent = captureBorrowedEditor(borrowed)
+                                assertTrue(independent != afterPreflight && independent != original)
+                            }
+                        }
+                        checks < 4
+                    },
+                    onExecuted = { dispatched = true },
+                    onFailure = { refusal = it },
+                    onFinished = { finished++ },
+                )
+                assertEquals(4, checks)
+                assertEquals(DatabaseToolsSqlExecutionFailure.InvocationInvalidated, refusal)
+                assertFalse(dispatched)
+                assertEquals(1, finished)
+                assertFalse("adapter must not dispose a borrowed editor", borrowed.isDisposed)
+                assertEquals(originalSql, document.text)
+                assertTrue("adapter preparation must exercise an actual borrowed editor state change",
+                    requireNotNull(afterPreparation) != original)
+                val preflightPosition = requireNotNull(afterPreflight)
+                println("ZMYBATIS_592_BORROWED_EDITOR_PHASE prepared_changed=true " +
+                    "preflight_changed_position=${preflightPosition != afterPreparation} " +
+                    "preflight_restored_initial_position=${preflightPosition == original}")
+                assertNotExecuted()
+                val expected = if (foreignChange) requireNotNull(independent) else original
+                val actual = captureBorrowedEditor(borrowed)
+                // Record each case before enforcing the combined invariant
+                // in the caller. Never hide a refusal or dispatch.
+                val preserved = actual == expected
+                println("ZMYBATIS_592_BORROWED_EDITOR foreign_change=$foreignChange " +
+                    "text_replaced=${originalSql != sql} position_preserved=$preserved " +
+                    "document_preserved=true native_dispatch=false")
+                preserved
+            }
+        }
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertSameEditorSet(baseline, projectEditors())
+        assertNotExecuted()
+        return observed
+    }
+
+    private fun projectEditors(): List<Editor> =
+        EditorFactory.getInstance().allEditors.filter { it.project === project }
+
+    private fun assertSameEditorSet(expected: List<Editor>, actual: List<Editor>) {
+        assertEquals("fixture must preserve the original project editor count", expected.size, actual.size)
+        assertTrue("fixture must preserve exact original editor identities",
+            expected.all { editor -> actual.any { it === editor } })
+    }
+
+    private inline fun <T> withFixtureCleanup(cleanup: () -> Unit, body: () -> T): T {
+        var primary: Throwable? = null
+        try {
+            return body()
+        } catch (failure: Throwable) {
+            primary = failure
+            throw failure
+        } finally {
+            try {
+                cleanup()
+            } catch (failure: Throwable) {
+                val original = primary
+                if (original == null) throw failure
+                if (original !== failure) original.addSuppressed(failure)
+            }
+        }
+    }
+
+    // The exact pinned SDK's JdbcConsole.detached SESSION_SWITCH path calls
+    // this owner API. Test fixture cleanup only, while the console is still
+    // valid, not a shipping workaround or a project-close observation.
+    private fun closeFixtureConsole(console: JdbcConsole) {
+        withFixtureCleanup(cleanup = { Disposer.dispose(console) }) {
+            val views = DatabaseSessionViewService.getInstance()
+            if (views.getClientViewIfAny(console) != null) views.destroyView(console)
+        }
+    }
+}
+
+private fun withOracleConnection(url: String, block: (Connection) -> Unit) {
+    val jar = Path.of(checkNotNull(System.getProperty("zmybatis.postgresql.materialization.driverJar")))
+    check(Files.isRegularFile(jar)) { "pinned PostgreSQL driver artifact is missing" }
+    URLClassLoader(arrayOf(jar.toUri().toURL()), ClassLoader.getPlatformClassLoader()).use { loader ->
+        val driverType = loader.loadClass("org.postgresql.Driver")
+        check(driverType.classLoader === loader) { "oracle must use the pinned local driver" }
+        val driver = driverType.getDeclaredConstructor().newInstance() as Driver
+        checkNotNull(driver.connect(url, Properties())) { "oracle JDBC connection unavailable" }.use(block)
+    }
+}
+
+private fun registerPostgreSqlDataSource(project: Project): Fixture {
+    val postgresJar = Path.of(
+        checkNotNull(System.getProperty("zmybatis.postgresql.materialization.driverJar")) {
+            "PostgreSQL materialization driver JAR path must be supplied by the dedicated Gradle task"
+        },
+    )
+    check(postgresJar.toFile().isFile) {
+        "PostgreSQL materialization driver JAR path must resolve to a local file"
+    }
+
+    val driverManager = DatabaseDriverManager.getInstance()
+    val driver = driverManager.createDriver(
+        "zmybatis-postgres-materialization-${UUID.randomUUID()}",
+        "zMyBatis PostgreSQL materialization runtime proof",
+        UrlTemplate("default", "jdbc:postgresql://{host::127.0.0.1}:{port::5432}/{database::zmybatis}"),
+    ) as DatabaseDriverImpl
+    driver.apply {
+        setDriverClass("org.postgresql.Driver")
+        setSqlDialect("PostgreSQL")
+        setAdditionalClasspathElements(
+            SimpleClasspathElementFactory.createElements("jar://$postgresJar!/"),
+        )
+        setOption(DatabaseDriver.OPTION_AUTO_COMMIT, true)
+    }
+    driverManager.updateDriver(driver)
+
+    val dataSource = LocalDataSource().apply {
+        name = "zMyBatis PostgreSQL materialization runtime proof"
+        databaseDriver = driver
+        driverClass = "org.postgresql.Driver"
+        // Match the packaged PostgreSQL E2E fixture: the user connection property is
+        // part of the configured datasource authority, while Database Tools owns the
+        // connection/session lifecycle. The CI PostgreSQL service uses trust auth.
+        url = "jdbc:postgresql://127.0.0.1:5432/zmybatis?user=zmybatis"
+        username = "zmybatis"
+        authProviderId = DatabaseAuthProviderNames.CREDENTIALS_ID
+        isAutoSynchronize = false
+        // BasePlatformTestCase replaces and deletes its per-test project directory between
+        // methods, while Database Tools may launch/relaunch the JDBC remote process after that
+        // teardown. Keep the process working directory outside that disposable fixture root.
+        workingDir = Files.createDirectories(
+            Path.of("build", "postgres-materialization-remote-working-dir"),
+        ).toAbsolutePath().toString()
+    }
+
+    val manager = LocalDataSourceManager.getInstance(project)
+    manager.addDataSource(dataSource)
+    PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+
+    return Fixture(
+        dataSource = dataSource,
+        dispose = {
+            manager.removeDataSource(dataSource)
+            driverManager.removeDriver(driver)
+        },
+    )
+}
+
+private fun resolveDbDataSource(project: Project, dataSource: LocalDataSource): DbDataSource =
+    checkNotNull(DbPsiFacade.getInstance(project).findDataSource(dataSource.uniqueId)) {
+        "native materialization runtime fixture must resolve to DbDataSource after datasource registration events"
+    }
+
+private data class Fixture(
+    val dataSource: LocalDataSource,
+    val dispose: () -> Unit,
+)

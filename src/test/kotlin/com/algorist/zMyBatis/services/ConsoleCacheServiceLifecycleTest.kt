@@ -12,13 +12,16 @@ import com.intellij.database.console.JdbcConsole
 import com.intellij.database.console.session.DatabaseSessionManager
 import com.intellij.database.dataSource.LocalDataSource
 import com.intellij.database.dataSource.LocalDataSourceManager
+import com.intellij.database.model.DasNamespace
 import com.intellij.database.psi.DbDataSource
 import com.intellij.database.psi.DbPsiFacade
 import com.intellij.database.util.DbImplUtil
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.LightVirtualFile
+import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import java.lang.reflect.Proxy
 
 class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
 
@@ -110,6 +113,107 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
         }
     }
 
+    fun testWrongDatasourceRememberedConsoleIsRefusedWithoutMutationAndReleasesLease() {
+        val approved = registeredDbDataSource("Approved fixture", "jdbc:h2:mem:zmybatis_approved_ds")
+        val foreign = registeredDbDataSource("Foreign fixture", "jdbc:h2:mem:zmybatis_foreign_ds")
+        assertFalse(
+            "two independently registered datasources must have distinct stable IDs",
+            requireNotNull(DbImplUtil.getMaybeLocalDataSource(approved)).uniqueId ==
+                requireNotNull(DbImplUtil.getMaybeLocalDataSource(foreign)).uniqueId,
+        )
+        val approvedConsole = newConsole(approved, "Approved.sql")
+        val foreignConsole = newConsole(foreign, "Foreign.sql")
+        val cache = ConsoleCacheService.getInstance(project)
+        val key = "vfs:file:///tmp/zmybatis/TargetMismatch.xml"
+        val target = targetId(requireNotNull(DbImplUtil.getMaybeLocalDataSource(approved)).uniqueId, "public")
+        try {
+            val original = foreignConsole.document.text
+            val revision = foreignConsole.document.modificationStamp
+            val path = foreignConsole.searchPath
+            cache.rememberConsole(key, target, foreignConsole)
+            // Negative control only: datasource rejection must precede even
+            // reading the non-null namespace, never reach a schema mutation.
+            // This poison is not a fabricated resolved SDK schema or positive proof.
+            val forbiddenSchema = Proxy.newProxyInstance(
+                DasNamespace::class.java.classLoader,
+                arrayOf(DasNamespace::class.java),
+            ) { _, method, _ ->
+                throw AssertionError("foreign datasource touched namespace: ${method.name}")
+            } as DasNamespace
+            var delivered = false
+            var failure: DatabaseToolsConsoleAcquisitionFailure? = null
+            DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(
+                dataSource = approved,
+                schema = forbiddenSchema,
+                targetId = target,
+                resourceKey = key,
+                protectedSourceIds = emptySet(),
+                onConsoleReady = { _, _, release -> delivered = true; release() },
+                onFailure = { failure = it },
+            )
+            assertFalse(delivered)
+            assertEquals(DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch, failure)
+            assertTrue(foreignConsole.isValid)
+            assertEquals(original, foreignConsole.document.text)
+            assertEquals(revision, foreignConsole.document.modificationStamp)
+            assertEquals(path, foreignConsole.searchPath)
+            assertTrue(cache.beginReuseLease(key))
+            cache.endReuseLease(key)
+            assertNull("rejected runtime hint must not poison the next invocation", cache.rememberedConsole(key, target))
+            // Verify the separate console lease, not just the mapper lease.
+            var foreignDelivered = false
+            var foreignFailure: DatabaseToolsConsoleAcquisitionFailure? = null
+            DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(
+                dataSource = foreign,
+                schema = null,
+                targetId = targetId(requireNotNull(DbImplUtil.getMaybeLocalDataSource(foreign)).uniqueId, "public"),
+                resourceKey = "$key/foreign",
+                protectedSourceIds = emptySet(),
+                onConsoleReady = { console, check, release ->
+                    try {
+                        assertSame(foreignConsole, console)
+                        assertTrue(check())
+                        foreignDelivered = true
+                    } finally {
+                        release()
+                    }
+                },
+                onFailure = { foreignFailure = it },
+            )
+            assertNull(foreignFailure)
+            assertTrue("foreign console lease must also be released", foreignDelivered)
+            // Retry through normal discovery, without manually replacing the hint.
+            failure = null
+            DatabaseToolsConsoleAdapter.getInstance(project).acquireAndDeliverConsole(
+                dataSource = approved,
+                schema = null,
+                targetId = target,
+                resourceKey = key,
+                protectedSourceIds = emptySet(),
+                onConsoleReady = { console, check, release ->
+                    try {
+                        assertSame(approvedConsole, console)
+                        assertTrue(check())
+                        delivered = true
+                    } finally {
+                        release()
+                    }
+                },
+                onFailure = { failure = it },
+            )
+            assertTrue(delivered)
+            assertNull(failure)
+            assertSame(approvedConsole, cache.rememberedConsole(key, target))
+            // A stale rejection must not remove a different remembered console.
+            cache.forgetConsoleIfSame(key, target, foreignConsole)
+            assertSame(approvedConsole, cache.rememberedConsole(key, target))
+            assertTrue(foreignConsole.isValid)
+        } finally {
+            if (approvedConsole.isValid) Disposer.dispose(approvedConsole)
+            if (foreignConsole.isValid) Disposer.dispose(foreignConsole)
+        }
+    }
+
     fun testAdapterBorrowsExistingConsoleAndRejectsOverlapUntilRelease() {
         val cache = ConsoleCacheService.getInstance(project)
         val dataSource = registeredDbDataSource(
@@ -131,7 +235,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     first = console
                     firstRelease = release
                 },
@@ -149,7 +253,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     overlapping = console
                     release()
                 },
@@ -168,7 +272,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     reused = console
                     release()
                 },
@@ -203,7 +307,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = firstKey,
                 protectedSourceIds = setOf(SourceFileId(firstKey)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     assertSame(existing, console)
                     firstRelease = release
                 },
@@ -217,7 +321,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = secondKey,
                 protectedSourceIds = setOf(SourceFileId(secondKey)),
-                onConsoleReady = { _, release ->
+                onConsoleReady = { _, _, release ->
                     secondDelivered = true
                     release()
                 },
@@ -236,7 +340,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = secondKey,
                 protectedSourceIds = setOf(SourceFileId(secondKey)),
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     assertSame(existing, console)
                     release()
                 },
@@ -266,7 +370,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
             schema = null,
             resourceKey = key,
             protectedSourceIds = setOf(SourceFileId(key)),
-            onConsoleReady = { console, release ->
+            onConsoleReady = { console, _, release ->
                 delivered = console
                 release()
             },
@@ -360,7 +464,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 schema = null,
                 resourceKey = key,
                 protectedSourceIds = protectedIds,
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     created = console
                     release()
                 },
@@ -397,7 +501,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
                 dataContext = null,
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     delivered = console
                     release()
                 },
@@ -431,7 +535,7 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
                 resourceKey = key,
                 protectedSourceIds = setOf(SourceFileId(key)),
                 dataContext = null,
-                onConsoleReady = { console, release ->
+                onConsoleReady = { console, _, release ->
                     delivered = console
                     release()
                 },
@@ -573,13 +677,15 @@ class ConsoleCacheServiceLifecycleTest : BasePlatformTestCase() {
         manager.addDataSource(local)
         Disposer.register(testRootDisposable) { manager.removeDataSource(local) }
 
-        return requireNotNull(
-            DbPsiFacade.getInstance(project).dataSources.firstOrNull { candidate ->
-                DbImplUtil.getMaybeLocalDataSource(candidate) === local
-            }
-        ) {
-            "registered LocalDataSource must be exposed as DbDataSource"
+        // Registration notifies the PSI facade through IDE events. Use the
+        // same event boundary as the PostgreSQL runtime fixture, especially
+        // when registering a second datasource in an already initialized facade.
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        val resolved = requireNotNull(DbPsiFacade.getInstance(project).findDataSource(local.uniqueId)) {
+            "registered LocalDataSource must be exposed as DbDataSource after registration events"
         }
+        assertSame(local, DbImplUtil.getMaybeLocalDataSource(resolved))
+        return resolved
     }
 
     private fun newConsole(

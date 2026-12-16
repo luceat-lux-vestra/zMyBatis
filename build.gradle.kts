@@ -469,6 +469,9 @@ val postgresMaterializationRuntimeTest = intellijPlatformTesting.testIde.registe
             includeTestsMatching(
                 "com.algorist.zMyBatis.execution.NativePostgreSqlMaterializationRuntimeTest",
             )
+            includeTestsMatching(
+                "com.algorist.zMyBatis.execution.NativePostgreSqlPreflightRuntimeTest",
+            )
         }
         testLogging {
             events("passed", "failed")
@@ -613,10 +616,14 @@ tasks.withType<Test>().configureEach {
 
 tasks {
     test {
+        // SDK binary compatibility tests use javap from the Gradle build JDK,
+        // not the IntelliJ test runtime (which may be a JRE without javap).
+        systemProperty("zmybatis.diagnostic.buildJavaHome", System.getProperty("java.home"))
         filter {
             excludeTestsMatching("com.algorist.zMyBatis.JavaActionContextDiskFixtureTest")
             excludeTestsMatching("com.algorist.zMyBatis.KotlinActionContextBoundaryTest")
             excludeTestsMatching("com.algorist.zMyBatis.execution.NativePostgreSqlMaterializationRuntimeTest")
+            excludeTestsMatching("com.algorist.zMyBatis.execution.NativePostgreSqlPreflightRuntimeTest")
             excludeTestsMatching("com.algorist.zMyBatis.source.ActiveEditorSourceSnapshotAdapterProjectFixtureTest")
             excludeTestsMatching("com.algorist.zMyBatis.source.DependentMapperSourceSnapshotAdapterProjectFixtureTest")
             excludeTestsMatching("com.algorist.zMyBatis.source.JavaAnnotationSourceCaptureAdapterProjectFixtureTest")
@@ -632,7 +639,9 @@ tasks {
                 .filter {
                     it.startsWith("ZMYBATIS_XML_SCALE ") ||
                         it.startsWith("ZMYBATIS_INPUT_SCALE ") ||
-                        it.startsWith("ZMYBATIS_RESOURCE_LIFECYCLE ")
+                        it.startsWith("ZMYBATIS_RESOURCE_LIFECYCLE ") ||
+                        it.startsWith("ZMYBATIS_592_BINARY ") ||
+                        it.startsWith("ZMYBATIS_592_LIFECYCLE ")
                 }
                 .forEach { logger.lifecycle(it) }
         }

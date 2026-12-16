@@ -348,10 +348,10 @@ class StarterDatabaseE2EIsolationContractTest {
         )
         val build = source("build.gradle.kts")
         assertTrue(
-            "one ordinary cohort retains eleven independent JUnit claims over one lifecycle",
+            "one ordinary cohort retains thirteen independent JUnit claims over one lifecycle",
             shared.contains("@TestInstance(TestInstance.Lifecycle.PER_CLASS)") &&
                 shared.contains("@BeforeAll") && shared.contains("@AfterAll") &&
-                countTestAnnotations(shared) == 11 &&
+                countTestAnnotations(shared) == 13 &&
                 !shared.contains("class ZMyBatisSharedApprovalE2ETest") &&
                 shared.split("fixture.start(tempDir, largeProjectDir)").size - 1 == 1 &&
                 shared.split("fun stopSharedFixture() = fixture.close()").size - 1 == 1 &&
@@ -389,7 +389,9 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("@Order(4)\n    fun registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql()") &&
                 shared.contains("@Order(9)\n    fun editorPopupMenuPreservesMapperContextForZeroAndBoundExecution()") &&
                 shared.contains("@Order(10)\n    fun savedCustomerMapperExecutesRepeatedlyWithoutChangingEditor()") &&
-                shared.contains("@Order(11)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
+                shared.contains("@Order(11)\n    fun registeredActionSwitchesSchemasOnSameBackendConnection()") &&
+                shared.contains("@Order(12)\n    fun registeredActionExecutesFullMultiStatementScript()") &&
+                shared.contains("@Order(13)\n    fun registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject()") &&
                 shared.contains("check(dataSourceId == null)") &&
                 shared.contains("no-datasource claim must observe the real default setting") &&
                 shared.contains("fresh project must not inherit any datasource") &&
@@ -411,7 +413,15 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("target in trustedProjects") &&
                 !shared.contains("idea.trust.all.projects"),
         )
-        val switch = shared.substringAfter("private fun Driver.switchProject(").substringBefore("private fun Driver.assertSharedBoundary")
+        val switch = shared.substringAfter("private fun Driver.switchProject(").substringBefore("private fun Driver.finishProjectSwitch(")
+        val claim = shared.substringAfter("fun claim(").substringBefore("private fun Driver.assertFreshProject")
+        assertTrue(
+            "post-close observation must precede replacement-project readiness and datasource provisioning",
+            switch.contains("phase(\"old_project_close_confirmed\")") &&
+                !switch.contains("waitForIndicators(") && !switch.contains("ensureDataSource(") &&
+                !switch.contains("assertFreshProject()") &&
+                readinessFollowsSwitchCallback(claim),
+        )
         assertTrue(
             "the synchronous open RPC must be inside a separately scheduled deadline before the readiness wait",
             switch.indexOf("assertTrustedFixturePaths()") in 0 until switch.indexOf("openProjectWithDeadline {") &&
@@ -440,16 +450,82 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("check(preview != null || requiredProbes.isEmpty())") &&
                 shared.contains("requiredProbes.forEach { it.provision() }") &&
                 shared.indexOf("failedClaim?.let { previous ->") in 0 until shared.indexOf("requiredProbes.forEach { it.provision() }") &&
-                probeFixture.contains("if (!provisioned) return"),
+                probeFixture.contains("if (!provisioned) return") &&
+                !shared.substringAfter("fun startSharedFixture(").substringBefore("@Test").contains("createSchemaData()") &&
+                schemaProvisioningIsGuarded(shared.substringAfter("fun registeredActionSwitchesSchemasOnSameBackendConnection()")
+                    .substringBefore("@Test")),
         )
         assertTrue(
             "shared popup and large project require separate actual DB witnesses for both positive executions",
             shared.contains("requiredProbes = listOf(popupZeroProbe, popupBoundProbe), afterClose = {") &&
-                shared.contains("requiredProbes = listOf(largeZeroProbe, largeBoundProbe), afterClose = {") &&
+                shared.contains("requiredProbes = listOf(largeZeroProbe, largeBoundProbe, projectCloseProbe, checkedCloseProbe,\n" +
+                    "                stockDefaultCloseProbe, stockCheckedCloseProbe), afterClose = {") &&
+                shared.contains("checkedCloseProbe.proveJdbcPositiveControl(checkedCloseProbe.blockedExecutionSqlForInterval(1000), 1L, intervalMs = 1000)") &&
+                shared.contains("aroundSwitch = { switch -> switchWithNativeQueryInFlight(switch) }") &&
+                shared.contains("projectCloseProbe.proveJdbcPositiveControl(projectCloseProbe.blockedExecutionSqlForInterval(0), 1L, intervalMs = 0)") &&
+                shared.contains("stockDefaultCloseProbe.proveJdbcPositiveControl(stockDefaultCloseProbe.blockedExecutionSqlForInterval(0), 1L, intervalMs = 0)") &&
+                shared.contains("stockCheckedCloseProbe.proveJdbcPositiveControl(stockCheckedCloseProbe.blockedExecutionSqlForInterval(1000), 1L, intervalMs = 1000)") &&
                 listOf("popupZeroProbe", "popupBoundProbe", "largeZeroProbe", "largeBoundProbe").all { probe ->
                     shared.contains("$probe.assertNotExecuted()") && shared.contains("$probe.assertExecutedOnce()")
                 },
         )
+        val comparison = shared.substringAfter("private fun observeCloseComparison(")
+            .substringBefore("private fun Driver.startBlockedStockQuery(")
+        val stock = shared.substringAfter("private fun Driver.startBlockedStockQuery(")
+            .substringBefore("private fun Driver.startBlockedNativeQuery(")
+        assertTrue(
+            "stock native UI control and bounded nonregression must preserve observation and cleanup separation",
+            stock.contains("key(KeyEvent.VK_F4)") &&
+                stock.contains("hotKeyWithDefaultModifierKey(KeyEvent.VK_ENTER)") &&
+                !stock.contains("zMyBatis.Execute") &&
+                stock.contains("probe.blockedExecutionSqlForInterval(intervalMs)") &&
+                stock.contains("barrier.blockedBackendPids()") &&
+                comparison.contains("val arms = listOf(default, checked, stockDefault, stockChecked)") &&
+                comparison.contains("assertEquals(4, arms.map { it.pid }.toSet().size)") &&
+                comparison.contains("assertEquals(mapOf(arm.pid to true), arm.barrier.activeBackendStates())") &&
+                comparison.indexOf("switch()") in 0 until comparison.indexOf("timeout = 30.seconds") &&
+                comparison.contains("System.nanoTime() - started <= deadlineNanos") &&
+                comparison.contains("invalidObservation = true") &&
+                comparison.indexOf("matched_observation=true") in 0 until comparison.indexOf("cancelControlIfStillBlocked(") &&
+                comparison.indexOf("automatic_outcome=") in 0 until comparison.indexOf("cancelControlIfStillBlocked(") &&
+                comparison.contains("if (outcome == CloseOutcome.BOTH_LINGERING) listOf(0, 2, 3) else listOf(2, 3)") &&
+                comparison.contains("if (index == 0) \"matched_plugin_default\" else \"stock_native\"") &&
+                comparison.contains("states[index] == CloseState.ORIGINAL_BLOCKED") &&
+                comparison.contains("closeState(arm.pid, live) == CloseState.ORIGINAL_BLOCKED") &&
+                comparison.contains("primary.addSuppressed(cleanup)") &&
+                comparison.contains("failure?.let { throw it }") &&
+                comparison.contains("no fixture query may survive lock release") &&
+                comparison.contains("verifyCloseOutcomeControls()") &&
+                shared.contains("combinations=81 admitted=3") &&
+                shared.contains("checked != CloseState.STOPPED || stockChecked != CloseState.STOPPED") &&
+                shared.contains("active == mapOf(pid to true)") &&
+                probeFixture.contains("pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ? AND state = 'active'") &&
+                probeFixture.contains("pg_backend_pid() = ANY(pg_blocking_pids(pid))"),
+        )
+        assertFalse("readiness inside the callback must fail even if text order is preserved",
+            readinessFollowsSwitchCallback(claim.replace("aroundSwitch.invoke(this) { switchProject(switchTo) }",
+                "aroundSwitch.invoke(this) { switchProject(switchTo); finishProjectSwitch(previousId) }")
+                .replace("\n                    finishProjectSwitch(previousId)", "")))
+        assertFalse("provisioning between callback and readiness must fail",
+            readinessFollowsSwitchCallback(claim.replace("finishProjectSwitch(previousId)",
+                "ensureDataSource()\n                    finishProjectSwitch(previousId)")))
+        assertFalse("readiness after the preview branch begins must fail",
+            readinessFollowsSwitchCallback(claim.replace("finishProjectSwitch(previousId)", "")
+                .replace("if (preview == null) {", "if (preview == null) {\n                    finishProjectSwitch(previousId)")))
+        val schemaMethod = shared.substringAfter("fun registeredActionSwitchesSchemasOnSameBackendConnection()")
+            .substringBefore("@Test")
+        assertFalse("schema provisioning before quarantine guard must not pass",
+            schemaProvisioningIsGuarded(schemaMethod.replace("fixture.claim(", "fixture.createSchemaData()\n        fixture.claim(")))
+        assertFalse("schema provisioning after guarded callback must not pass",
+            schemaProvisioningIsGuarded(schemaMethod.replace("executeSchemaJourney(fixture.createSchemaData())", "Unit")
+                .replace("\n        }\n    }", "\n        }\n        fixture.createSchemaData()\n    }")))
+        assertFalse("eager schema provisioning inside a claim argument must fail",
+            schemaProvisioningIsGuarded(schemaMethod.replace("preview = true",
+                "preview = with(run { Unit }) { fixture.createSchemaData(); true }")
+                .replace("executeSchemaJourney(fixture.createSchemaData())", "Unit")))
+        assertTrue("local-variable schema provisioning inside guarded callback is equivalent",
+            schemaProvisioningIsGuarded(schemaMethod.replace("executeSchemaJourney(fixture.createSchemaData())",
+                "val data = fixture.createSchemaData()\n            executeSchemaJourney(data)")))
         val expectedMethods = setOf(
             "editorPopupMenuPreservesMapperContextForZeroAndBoundExecution",
             "known262ThemeFailureIsStrictlyReportedOn263",
@@ -459,6 +535,8 @@ class StarterDatabaseE2EIsolationContractTest {
             "registeredActionReachesProductionFailClosedPath",
             "registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject",
             "registeredActionSelectsTargetDatabaseIdVariant",
+            "registeredActionSwitchesSchemasOnSameBackendConnection",
+            "registeredActionExecutesFullMultiStatementScript",
             "registeredJavaAnnotationRawInterpolationExecutesExactApprovedSql",
             "registeredMutationDeclarationForcesPreviewWhenSettingDisabled",
             "registeredRawInterpolationForcesPreviewWhenSettingDisabled",
@@ -519,6 +597,21 @@ class StarterDatabaseE2EIsolationContractTest {
                 shared.contains("it.component.isShowing()") &&
                 shared.contains("nativeMatrices().singleOrNull { it.containsNativeValue(value) } == mapOf(0 to mapOf(0 to value))") &&
                 shared.contains("nativeMatrices().any { it.containsNativeValue(value) }") &&
+                shared.contains("getAllTexts { it.text == \"RESULT_VALUE:integer\" }") &&
+                shared.contains("canSelectResultTab(resultTabAttempts, System.nanoTime() - lastResultTabClick,") &&
+                shared.contains("attempts < 3") &&
+                shared.contains("noGrid && matches == 1") &&
+                shared.substringAfter("var resultTabAttempts = 0")
+                    .substringBefore("ZMYBATIS_592_JAVA_RAW native_grid_verified=true")
+                    .let { polling ->
+                        polling.contains("catch (_: WaitForException)") &&
+                            polling.indexOf("resultTabAttempts++") in 0 until polling.indexOf("tabs.single().click()") &&
+                            polling.contains("finally {") &&
+                            polling.contains("lastResultTabClick = System.nanoTime()")
+                    } &&
+                shared.contains("freshNativeResult(\"45002\")") &&
+                shared.contains("native_grid_verified=true ") &&
+                shared.contains("result_tab_click_attempts=\$resultTabAttempts") &&
                 shared.contains("stale visible native result must not satisfy a new claim") &&
                 shared.contains("probe.assertNotExecuted()") &&
                 shared.contains("probe.assertExecutedOnce()") &&
@@ -682,6 +775,39 @@ class StarterDatabaseE2EIsolationContractTest {
                 e2e.contains("positiveArtifact.executionSql") ||
                 e2e.contains("negativeArtifact.executionSql"),
         )
+    }
+
+    // Exact bounded source shape for this claim, not a general Kotlin parser.
+    // Both inline and local-variable forms are accepted within the guarded body.
+    private fun schemaProvisioningIsGuarded(method: String): Boolean {
+        val claim = method.indexOf("fixture.claim(\"schema_session_switch\",")
+        val header = "fixture.claim(\"schema_session_switch\", preview = true, afterClose = {\n" +
+            "            assertSchemaJourneyNativeHistory(fixture.configDir)\n        }) {"
+        if (claim < 0 || !method.startsWith(header, claim)) return false
+        val callback = claim + header.length - 1
+        val provision = method.indexOf("fixture.createSchemaData()")
+        val callbackEnd = method.indexOf("\n        }\n    }", callback)
+        return claim >= 0 && callback > claim && callbackEnd > callback &&
+            provision in (callback + 1) until callbackEnd &&
+            method.indexOf("fixture.createSchemaData()", provision + 1) == -1 &&
+            method.substring(0, claim).trim() == "{"
+    }
+
+    private fun readinessFollowsSwitchCallback(claim: String): Boolean {
+        val callback = "aroundSwitch.invoke(this) { switchProject(switchTo) }"
+        val readiness = "finishProjectSwitch(previousId)"
+        val start = claim.indexOf(callback)
+        val finish = claim.indexOf(readiness)
+        if (start < 0 || finish < start + callback.length ||
+            claim.indexOf(readiness, finish + readiness.length) != -1) return false
+        // Bounded source shape: only the known assertion, callback closure,
+        // whitespace and full-line comments may precede readiness.
+        val between = claim.substring(start + callback.length, finish)
+            .lineSequence().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("//") }.toList()
+        return between == listOf("assertEquals(switchTo.toRealPath(), projectDir)", "}") &&
+            claim.substring(finish + readiness.length).trimStart().startsWith("}\n") &&
+            finish < claim.indexOf("if (preview == null)")
     }
 
     private fun countTestAnnotations(source: String): Int =

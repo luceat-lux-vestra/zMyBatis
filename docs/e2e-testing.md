@@ -56,7 +56,7 @@ This layer complements, rather than replaces, core/unit tests and IntelliJ proje
    - opens a real Java mapper method with direct `@Select` plus explicit `@Param` provenance and invokes the registered `zMyBatis.Execute` action from that source;
    - uses the same maintained PostgreSQL datasource/explicit-schema lifecycle and keeps `sqlPreview=false` so raw interpolation itself must force approval;
    - cancels one exact raw artifact and checks that it creates neither a native result grid nor native query-history entry and does not advance the server sequence;
-   - invokes the same method again, proves the prior raw value was not retained, approves a different exact SQL artifact, observes its native result value, verifies exactly one server-side sequence increment after IDE shutdown, and verifies literal executed SQL bytes exist and cancelled SQL bytes do not exist across every regular history file (read errors fail the test);
+   - invokes the same method again, proves the prior raw value was not retained, approves a different exact SQL artifact, observes its native result value, verifies exactly one server-side sequence increment after IDE shutdown, and verifies literal executed SQL bytes exist and cancelled SQL bytes do not exist across every regular history file (read errors fail the test). If Database Tools leaves Output foregrounded, the fixture may select the uniquely rendered `RESULT_VALUE:integer` tab when no native grid is visible, with at most three attempts spaced at least two seconds apart; the actual fresh single-cell grid and execution count remain required. The log distinguishes observation without a test click from attempted explicit tab selection and records the attempt count; executable decision controls cover first click, cooldown, retry limit, visible grid and ambiguous label. Driver lookup timeouts leave the observation unknown, never prove an empty grid, and a click with uncertain delivery consumes one attempt and the same cooldown. This does not establish automatic result-tab activation or permit SQL retry/output-text substitution;
    - the build-tool-free Starter sample supplies minimal source stubs for the MyBatis annotation FQNs so Java PSI can resolve the direct annotation; real MyBatis 3.6.0 annotation resolution remains independently covered by the Java source-adapter project fixture.
 10. **Combined packaged-service and registered-action fail-closed no-datasource path** (#585)
    - opens the mapper fixture in a fresh IDE process without any datasource, with the independent Java Provider source prepared before startup;
@@ -158,7 +158,113 @@ Each host manifest records:
 
 IDEA runs two independent required class-level lanes concurrently on isolated
 runners. The ordinary lane selects all of `ZMyBatisSharedPostgreSqlE2ETest`;
-the restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
+#592 extends the required ordinary inventory to 13 named claims, including the
+schema A/B/A journey and complete multi-statement script execution; neither can
+be omitted merely because the Gradle task exits successfully. The restart lane additionally
+requires the real PostgreSQL console post-preflight invalidation case (six named cases total).
+The case exercises the existing authority callback after successful native preflight,
+requires no dispatch callback, restored document and lease ownership, disposal of the exact
+invocation-owned transient editor, and an unchanged independent server sequence before and
+after console disposal. The pinned SDK creates its own client-view editors during preflight;
+the test compares their editor creation and retention counts with a matched SDK-only
+preflight control on a distinct cold console. It rejects additional
+adapter retention and reports SDK retention explicitly. Earlier exact-head heavy and light
+fixtures both reproduced retention after raw console disposal, and failed framework teardown.
+The bounded preflight case now compares both paths before explicit fixture view closure,
+uses the SDK view owner API (observed in the native SESSION_SWITCH detach path) on its
+own test-created consoles, and requires disposal of exact document/history editor references
+and preservation of the original project editor set. No direct release of SDK-owned editors
+or leak-check suppression. This is explicit test fixture cleanup, NOT proof that ordinary
+project close releases SDK views. That lifecycle remains unresolved; the previous failing
+evidence is retained in #592. JUnit must pass teardown and the restart inventory remains six.
+The ordinary large-project transition additionally exercises packaged-host in-flight
+termination: approve an exact native PostgreSQL SELECT whose projection advances an
+independent sequence only after an advisory lock is acquired. A separate connection
+holds the lock; pg_stat_activity and pg_blocking_pids must identify exactly one native
+backend waiting on that holder, with the sequence still untouched. Keep the lock held
+through the existing normal same-window project switch, record the original backend's
+automatic termination or continued blocking, and require the sequence to remain unchanged.
+After the matched observation and any admitted fixture-only cleanup, repeat the negative server check
+after normal IDE shutdown and execute the exact SQL as a JDBC positive control. No new
+IDE launch or named JUnit case; no forced-exit PASS. This is a bounded in-flight query
+termination test, not proof of automatic SDK document/history editor disposal after
+pre-dispatch invalidation, universal native cancellation, or schema change inside preflight.
+Actual host behavior must be established by the exact candidate CI. The original
+experimental default server-setting native gate required unconditional termination;
+CI49434077707 observed real project
+switch and JDBC remote-process termination request, but the server query remained
+active beyond the deadline. PostgreSQL's documented client_connection_check_interval
+may affect disconnect detection during a running query. Before the native case,
+two separately provisioned JDBC-only controls now measure transport abort at the
+actual default setting and at 1000 ms, with live server readback, independent lock,
+bounded polling and unchanged sequences. Any control cancellation is explicitly
+fixture cleanup after the observation; it is not a native cancellation result.
+CI49445668867 reproduced lingering backend at interval 0 and termination at
+1000 ms in the independent JDBC controls; its original default native backend
+remained blocked after real project switch. The next paired experiment registers
+a second, separately named test-only datasource with a startup connection-check
+interval of 1000 ms at the final project switch. The checked SQL can wait on its
+unique advisory lock only if its own session reports the expected setting.
+Both registered-action queries must be independently blocked on distinct holders
+immediately before the same normal switch, and both locks stay held through the
+original 30-second post-switch deadline. Record both actual backend states even
+if either fails. Under the original strict experiment both plugin arms had to stop,
+with unchanged sentinels and deferred positive controls after normal IDE shutdown.
+No global setting change or claim of stock wrapper equivalence.
+CI49451033359 observed the default plugin backend still blocked and
+the checked plugin backend stopped after the same project switch; the strict gate
+remained RED. The matched comparator candidate adds two independently named stock
+Database Tools datasources, each with its own sequence, advisory-lock holder and
+backend PID. The actual stock UI path selects a unique datasource row, opens its
+query console (F4), verifies a distinct blank selected editor and executes the
+exact selected SQL with the default Execute shortcut (Ctrl+Enter on the pinned
+Linux host). All four queries use the same SQL shape with per-arm identifiers
+and live interval/public-schema guards. All four must be blocked simultaneously
+before the same normal switch; collect both plugin and stock states within the
+same bounded window, starting immediately after the old project is confirmed
+closed (before replacement-project indexing, readiness or datasource registration).
+This bounds observation from confirmed close, not the unobserved instant of
+SDK disposal during the open RPC. [CI49508842267](https://github.com/luceat-lux-vestra/zMyBatis/actions/runs/49508842267)
+observed all four blocked before close: both default backends remained blocked
+and both 1000 ms backends stopped. The original strict default gate was RED.
+Following maintainer approval of bounded stock nonregression (recorded in
+[#592 checkpoint](https://github.com/luceat-lux-vestra/zMyBatis/issues/592#issuecomment-7733320983)), the acceptance
+criterion is now: both checked arms must stop automatically within 30 seconds;
+the plugin default must stop or remain blocked only when its stock default
+counterpart also remains blocked. Any replacement/extra backend, loss of the
+holder-specific wait while active, or sampled restart after termination fails.
+The observation uses per-arm active/blocked snapshots and a monotonic deadline;
+the decision table checks all 81 state combinations (three admitted).
+A both-lingering decision also requires a fresh post-cutoff sample with both
+original default waiters and both checked arms stopped, before any cancellation.
+A transition between the last in-window sample and this confirmation cannot
+certify both-lingering; reject rather than infer when the transition occurred.
+Only after recording the automatic outcome and unchanged sentinels may fixture
+cleanup cancel an exact still-blocked stock backend, or the plugin default
+backend in the admitted both-lingering case. It must match its original PID,
+unique sequence, advisory lock and holder again; no production cancellation,
+checked-plugin cancellation, datasource default change or SQL re-execution.
+Cleanup is separately logged and cannot contribute to the automatic outcome.
+All four queries must be inactive before lock release, all four sentinels must
+remain untouched through normal IDE shutdown, and all four exact JDBC positive
+controls remain required on a passing run. No additional IDE launch or named
+JUnit case. This is bounded nonregression for the measured PostgreSQL/IDE
+configuration, not a guarantee of universal post-dispatch cancellation, exact
+termination timing, or automatic SDK editor disposal. The prior strict RED
+and default-policy save attribution uncertainty are retained in #592.
+The restart lane also has independent borrowed-editor refusal
+diagnostics for same-text original/independent position and replaced-text
+original position. CI49448151150 confirmed original position lost in both
+unmodified and replaced-text cases, independent position preserved and all
+three SQL refusals left the server untouched. The candidate repair tracks
+borrowed caret/selection events separately from document revisions, snapshots
+the prepared state, and restores the original all-caret snapshot only inside
+an owned pre-dispatch rollback when no subsequent position event occurred.
+A light IDE fixture also checks that a position ABA does not restore ownership.
+Independent position mapping across replaced SQL, nested callbacks during
+synchronous document rollback, and complex editor state remain separate
+qualification concerns; no SDK-owned editor release or post-dispatch rewrite.
+The restart lane runs `postgresMaterializationRuntimeTest --rerun` followed by
 all of `ZMyBatisStarterDriverE2ETest` in one Gradle invocation. The restart
 class retains both deliberate launches and the strict theme reporter. Never
 split the ordered ordinary methods across processes. Both lanes use task-local
@@ -227,7 +333,7 @@ open PR for intermediate runs; preserve existing frozen experiment PRs.
 The workflow requires the dispatched branch SHA to equal the requested SHA,
 checks out the event SHA directly (not the input), resolves current Java LTS,
 uses a read-only Gradle cache, runs both named headless test classes, and requires
-the five baseline cases to actually pass, including checking captured test output
+the seven maintained binary and selector cases to actually pass, including target API inventory and multi-statement comparison, and checking captured test output
 for hidden harness failures. It never launches Starter, publishes a
 plugin, or emits Merge Gate. It is not an alternate path to merge or release.
 

@@ -28,6 +28,47 @@ evidence. The old IntelliJ template rename test and evaluator debug/reproduction
 | Sensitive production logging | `SensitiveLoggingContractTest`, action/adapter diagnostic contract tests | production logs reject direct interpolation of known sensitive SQL/input/source/target identities and platform exception messages; typed expected failures expose metadata rather than raw payload |
 | Real packaged execution | `ZMyBatisStarterDriverE2ETest`, `ZMyBatisSharedPostgreSqlE2ETest` and `ZMyBatisSharedApprovalE2ETest` via `E2E / Starter / Driver E2E` | exact packaged plugin must execute zero-binding and representative multi-binding cases through the native Database Tools result surface, plus XML/direct-Java raw approval and maintained fail-closed/lifecycle scenarios on IDEA Ultimate 2026.3.0.1; a separate zMyBatis query-result modal is a P5 blocker (exact-HEAD evidence required) |
 
+## #592 native dispatch qualification
+
+Direct dispatch is the selected target, not an assertion of completed adoption.
+The candidate must retain controlled unsaved mapper execution and cancellation with
+an independent explicit-save positive control, actual native result and framed history,
+and the schema A/B/A PostgreSQL native row/search-path/backend continuity proof.
+The exact console/session reference witness from #608/#610 is frozen experimental
+evidence; the product candidate must not contain that witness. Its schema journey
+does not substitute backend PID for object-reference identity.
+
+The binary admission and selector differential tests inspect the pinned SDK and use
+the same complete-model predicate as the adapter. The legacy selector returned
+the exact complete two-statement generic model under the observed default options
+in #612 CI49283951690. The candidate therefore admits a nonempty complete model
+rather than imposing a statement-count limit; preserve model identity, text,
+document revision and ordered statement ranges across native preflight.
+The new PostgreSQL multi-statement journey requires exact full-script approval,
+two independently observed once-only server executions (including normal close)
+and the second exact native result grid. These candidate requirements are not
+yet runtime evidence. Dialect-specific selection, non-default execution options
+and additional script shapes still require parity assessment; do not merge
+a regression in the existing supported envelope.
+
+The light IDE fixture checks ownership through edit/undo, rollback and cleanup
+ordering. It does not by itself prove actual native preflight invalidation or
+asynchronous terminal lifecycle. CI49508842267 observed matched stock and plugin
+default-query retention and checked-query termination after normal project close.
+The bounded nonregression gate ([recorded maintainer decision in #592](https://github.com/luceat-lux-vestra/zMyBatis/issues/592#issuecomment-7733320983)) requires both checked arms to terminate
+automatically and disallows plugin-only default retention, replacement backends,
+loss of the independent lock wait, and any sequence advancement. Record the
+automatic outcome before fixture-only cancellation of exact matched default
+controls. Preserve deferred normal-close negative and JDBC positive controls;
+cleanup is not evidence of automatic termination. No production cancellation
+or connection-setting change; the earlier strict default RED remains historical
+evidence, and SDK editor disposal remains unqualified. The default-policy observation distinguishes
+ordinary save behavior and execution-origin evidence without claiming that an
+unlinked asynchronous write was causally attributed. Preserve normal platform
+autosave; never weaken the controlled no-save evidence. Final adoption requires
+fresh exact-HEAD CI and substantive full review, and a documented judgment of
+remaining behavior/evidence gaps.
+
 ## Pre-1.0 parity-recovery evidence
 
 D1 establishes a **stock MyBatis parity oracle corpus** with no production runtime change.

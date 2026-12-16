@@ -215,6 +215,17 @@ class ConsoleCacheService(private val project: Project) : com.intellij.openapi.D
         return console
     }
 
+    /** Remove only the rejected runtime hint; never dispose a borrowed console. */
+    internal fun forgetConsoleIfSame(
+        resourceKey: String,
+        targetId: ExecutionTargetId,
+        console: JdbcConsole,
+    ) {
+        val key = AssociationKey(resourceKey, targetId)
+        val reference = consoleAssociations[key] ?: return
+        if (reference.get() === console) consoleAssociations.remove(key, reference)
+    }
+
     internal fun rememberConsole(
         resourceKey: String,
         targetId: ExecutionTargetId,

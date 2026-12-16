@@ -9,6 +9,7 @@ import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.singleProject
 import com.intellij.driver.sdk.waitFor
 import org.junit.jupiter.api.Assertions.assertEquals
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -16,14 +17,22 @@ import java.sql.Connection
 import java.sql.SQLException
 import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.postgresql.Driver as PostgreSqlDriver
 import javax.xml.parsers.DocumentBuilderFactory
+import org.xml.sax.SAXException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 internal const val POSTGRES_E2E_DRIVER_ID = "zmybatis-postgresql-fixture"
 internal const val POSTGRES_E2E_DRIVER_NAME = "zMyBatis PostgreSQL fixture"
 internal const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
+internal const val POSTGRES_CHECKED_DATA_SOURCE_NAME = "zMyBatis disconnect-check fixture"
+internal const val POSTGRES_STOCK_DEFAULT_DATA_SOURCE_NAME = "Stock default close fixture"
+internal const val POSTGRES_STOCK_CHECKED_DATA_SOURCE_NAME = "Stock checked close fixture"
 internal const val POSTGRES_RESTART_USER = "zmybatis_restart"
 private const val POSTGRES_E2E_URL = "jdbc:postgresql://127.0.0.1:5432/zmybatis"
 
@@ -281,6 +290,78 @@ internal class CustomerJourneyData private constructor() : AutoCloseable {
     }
 }
 
+/**
+ * Owned synthetic schemas; CREATE refuses collisions and DROP never cascades.
+ * Server setup is JDBC only; the tested queries must use the real native grid.
+ */
+internal class SchemaJourneyData private constructor(val schemaA: String, val schemaB: String) : AutoCloseable {
+    override fun close() {
+        var failure: Exception? = null
+        // Each owned schema has an independent transaction. A failed drop
+        // must not roll back a successful cleanup of the other fixture.
+        for (schema in listOf(schemaA, schemaB)) {
+            try {
+                connect().use { connection ->
+                    connection.autoCommit = false
+                    connection.createStatement().use { statement ->
+                        statement.execute("DROP TABLE $schema.schema_probe")
+                        statement.execute("DROP SCHEMA $schema")
+                    }
+                    connection.commit()
+                }
+            } catch (cleanup: Exception) {
+                val previous = failure
+                if (previous == null) {
+                    failure = cleanup
+                } else if (previous !== cleanup) {
+                    previous.addSuppressed(cleanup)
+                }
+            }
+        }
+        failure?.let { throw it }
+    }
+
+    companion object {
+        private fun connect(): Connection = checkNotNull(
+            PostgreSqlDriver().connect(POSTGRES_E2E_URL, Properties().apply { setProperty("user", "zmybatis") }),
+        )
+
+        fun create(): SchemaJourneyData {
+            // Action-group presentation treats underscores as mnemonic markers.
+            // Use alphanumeric fixture identifiers so display and server names agree.
+            val stem = "zmb592" + UUID.randomUUID().toString().replace("-", "")
+            val result = SchemaJourneyData(stem + "a", stem + "b")
+            var committed = false
+            try {
+                connect().use { connection ->
+                    connection.autoCommit = false
+                    connection.createStatement().use { statement ->
+                        for ((schema, marker) in listOf(result.schemaA to "marker_a", result.schemaB to "marker_b")) {
+                            statement.execute("CREATE SCHEMA $schema")
+                            statement.execute("CREATE TABLE $schema.schema_probe (marker text NOT NULL)")
+                            statement.execute("INSERT INTO $schema.schema_probe VALUES ('$marker')")
+                        }
+                    }
+                    connection.commit()
+                    committed = true
+                }
+            } catch (failure: Throwable) {
+                // A successful commit owns both schemas even if connection close
+                // fails. Never drop schemas on an unconfirmed commit/collision.
+                if (committed) {
+                    try {
+                        result.close()
+                    } catch (cleanup: Throwable) {
+                        if (cleanup !== failure) failure.addSuppressed(cleanup)
+                    }
+                }
+                throw failure
+            }
+            return result
+        }
+    }
+}
+
 // A sequence increment survives rollback; unchanged row state alone cannot
 // distinguish cancelled approval from executed-and-rolled-back DML.
 internal class PostgreSqlExecutionProbe private constructor(
@@ -288,7 +369,230 @@ internal class PostgreSqlExecutionProbe private constructor(
     private val table: String?,
 ) : AutoCloseable {
     private val nextValue = "nextval('$sequence')"
+    private val barrierKey = UUID.randomUUID().mostSignificantBits
     private var provisioned = false
+
+    // Projection is evaluated only after the advisory-lock function produces
+    // its row. The independent server observation also checks the untouched
+    // sequence before project close; never infer blocking from elapsed time.
+    val blockedExecutionSql: String
+        get() = "SELECT $nextValue AS RESULT_VALUE FROM pg_advisory_xact_lock(CAST('$barrierKey' AS BIGINT))"
+
+    // Only the requested session setting can acquire this exact held lock.
+    // An incorrect setting either returns without waiting or errors; neither
+    // satisfies the actual blocked-backend and untouched-sequence assertions.
+    fun blockedExecutionSqlForInterval(intervalMs: Int): String =
+        "SELECT $nextValue AS RESULT_VALUE FROM pg_advisory_xact_lock(CASE WHEN " +
+            "(SELECT setting::integer FROM pg_settings WHERE name = 'client_connection_check_interval') = $intervalMs " +
+            "AND current_schema() = 'public' " +
+            "THEN CAST('$barrierKey' AS BIGINT) ELSE NULL END)"
+
+    class ExecutionBarrier internal constructor(
+        private val connection: Connection,
+        private val sequence: String,
+    ) {
+        // Read active identities and holder-specific lock state together;
+        // separate queries could misclassify a backend stopping between reads.
+        fun activeBackendStates(): Map<Int, Boolean> {
+            val sql = "SELECT pid, COALESCE(wait_event_type = 'Lock' AND wait_event = 'advisory'" +
+                " AND pg_backend_pid() = ANY(pg_blocking_pids(pid)), false)" +
+                " FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active'" +
+                " AND strpos(query, ?) > 0 AND strpos(query, 'pg_advisory_xact_lock') > 0"
+            return connection.prepareStatement(sql).use { statement ->
+                statement.queryTimeout = 5
+                statement.setString(1, sequence)
+                statement.executeQuery().use { rows ->
+                    buildMap { while (rows.next()) put(rows.getInt(1), rows.getBoolean(2)) }
+                }
+            }
+        }
+
+        fun blockedBackendPids(): List<Int> = activeBackendStates().filterValues { it }.keys.toList()
+        fun activeBackendPids(): List<Int> = activeBackendStates().keys.toList()
+
+        // Fixture-only diagnostic cancellation after the recorded observation.
+        // The plugin default arm is eligible only after matched-stock admission
+        // in observeCloseComparison; never evidence of automatic termination.
+        internal fun cancelControlIfStillBlocked(pid: Int, control: String = "jdbc") {
+            check(control in setOf("jdbc", "stock_native", "matched_plugin_default", "failed_fixture"))
+            val sql = "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = ? AND state = 'active'" +
+                " AND strpos(query, ?) > 0 AND strpos(query, 'pg_advisory_xact_lock') > 0" +
+                " AND wait_event_type = 'Lock' AND wait_event = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            connection.prepareStatement(sql).use { statement ->
+                statement.queryTimeout = 5
+                statement.setInt(1, pid)
+                statement.setString(2, sequence)
+                statement.executeQuery().use { rows ->
+                    if (rows.next()) {
+                        println("ZMYBATIS_592_DISCONNECT_CONTROL cleanup_cancel_requested=${rows.getBoolean(1)} control=$control")
+                        check(!rows.next())
+                    }
+                }
+            }
+        }
+    }
+
+    fun withExecutionBarrier(block: (ExecutionBarrier) -> Unit) {
+        check(provisioned) { "execution barrier requires its own provisioned sequence" }
+        val observerProperties = Properties().apply {
+            setProperty("user", "zmybatis")
+            setProperty("connectTimeout", "5")
+            setProperty("socketTimeout", "5")
+        }
+        connect(observerProperties).use { holder ->
+            check(holder.autoCommit)
+            holder.prepareStatement("SELECT pg_try_advisory_lock(?)").use { statement ->
+                statement.queryTimeout = 5
+                statement.setLong(1, barrierKey)
+                statement.executeQuery().use { rows ->
+                    check(rows.next() && rows.getBoolean(1) && !rows.next()) { "exclusive fixture lock unavailable" }
+                }
+            }
+            // Session-owned lock is held throughout the project switch. The
+            // independent connection's close releases it even on test failure.
+            val barrier = ExecutionBarrier(holder, sequence)
+            try {
+                block(barrier)
+            } catch (primary: Throwable) {
+                // Attempt to stop every observed exact waiter under the held
+                // lock before release. If observation/cancellation fails or
+                // expires, retain the primary failure with a cleanup failure;
+                // connection close still releases the lock. Never claim
+                // automatic-close evidence or successful cleanup in that case.
+                try {
+                    check(pollUntil(5_000) {
+                        val live = barrier.activeBackendStates()
+                        // A query still reaching the lock is not eligible for
+                        // cancellation yet. Reobserve it under the held lock.
+                        // The cancellation SQL independently rechecks each PID.
+                        live.filterValues { it }.keys.forEach { pid ->
+                            barrier.cancelControlIfStillBlocked(pid, "failed_fixture")
+                        }
+                        live.isEmpty()
+                    }) {
+                        "failed fixture waiters did not stop before lock release"
+                    }
+                    assertNotExecuted()
+                } catch (cleanup: Throwable) {
+                    if (primary !== cleanup) primary.addSuppressed(cleanup)
+                }
+                throw primary
+            }
+        }
+    }
+
+    /**
+     * Calibrate transport loss without any IDE or zMyBatis dispatch. The same
+     * actual server and pinned JDBC driver execute a distinct disposable
+     * locked query. A bounded poll measures server state, not elapsed time
+     * alone. The default arm is an observation, not a forced result.
+     */
+    private fun observeJdbcDisconnect(intervalMs: Int?): Boolean {
+        var stopped = false
+        withExecutionBarrier { barrier ->
+            val properties = Properties().apply {
+                setProperty("user", "zmybatis")
+                setProperty("connectTimeout", "5")
+                setProperty("socketTimeout", "20")
+                if (intervalMs != null) setProperty("options", "-c client_connection_check_interval=$intervalMs")
+            }
+            connect(properties).use { client ->
+                val (pid, observedInterval) = client.createStatement().use { statement ->
+                    statement.queryTimeout = 5
+                    statement.executeQuery("SELECT pg_backend_pid(), setting::integer FROM pg_settings " +
+                        "WHERE name = 'client_connection_check_interval'").use { rows ->
+                        check(rows.next()) { "server must expose client_connection_check_interval" }
+                        val identity = rows.getInt(1) to rows.getInt(2)
+                        check(!rows.next())
+                        identity
+                    }
+                }
+                if (intervalMs != null) check(observedInterval == intervalMs)
+                val worker = Executors.newSingleThreadExecutor()
+                var primary: Throwable? = null
+                try {
+                    val future = worker.submit<Boolean> {
+                        client.createStatement().use { statement ->
+                            // The controller owns the deadline; a JDBC query
+                            // timeout would send an independent CancelRequest.
+                            statement.executeQuery(blockedExecutionSql).use { rows -> rows.next() }
+                        }
+                    }
+                    fun requirePendingWorker() {
+                        if (!future.isDone) return
+                        try {
+                            future.get()
+                        } catch (failure: ExecutionException) {
+                            throw failure.cause ?: failure
+                        }
+                        error("JDBC control completed before the transport abort")
+                    }
+                    val reachedLock = pollUntil(5_000) {
+                        requirePendingWorker()
+                        barrier.blockedBackendPids() == listOf(pid)
+                    }
+                    requirePendingWorker()
+                    check(reachedLock) { "JDBC disconnect control must reach the independent lock" }
+                    assertNotExecuted()
+                    requirePendingWorker()
+                    // Abort the transport, not Statement.cancel(). The server
+                    // may retain the query after the client has gone away.
+                    client.abort(Executor { task -> task.run() })
+                    try {
+                        future.get(5, TimeUnit.SECONDS)
+                        error("aborted JDBC control must not complete normally")
+                    } catch (failure: ExecutionException) {
+                        // Only after the independently observed lock and abort
+                        // is an unsuccessful JDBC completion expected.
+                        if (failure.cause !is SQLException) throw failure.cause ?: failure
+                    }
+                    stopped = pollUntil(5_000) { pid !in barrier.activeBackendPids() }
+                    val stillBlocked = pid in barrier.blockedBackendPids()
+                    assertNotExecuted()
+                    println("ZMYBATIS_592_DISCONNECT_CONTROL interval_ms=$observedInterval " +
+                        "transport_abort=true stopped_before_cleanup=$stopped still_blocked=$stillBlocked")
+                } catch (failure: Throwable) {
+                    primary = failure
+                    throw failure
+                } finally {
+                    fun cleanup(action: () -> Unit) {
+                        try {
+                            action()
+                        } catch (failure: Throwable) {
+                            val original = primary
+                            if (original == null) primary = failure
+                            else if (original !== failure) original.addSuppressed(failure)
+                        }
+                    }
+                    cleanup { if (!client.isClosed) client.abort(Executor { task -> task.run() }) }
+                    cleanup { barrier.cancelControlIfStillBlocked(pid) }
+                    cleanup {
+                        check(pollUntil(5_000) { pid !in barrier.activeBackendPids() }) {
+                            "isolated JDBC control must not survive its cleanup"
+                        }
+                    }
+                    cleanup {
+                        worker.shutdownNow()
+                        check(worker.awaitTermination(5, TimeUnit.SECONDS))
+                    }
+                    primary?.let { throw it }
+                }
+            }
+        }
+        assertNotExecuted()
+        return stopped
+    }
+
+    private fun pollUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (System.nanoTime() < deadline) {
+            val satisfied = condition()
+            if (System.nanoTime() > deadline) return false
+            if (satisfied) return true
+            Thread.sleep(100)
+        }
+        return false
+    }
 
     val mutationSql: String
         get() = "UPDATE ${checkNotNull(table)} SET observed_value = $nextValue WHERE id = 1 RETURNING observed_value AS RESULT_VALUE"
@@ -354,8 +658,12 @@ internal class PostgreSqlExecutionProbe private constructor(
 
     // Independent JDBC positive control runs the exact synthetic SQL only after
     // the cancellation assertion at IDE shutdown. Not a product execution claim.
-    fun proveJdbcPositiveControl(sql: String, expectedResult: Long) {
-        connect().use { connection ->
+    fun proveJdbcPositiveControl(sql: String, expectedResult: Long, intervalMs: Int? = null) {
+        val properties = Properties().apply {
+            setProperty("user", "zmybatis")
+            if (intervalMs != null) setProperty("options", "-c client_connection_check_interval=$intervalMs")
+        }
+        connect(properties).use { connection ->
             check(connection.autoCommit) { "JDBC control must commit its disposable mutation" }
             connection.createStatement().use { statement ->
                 statement.executeQuery(sql).use { rows ->
@@ -380,8 +688,8 @@ internal class PostgreSqlExecutionProbe private constructor(
                 }
             }
             connection.commit()
+            provisioned = true
         }
-        provisioned = true
     }
 
     override fun close() {
@@ -397,9 +705,22 @@ internal class PostgreSqlExecutionProbe private constructor(
     }
 
     companion object {
-        private fun connect(): Connection = checkNotNull(
-            PostgreSqlDriver().connect(POSTGRES_E2E_URL, Properties().apply { setProperty("user", "zmybatis") }),
-        )
+        private fun connect(properties: Properties = Properties().apply { setProperty("user", "zmybatis") }): Connection =
+            checkNotNull(PostgreSqlDriver().connect(POSTGRES_E2E_URL, properties))
+
+        fun calibrateClientDisconnect() {
+            val defaultStopped = reserve().use { probe ->
+                probe.provision()
+                probe.observeJdbcDisconnect(intervalMs = null)
+            }
+            val checkedStopped = reserve().use { probe ->
+                probe.provision()
+                probe.observeJdbcDisconnect(intervalMs = 1_000)
+            }
+            println("ZMYBATIS_592_DISCONNECT_CONTROL default_stopped=$defaultStopped " +
+                "checked_stopped=$checkedStopped native_equivalence=unverified")
+            check(checkedStopped) { "enabled server connection-check control must stop after transport abort" }
+        }
 
         // Reserve SQL identifiers without contacting PostgreSQL. Mapper sources
         // can be written before IDEA indexes them; only the selected DB claim
@@ -446,7 +767,12 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     driverId: String = POSTGRES_E2E_DRIVER_ID,
     dataSourceName: String = POSTGRES_E2E_DATA_SOURCE_NAME,
     credential: RestartPostgreSqlCredential? = null,
+    clientConnectionCheckIntervalMs: Int? = null,
 ): String = withContext {
+    // Only the two isolated test-only checked close controls may override the interval.
+    check(clientConnectionCheckIntervalMs == null ||
+        (credential == null && dataSourceName in setOf(POSTGRES_CHECKED_DATA_SOURCE_NAME, POSTGRES_STOCK_CHECKED_DATA_SOURCE_NAME) &&
+            clientConnectionCheckIntervalMs == 1000))
     val project = singleProject()
     val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
     val manager = utility(FixtureLocalDataSourceManagerUtility::class).getInstance(project)
@@ -471,7 +797,10 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
             setDatabaseDriver(configuredDriver)
             check(getDatabaseDriver().getId() == driverId)
             setDriverClass("org.postgresql.Driver")
-            setUrlSmart(if (credential == null) "$POSTGRES_E2E_URL?user=zmybatis" else POSTGRES_E2E_URL)
+            val url = if (credential == null) "$POSTGRES_E2E_URL?user=zmybatis" else POSTGRES_E2E_URL
+            val checkedUrl = if (clientConnectionCheckIntervalMs == null) url else
+                "$url&options=-c%20client_connection_check_interval%3D$clientConnectionCheckIntervalMs"
+            setUrlSmart(checkedUrl)
             setUsername(if (credential == null) "zmybatis" else POSTGRES_RESTART_USER)
             setAuthProviderId(if (credential == null) "no-auth" else "user-pass")
             if (credential != null) {
@@ -537,13 +866,34 @@ internal fun Driver.preparePostgreSqlFixtureThroughDatabaseToolsApi(
     // Verify real persisted driver binding and UUID as an independent readback,
     // not as a substitute for the live model and native execution assertions.
     invokeAction("SaveAll")
-    waitFor(
-        message = "fixture: Database Tools persisted the exact datasource and pinned driver reference",
-        timeout = 30.seconds,
-    ) {
-        val file = projectDir.resolve(".idea/dataSources.xml")
-        Files.isRegularFile(file) && readPostgreSqlDataSourceId(projectDir, driverId, dataSourceName) == fixtureId
+    var lastReadFailure: Exception? = null
+    try {
+        waitFor(
+            message = "fixture: Database Tools persisted the exact datasource and pinned driver reference",
+            timeout = 30.seconds,
+        ) {
+            // The previous datasource's file may already exist while a new
+            // entry is pending, replaced, or temporarily incomplete.
+            val persisted = try {
+                readPersistedPostgreSqlDataSourceIdOrNull(projectDir, driverId, dataSourceName).also {
+                    lastReadFailure = null
+                }
+            } catch (failure: IOException) {
+                lastReadFailure = failure
+                null
+            } catch (failure: SAXException) {
+                lastReadFailure = failure
+                null
+            }
+            persisted == fixtureId
+        }
+    } catch (failure: Throwable) {
+        lastReadFailure?.let { if (it !== failure) failure.addSuppressed(it) }
+        throw failure
     }
+    // A valid named entry and exact UUID are mandatory; the retry policy
+    // applies only to the wait, never the strict independent readback.
+    check(readPostgreSqlDataSourceId(projectDir, driverId, dataSourceName) == fixtureId)
     println("ZMYBATIS_E2E_FIXTURE phase=identity_persisted")
     fixtureId
 }
@@ -552,11 +902,20 @@ internal fun readPostgreSqlDataSourceId(
     projectDir: Path,
     driverId: String = POSTGRES_E2E_DRIVER_ID,
     dataSourceName: String = POSTGRES_E2E_DATA_SOURCE_NAME,
-): String {
+): String = checkNotNull(readPersistedPostgreSqlDataSourceIdOrNull(projectDir, driverId, dataSourceName)) {
+    "Database Tools-created PostgreSQL datasource '$dataSourceName' was not persisted"
+}
+
+// This reader never hides malformed XML or I/O failures. The bounded
+// registration poll may retry them, but a strict readback must still pass.
+// Duplicate identity or incorrect driver always fails immediately.
+private fun readPersistedPostgreSqlDataSourceIdOrNull(
+    projectDir: Path,
+    driverId: String,
+    dataSourceName: String,
+): String? {
     val dataSourcesFile = projectDir.resolve(".idea/dataSources.xml")
-    check(Files.isRegularFile(dataSourcesFile)) {
-        "Database Tools must persist .idea/dataSources.xml before target binding"
-    }
+    if (!Files.isRegularFile(dataSourcesFile)) return null
 
     val factory = DocumentBuilderFactory.newInstance().apply {
         setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
@@ -569,6 +928,7 @@ internal fun readPostgreSqlDataSourceId(
         factory.newDocumentBuilder().parse(input)
     }
     val dataSources = document.getElementsByTagName("data-source")
+    var matchedId: String? = null
     for (index in 0 until dataSources.length) {
         val attributes = dataSources.item(index).attributes
         if (attributes.getNamedItem("name")?.nodeValue == dataSourceName) {
@@ -583,10 +943,11 @@ internal fun readPostgreSqlDataSourceId(
             check(!uuid.isNullOrBlank()) {
                 "Database Tools-created PostgreSQL datasource must have a stable UUID"
             }
-            return uuid
+            check(matchedId == null) { "Duplicate persisted datasource '$dataSourceName'" }
+            matchedId = uuid
         }
     }
-    error("Database Tools-created PostgreSQL datasource '$dataSourceName' was not persisted")
+    return matchedId
 }
 
 private fun xmlFixtureValue(value: String): String =

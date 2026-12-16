@@ -267,6 +267,7 @@ Current target/session rules:
 - MyBatis preparation, execution-plan construction and backend handoff run in the appropriate cancellable background execution context.
 - project/source/target validity is rechecked after asynchronous or modal boundaries and before execution.
 - cancellation before query invocation means no query invocation.
+- after native dispatch, query execution and cancellation remain owned by Database Tools and the database; project close alone does not guarantee immediate server-side termination. The maintained PostgreSQL project-close acceptance test requires bounded stock nonregression ([decision record in #592](https://github.com/luceat-lux-vestra/zMyBatis/issues/592#issuecomment-7733320983)), not forced datasource settings or out-of-band production backend cancellation.
 - stale callbacks cannot reuse a prior artifact or target.
 
 ## 14. Privacy and diagnostics
@@ -290,6 +291,7 @@ Existing privacy hardening remains protected during parity recovery; regaining m
 - DataGrip 2026.3.0.1 is independently configured by `dataGripPlatformVersion` and is an independent Plugin Verifier and Starter/Driver target. Its process proof is bounded to packaged-plugin/service loading, the registered XML action's typed no-datasource refusal, one XML-only bound PostgreSQL execution through the native Database Tools result surface, and clean shutdown. This is a required host-specific acceptance route, not a claim of full IDEA-equivalent coverage.
 - DataGrip host evidence proves native Database Tools result presentation for that maintained XML-only bound route. It does not imply Java-annotation parity or the broader IDEA-only execution matrix beyond the explicitly exercised DataGrip scenarios.
 - Database Tools APIs are isolated behind adapters so platform drift has a bounded replacement surface. Shipping execution does not open a SQL-console editor tab. It borrows an existing Database Tools `JdbcConsole` from the resolved datasource session, revalidates that console and target before dispatch, and uses a transient off-screen editor over the existing console document only when native SQL parsing requires an `Editor`. This avoids `@Internal` and `@Experimental` editor-open APIs.
+- #592 target native dispatch uses the existing console adapter's public Database Tools preflight and query-dispatch members instead of the wrapper that saves unrelated documents. Missing explicit vendor maintenance documentation is managed compatibility risk, not a mandatory vendor-approval gate. Explicit restricted APIs, failed verifier/runtime evidence, and unverified admitted execution semantics remain blockers. On SDK changes requalify exact binary restrictions/signatures, model selection, native result/history, target and lifecycle behavior on the maintained hosts. No save-triggering wrapper fallback, private invocation, global autosave suppression or expanded host-support claim.
 - Public Marketplace/README compatibility claims must match the maintained exact-head verifier/runtime evidence established by #67 and be refreshed whenever the compatibility claim changes.
 
 ## 16. Target product workflow

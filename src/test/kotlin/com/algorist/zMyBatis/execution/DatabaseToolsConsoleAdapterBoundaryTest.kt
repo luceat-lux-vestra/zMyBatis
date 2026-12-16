@@ -51,7 +51,12 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         assertTrue(adapter.contains("cache.putEphemeral(ownershipKey, console, targetId)"))
         assertTrue(adapter.contains(".switchSchema("))
         assertTrue(adapter.contains("JdbcConsoleProvider.findScriptModelNoInject"))
-        assertTrue(adapter.contains("JdbcConsoleProvider.doRunQueryInConsole"))
+        assertFalse(adapter.contains("JdbcConsoleProvider.doRunQueryInConsole("))
+        assertTrue(adapter.contains("console.beforeExecuteQueries(approvedModel)"))
+        assertTrue(adapter.contains("console.executeQueries(consoleEditor, approvedModel, info.execOption)"))
+        assertFalse(adapter.contains("observeSchemaProbe"))
+        assertFalse(adapter.contains("ZMYBATIS_592_SCHEMA_DISPATCH"))
+        assertFalse(adapter.contains("saveAllDocuments("))
         assertTrue(adapter.contains("editorFactory.createEditor(consoleDoc, project)"))
         assertTrue(adapter.contains("editorFactory.releaseEditor(transientEditor)"))
 
@@ -100,8 +105,8 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
 
         assertTrue(adapter.contains("cache.beginReuseLease(resourceKey)"))
         assertTrue(adapter.contains("cache.endReuseLease(resourceKey)"))
-        assertTrue(adapter.contains("onConsoleReady: (JdbcConsole, () -> Unit) -> Unit"))
-        assertTrue(delivery.contains("onConsoleReady = { console, releaseConsole ->"))
+        assertTrue(adapter.contains("onConsoleReady: (JdbcConsole, () -> Boolean, () -> Unit) -> Unit"))
+        assertTrue(delivery.contains("onConsoleReady = { console, approvedTargetCheck, releaseConsole ->"))
         assertTrue(delivery.contains("onFinished = releaseConsole"))
         assertFalse(adapter.contains("beginSelection("))
         assertFalse(adapter.contains("endSelection("))
@@ -125,13 +130,25 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         val acquisition = adapter.substringAfter("fun deliver(").substringBefore("fun createAndDeliver(")
         assertTrue(acquisition.indexOf("!isEligibleConsole(console, protectedSourceIds)") in
             0 until acquisition.indexOf("switchSchemaOnConsole(console, schema)"))
+        // Secondary structural guard: the live datasource refusal precedes
+        // all schema-switch operations, including explicit-schema invocations.
+        val targetGuard = acquisition.indexOf("!belongsToApprovedDataSource(console, dataSource, local, approvedSession, targetId)")
+        val schemaSwitch = acquisition.indexOf("switchSchemaOnConsole(console, schema)")
+        assertTrue(targetGuard in 0 until schemaSwitch)
+        val rejection = acquisition.substring(targetGuard, schemaSwitch)
+        assertTrue(rejection.contains("reject(DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch)"))
+        assertTrue(rejection.contains("return"))
         val write = adapter.substringAfter("WriteCommandAction.runWriteCommandAction(project, \"zMyBatis: Inject SQL\"")
         val guardedMutation = write.substringAfter("if (surfaceStillIsolated()) {")
-            .substringBefore("\n                }")
+            .substringBefore("\n                    }\n", missingDelimiterValue = "")
+        assertTrue("isolation guard body boundary must exist", guardedMutation.isNotEmpty())
         assertTrue(guardedMutation.contains("consoleDoc.setText(sql)"))
         assertTrue(guardedMutation.contains("consoleEditor.selectionModel.setSelection(0, sql.length)"))
         assertTrue(guardedMutation.contains("consoleEditor.caretModel.moveToOffset(0)"))
-        assertTrue(guardedMutation.contains("mutationStarted = true"))
+        assertTrue(guardedMutation.indexOf("originalText = consoleDoc.text") in
+            0 until guardedMutation.indexOf("consoleDoc.setText(sql)"))
+        assertTrue(guardedMutation.indexOf("ownedRevision = consoleDoc.modificationStamp") >
+            guardedMutation.indexOf("consoleDoc.setText(sql)"))
         assertFalse(write.replace(guardedMutation, "").contains("consoleDoc.setText(sql)"))
         assertFalse(write.replace(guardedMutation, "").contains("consoleEditor.selectionModel.setSelection("))
         assertFalse(write.replace(guardedMutation, "").contains("consoleEditor.caretModel.moveToOffset("))

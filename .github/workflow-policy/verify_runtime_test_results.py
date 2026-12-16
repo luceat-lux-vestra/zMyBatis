@@ -20,6 +20,8 @@ ORDINARY = {
         "registeredActionExecutesBuiltInParameterTypeThroughNativeResult",
         "editorPopupMenuPreservesMapperContextForZeroAndBoundExecution",
         "savedCustomerMapperExecutesRepeatedlyWithoutChangingEditor",
+        "registeredActionSwitchesSchemasOnSameBackendConnection",
+        "registeredActionExecutesFullMultiStatementScript",
         "registeredActionReusesPersistedTargetAcrossLargeCrossDocumentMapperProject",
     }
 }
@@ -41,16 +43,21 @@ NATIVE = {
         "testNativeMaterializedCommonScalarEnvelopeThroughDatabaseToolsOwnedSession",
         "testUncastBigintBindingMatchesStockMyBatisJdbcType",
         "testUncastScalarBindingsMatchStockMyBatisJdbcSemantics",
-    }
+    },
+    EXECUTION + "NativePostgreSqlPreflightRuntimeTest": {
+        "testNativePreflightInvalidationRestoresConsoleWithoutDispatch",
+    },
 }
 DIAGNOSTIC = {
     EXECUTION + "NativeConsoleBinaryAdmissionProbeTest": {
         "inventoryPinnedNativeDispatchBinaryMetadata",
+        "inventoryConsoleTargetObservationSurface",
         "wrapperControlFlowRejectsUnrecognizedPrologue",
         "detectsIndependentSignatureAttributesAndExcludesCodeAnnotations",
     },
     EXECUTION + "NativeConsoleSelectionDifferentialProbeTest": {
         "testExplicitSingleStatementSelectionMatchesWrapperConsumer",
+        "testLegacyExplicitMultiStatementSelectionMatchesFullModelAdmission",
         "testSameRangeDifferentModelIsRejected",
     },
 }
@@ -105,7 +112,7 @@ def verify_lane(lane, root):
         return verify(root / "dataGripIntegrationTest", DATAGRIP)
     if lane == "restart":
         return (verify(root / "integrationTest", RESTART)
-                + verify(root / "postgresMaterializationRuntimeTest", NATIVE))
+                + verify(root / "postgresMaterializationRuntimeTest", NATIVE, check_output=True))
     raise ValueError("unknown proof lane")
 
 
@@ -123,7 +130,7 @@ def self_test():
     for lane in ("ordinary", "restart", "datagrip", "diagnostic"):
         for fault in ("none", "missing", "partial", "skip", "failure", "duplicate", "foreign",
                       "malformed", "count", "captured"):
-            if fault == "captured" and lane != "diagnostic":
+            if fault == "captured" and lane not in ("diagnostic", "restart"):
                 continue
             with tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -138,6 +145,8 @@ def self_test():
                     directory, required = root / "test", DIAGNOSTIC
                 fixture(directory, required)
                 report = sorted(directory.glob("TEST-*.xml"))[0]
+                if lane == "restart" and fault == "captured":
+                    report = directory / ("TEST-" + EXECUTION + "NativePostgreSqlPreflightRuntimeTest.xml")
                 xml = ET.parse(report).getroot()
                 case = xml.find("testcase")
                 if fault == "missing":
@@ -168,7 +177,7 @@ def self_test():
                 else:
                     if fault != "none":
                         raise AssertionError(f"{lane}/{fault} was accepted")
-                    if count != {"ordinary": 11, "restart": 5, "datagrip": 3, "diagnostic": 5}[lane]:
+                    if count != {"ordinary": 13, "restart": 6, "datagrip": 3, "diagnostic": 7}[lane]:
                         raise AssertionError("wrong positive control count")
                 controls += 1
     print(f"Runtime result verifier: {controls} controls passed")

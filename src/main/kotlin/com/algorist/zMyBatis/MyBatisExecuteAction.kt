@@ -184,6 +184,18 @@ internal fun nativeExecutionDiagnostic(failure: NativeConsoleSqlTextFailure): Na
                 "script-model-unavailable",
                 "Database Tools could not prepare its native SQL script model. No SQL was dispatched.",
             )
+            DatabaseToolsSqlExecutionFailure.NativeScriptUnsupported -> NativeExecutionDiagnostic(
+                "native-script-unsupported",
+                "The entire approved SQL could not be admitted as a complete native script. No SQL was dispatched.",
+            )
+            DatabaseToolsSqlExecutionFailure.PreflightRefused -> NativeExecutionDiagnostic(
+                "native-preflight-refused",
+                "Database Tools declined native query preparation. No SQL was dispatched.",
+            )
+            DatabaseToolsSqlExecutionFailure.PreparationFailed -> NativeExecutionDiagnostic(
+                "native-preparation-error",
+                "Database Tools could not prepare the approved SQL. No SQL was dispatched.",
+            )
             DatabaseToolsSqlExecutionFailure.ExecutionFailed -> NativeExecutionDiagnostic(
                 "native-execution-error",
                 "Database Tools raised an exception during native execution. Check the IDE log and query history before retrying.",
@@ -276,6 +288,11 @@ private object LeapActionFailurePresenter {
                             title = "zMyBatis: Database Console Unavailable",
                             message = "zMyBatis could not create a Database Tools console for the selected datasource. " +
                                 "Check the datasource/session state and run the mapper again.",
+                        )
+                    consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch ->
+                        FailurePresentation(
+                            title = "zMyBatis: Execution Refused",
+                            message = "The selected console no longer belongs to the approved datasource or schema. No SQL was dispatched.",
                         )
                     consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleSurfaceUnavailable ->
                         FailurePresentation(
