@@ -33,7 +33,6 @@ permissions:
 
 jobs:
   javaLts:
-    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'
     uses: ./.github/workflows/java-lts.yml # zizmor: ignore[self-repository]
     permissions: {}
 
@@ -294,6 +293,7 @@ jobs:
           if-no-files-found: error
 
   dependencySubmissionValidation:
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'
     needs: javaLts
     name: Dependency submission PR validation
     runs-on: ubuntu-26.04-arm
