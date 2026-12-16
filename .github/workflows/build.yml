@@ -2,13 +2,13 @@
 #
 # Gates, in dependency order:
 # - build:       assembles the distributable plugin ZIP and keeps it as an artifact.
-# - test:        root + core + mybatis-engine checks, including Kover coverage report generation.
+# - test:        root + core + mybatis-engine checks, Kover on full runs only.
 # Full Qodana is owned by the existing scheduled/manual/release workflow.
 # - dependencySubmissionValidation: read-only trusted-publisher compatibility fixture when applicable.
 # - verify:      plugin structure verification + IntelliJ Plugin Verifier.
 # - lint:        workflow/security/governance policy validation.
 # - dependencyReview: pull-request dependency admission control.
-# - starterDriver: reusable Starter/Driver E2E for ready product/build PRs.
+# - starterDriver: reusable Starter/Driver E2E on full runs.
 # - mergeGate:   fail-closed aggregate over all required evidence jobs, including E2E when applicable.
 #
 # This workflow never creates release identity or publishes. SemVer release tags are selected
@@ -17,12 +17,14 @@
 name: Build
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   actions: read # E2E, Verifier and Merge Gate read same-run candidate evidence.
@@ -62,6 +64,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_SHA: ${{ github.sha }}
+          REQUEST_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-e2e') }}
           CHECKOUT_OUTCOME: ${{ steps.scope-checkout.outcome }}
         shell: bash
         run: |
@@ -82,17 +85,15 @@ jobs:
                 mount_required=false
               fi
               changed="$RUNNER_TEMP/pr-changed-files"
-              if git diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA" > "$changed" &&
+              if [ "$REQUEST_FULL" = false ] &&
+                 git diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA" > "$changed" &&
                  [ -s "$changed" ]; then
                 docs_only=true
                 extended_required=false
                 while IFS= read -r -d '' file; do
                   case "$file" in
-                    README.md|CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
-                    .github/workflows/build.yml|.github/workflows/e2e.yml|.github/workflows/e2e-main.yml|.github/workflows/java-lts.yml|.github/scripts/install-arm64-egl.sh|.github/scripts/verify-candidate-archive.init.gradle|.github/workflow-policy/verify_candidate_archive.py|.github/scripts/resolve-e2e-candidate.sh|.github/scripts/e2e-candidate-archive.init.gradle|.github/e2e-local-ide-v1|.github/scripts/mount-e2e-ide.sh|.github/scripts/e2e-metadata.init.gradle|.github/workflow-policy/e2e_metadata_cache.py|.github/workflow-policy/validate_local_ide.py|.github/workflow-policy/test_validate_local_ide.py|.github/workflow-policy/verify_e2e_overlap_identity.py|.github/workflow-policy/test_verify_e2e_overlap_identity.py|.github/workflow-policy/test_resolve_e2e_candidate.py|.github/workflow-policy/verify_runtime_test_results.py)
-                      docs_only=false; extended_required=true ;;
-                    .github/*) docs_only=false ;;
-                    *) docs_only=false; extended_required=true ;;
+                    CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
+                    *) docs_only=false ;;
                   esac
                 done < "$changed"
               fi
@@ -142,7 +143,7 @@ jobs:
         if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
-          # Main manual Build also runs Qodana; Gradle cache writes belong to E2E seed.
+          # The protected-main seed owns cache writes.
           cache-read-only: true
 
       - name: Compile maintained Maven acceptance sample
@@ -245,11 +246,17 @@ jobs:
           cache-read-only: true
 
       - name: Run Tests
+        env:
+          EXTENDED_REQUIRED: ${{ needs.prScope.outputs.extended_required }}
         if: ${{ needs.prScope.outputs.docs_only != 'true' }}
         shell: bash
         run: |
           set -o pipefail
-          ./gradlew check :core:check :mybatis-engine:check 2>&1 | tee gradle-check.log
+          args=(--console=plain)
+          if [[ "$EXTENDED_REQUIRED" = false ]]; then
+            args+=(-PfastCi=true)
+          fi
+          ./gradlew "${args[@]}" check :core:check :mybatis-engine:check 2>&1 | tee gradle-check.log
 
       - name: Reject hidden IntelliJ test-harness failures
         if: ${{ needs.prScope.outputs.docs_only != 'true' && always() }}
@@ -269,6 +276,7 @@ jobs:
         if: ${{ needs.prScope.outputs.docs_only != 'true' && failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          retention-days: 1
           name: tests-result
           path: |
             ${{ github.workspace }}/build/reports/tests
@@ -276,7 +284,7 @@ jobs:
             ${{ github.workspace }}/mybatis-engine/build/reports/tests
 
       - name: Upload Coverage Artifact
-        if: ${{ needs.prScope.outputs.docs_only != 'true' }}
+        if: ${{ needs.prScope.outputs.extended_required == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-report
@@ -646,10 +654,11 @@ jobs:
   starterDriver:
     name: Starter / Driver E2E
     needs: [ prScope, javaLts ]
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.prScope.outputs.extended_required == 'true' }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.prScope.outputs.extended_required == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     with:
       java_lts: ${{ needs.javaLts.outputs.major }}
+      build_candidate: true
       mount_required: ${{ needs.prScope.outputs.mount_required != 'false' }}
 
   mergeGate:
@@ -665,7 +674,7 @@ jobs:
           PR_DOCS_ONLY: ${{ needs.prScope.outputs.docs_only }}
           EXTENDED_REQUIRED: ${{ needs.prScope.outputs.extended_required }}
           E2E_RESULT: ${{ needs.starterDriver.result }}
-          E2E_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.prScope.outputs.extended_required == 'true' }}
+          E2E_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.prScope.outputs.extended_required == 'true' }}
           BUILD_RESULT: ${{ needs.build.result }}
           TEST_RESULT: ${{ needs.test.result }}
           DEPENDENCY_SUBMISSION_VALIDATION_RESULT: ${{ needs.dependencySubmissionValidation.result }}
@@ -719,17 +728,17 @@ jobs:
           exit "$failed"
 
       - name: Fetch exact workflow policy for early E2E identity verification
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.prScope.outputs.extended_required == 'true' }}
+        if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.prScope.outputs.extended_required == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Require all three E2E lanes to match the successful Build artifact
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.prScope.outputs.extended_required == 'true' }}
+        if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.prScope.outputs.extended_required == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           EXPECTED_CANDIDATE_SHA: ${{ needs.build.outputs.candidate_sha }}
           EXPECTED_CANDIDATE_VERSION: ${{ needs.build.outputs.candidate_version }}
           EXPECTED_ARTIFACT_NAME: ${{ needs.build.outputs.candidate_artifact_name }}

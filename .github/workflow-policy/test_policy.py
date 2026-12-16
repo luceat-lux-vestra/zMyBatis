@@ -561,7 +561,9 @@ jobs:
                "t.archiveFile.set(archive)",
                "t.archiveFile.disallowChanges()",
            ))
-           and ".github/scripts/e2e-candidate-archive.init.gradle|" in build_source,
+           and "      build_candidate: true" in build_source
+           and e2e_source.count('if [ "$BUILD_CANDIDATE" = true ]; then') == 4
+           and e2e_source.count('BUILD_CANDIDATE: ${{ inputs.build_candidate }}') == 4,
            failures)
     mount_helper = (REPO_ROOT / ".github/scripts/mount-e2e-ide.sh").read_text(encoding="utf-8")
     mount_hosts = e2e_source.split("\n  dataGripStarterDriver:")
@@ -586,7 +588,7 @@ jobs:
            and e2e_source.count('findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE"') == 2
            and e2e_source.count('if [ "$MOUNT_REQUIRED" = true ]; then') == 2
            and e2e_source.count('test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"') == 2
-           and e2e_source.count(' | tr \',\' \'\\n\' | grep -qx ro') >= 2
+           and e2e_source.count(' | tr \',\' \'\\n\' | grep -x ro >/dev/null') >= 2
            and e2e_source.count('validate_local_ide.py" records ') == 2
            and 'git ls-tree "$merge_base" -- .github/e2e-local-ide-v1' in build_source
            and 'git ls-tree "$HEAD_SHA" -- .github/e2e-local-ide-v1' in build_source
@@ -985,7 +987,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            "  starterDriver:" in workflow
            and "    name: Starter / Driver E2E (${{ matrix.lane }})" in workflow
            and "fail-fast: false" in workflow
-           and "lane: ${{ fromJSON(github.event_name == 'push' && '[\"ordinary\"]' || '[\"ordinary\",\"restart\"]') }}" in workflow,
+           and "lane: ${{ fromJSON(!inputs.build_candidate && github.event_name == 'push' && '[\"ordinary\"]' || '[\"ordinary\",\"restart\"]') }}" in workflow,
            failures)
     expect("DataGrip host evidence has a separately visible job",
            "  dataGripStarterDriver:" in workflow
@@ -1002,7 +1004,7 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            "      idea_only:\n        required: false\n        type: boolean\n        default: false" in workflow
            and "idea_only: ${{ github.event_name == 'workflow_dispatch' && inputs.idea_only }}" in caller
            and "idea_only:" not in (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
-           and "if: ${{ (github.event_name == 'workflow_dispatch' && !inputs.idea_only) || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}" in workflow,
+           and "if: ${{ inputs.build_candidate || (github.event_name == 'workflow_dispatch' && !inputs.idea_only) || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}" in workflow,
            failures)
     expect("DataGrip prepared XML evidence owns a pinned PostgreSQL service",
            "Start pinned PostgreSQL E2E service for DataGrip" in workflow
@@ -1041,9 +1043,19 @@ def check_main_e2e_cache_seed(failures: list[str]) -> None:
            and 'sleep "$((attempt * 10))"' in egl_installer
            and "Unable to install libegl1 after bounded Ubuntu mirror retries." in egl_installer,
            failures)
+    build = (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
+    expect("full Build and seed remain independent",
+           "  push:\n    branches: [main]" in build
+           and "ready_for_review, labeled]" in build
+           and "contains(github.event.pull_request.labels.*.name, 'run-full-e2e')" in build
+           and 'if [ "$REQUEST_FULL" = false ]' in build
+           and "      build_candidate: true" in build
+           and "build_candidate:" not in caller
+           and "cache-read-only: ${{ inputs.build_candidate ||" in workflow
+           and "args+=(-PfastCi=true)" in build, failures)
     expect("postmerge seed skips real product IDE E2E",
            all(
-               f"      - name: {step}\n        if: ${{{{ github.event_name != 'push' }}}}" in workflow
+               f"      - name: {step}\n        if: ${{{{ inputs.build_candidate || github.event_name != 'push' }}}}" in workflow
                for step in (
                    "Load exact workflow revision E2E policy",
                    "Resolve exact validation candidate",

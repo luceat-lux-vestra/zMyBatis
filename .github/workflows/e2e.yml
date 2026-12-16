@@ -4,6 +4,10 @@ on:
   # PR execution is owned by the canonical Build DAG via workflow_call.
   workflow_call:
     inputs:
+      build_candidate:
+        description: Consume the caller's Build ZIP on all three lanes
+        type: boolean
+        default: false
       java_lts:
         required: true
         type: string
@@ -19,8 +23,8 @@ on:
 concurrency:
   # Keep a distinct identity when invoked from Build; github.workflow in a called
   # workflow resolves to the caller and must not cancel its own parent run.
-  group: zmybatis-e2e-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: zmybatis-e2e-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   actions: read # Rendezvous with the exact candidate artifact in this Build run.
@@ -34,7 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         # Only the ordinary lane owns the protected-main cache prime.
-        lane: ${{ fromJSON(github.event_name == 'push' && '["ordinary"]' || '["ordinary","restart"]') }}
+        lane: ${{ fromJSON(!inputs.build_candidate && github.event_name == 'push' && '["ordinary"]' || '["ordinary","restart"]') }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 75
     steps:
@@ -46,7 +50,7 @@ jobs:
           persist-credentials: false
 
       - name: Load exact workflow revision E2E policy
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ inputs.build_candidate || github.event_name != 'push' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -78,10 +82,10 @@ jobs:
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           # One trusted-main writer; both PR lanes and the restart lane are read-only.
-          cache-read-only: ${{ matrix.lane != 'ordinary' || github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}
+          cache-read-only: ${{ inputs.build_candidate || matrix.lane != 'ordinary' || github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}
 
       - name: Prime existing trusted-main Gradle cache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ !inputs.build_candidate && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -92,7 +96,7 @@ jobs:
 
       - name: Prime optional E2E dependency metadata
         id: metadata-prime
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ !inputs.build_candidate && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -101,7 +105,7 @@ jobs:
           ./gradlew --stop
           python3 .github/workflow-policy/e2e_metadata_cache.py pack "$RUNNER_TEMP/e2e-metadata"
       - name: Publish optional trusted-main metadata
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.metadata-prime.outputs.name != '' }}
+        if: ${{ !inputs.build_candidate && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.metadata-prime.outputs.name != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.metadata-prime.outputs.name }}
@@ -119,7 +123,7 @@ jobs:
         run: python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/e2e_metadata_cache.py" restore
 
       - name: Install ARM64 EGL runtime for IntelliJ Skiko
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ inputs.build_candidate || github.event_name != 'push' }}
         shell: bash
         run: |
           bash .github/scripts/install-arm64-egl.sh
@@ -127,7 +131,7 @@ jobs:
       - name: Prepare independent E2E tasks
         if: ${{ github.event_name == 'pull_request' }}
         env:
-          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IDEA_LANE: ${{ matrix.lane }}
         shell: bash
         run: |
@@ -139,19 +143,20 @@ jobs:
           ./gradlew -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -PpluginVersion="$version" -PzmybatisE2eTaskTiming=true --console=plain "${tasks[@]}"
 
       - name: Resolve exact validation candidate
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ inputs.build_candidate || github.event_name != 'push' }}
         env:
           IDEA_LANE: ${{ matrix.lane }}
+          BUILD_CANDIDATE: ${{ inputs.build_candidate }}
           GH_TOKEN: ${{ github.token }}
           EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}
-          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
           java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
           [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
           test "$java_target" = "$EXPECTED_JAVA_MAJOR"
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          if [ "$BUILD_CANDIDATE" = true ]; then
             source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/resolve-e2e-candidate.sh" 600
           else
             candidate_sha="$(git rev-parse HEAD)"
@@ -188,7 +193,7 @@ jobs:
           } | tee e2e-artifact-manifest.txt
 
       - name: Start pinned PostgreSQL E2E service
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ inputs.build_candidate || github.event_name != 'push' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -205,7 +210,7 @@ jobs:
           # listener and a real query through that listener.
           for attempt in $(seq 1 60); do
             if docker exec zmybatis-postgres-e2e               pg_isready -h 127.0.0.1 -U zmybatis -d zmybatis >/dev/null &&
-              docker exec zmybatis-postgres-e2e                 psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx '1'; then
+              docker exec zmybatis-postgres-e2e                 psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -x '1' >/dev/null; then
               break
             fi
             if [ "$attempt" -eq 60 ]; then
@@ -221,15 +226,16 @@ jobs:
             hba=$(psql -U zmybatis -d zmybatis -Atc "SHOW hba_file")
             { printf "%s\n" "host zmybatis zmybatis_restart all scram-sha-256"; cat "$hba"; } > "$hba.restart-fixture"
             mv "$hba.restart-fixture" "$hba"
-            psql -U zmybatis -d zmybatis -Atc "SELECT pg_reload_conf()" | grep -qx t
+            psql -U zmybatis -d zmybatis -Atc "SELECT pg_reload_conf()" | grep -x t >/dev/null
           '
           restart_password=$(openssl rand -hex 16)
           echo "::add-mask::$restart_password"
           printf 'ZMYBATIS_RESTART_FIXTURE_PASSWORD=%s\n' "$restart_password" >> "$GITHUB_ENV"
 
       - name: Run Starter / Driver E2E
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ inputs.build_candidate || github.event_name != 'push' }}
         env:
+          BUILD_CANDIDATE: ${{ inputs.build_candidate }}
           MOUNT_REQUIRED: ${{ inputs.mount_required }}
           IDEA_LANE: ${{ matrix.lane }}
           ZMYBATIS_POSTGRES_MATERIALIZATION_RUNTIME: ${{ matrix.lane == 'restart' && '1' || '0' }}
@@ -254,7 +260,7 @@ jobs:
           rm -rf build/test-results/integrationTest build/test-results/postgresMaterializationRuntimeTest
           test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
           archive_args=()
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          if [ "$BUILD_CANDIDATE" = true ]; then
             archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
           fi
           # Only a proven pre-adoption HEAD/merge-base may use the stock path.
@@ -273,9 +279,9 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$MOUNT_REQUIRED" = true ]; then
             test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
             python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records e2e.log IU "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 2
-            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
+            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -x ro >/dev/null
           fi
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' e2e.log; then
+          if [ "$BUILD_CANDIDATE" = true ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' e2e.log; then
             echo "::error::Exact candidate consumer unexpectedly ran a producer packaging task"
             exit 1
           fi
@@ -287,7 +293,7 @@ jobs:
           test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
 
       - name: Upload E2E artifact identity
-        if: ${{ always() && github.event_name != 'push' }}
+        if: ${{ always() && (inputs.build_candidate || github.event_name != 'push') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-artifact-identity-${{ matrix.lane }}
@@ -297,7 +303,7 @@ jobs:
 
       - name: Redact disposable restart fixture credential from diagnostics
         id: redact-restart-diagnostics
-        if: ${{ failure() && github.event_name != 'push' }}
+        if: ${{ failure() && (inputs.build_candidate || github.event_name != 'push') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -321,7 +327,7 @@ jobs:
           PY
 
       - name: Surface real-database IDE diagnostics
-        if: ${{ failure() && github.event_name != 'push' && steps.redact-restart-diagnostics.outcome == 'success' }}
+        if: ${{ failure() && (inputs.build_candidate || github.event_name != 'push') && steps.redact-restart-diagnostics.outcome == 'success' }}
         shell: bash
         run: |
           set -uo pipefail
@@ -337,9 +343,10 @@ jobs:
           done
 
       - name: Upload E2E failure diagnostics
-        if: ${{ failure() && github.event_name != 'push' && steps.redact-restart-diagnostics.outcome == 'success' }}
+        if: ${{ failure() && (inputs.build_candidate || github.event_name != 'push') && steps.redact-restart-diagnostics.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          retention-days: 1
           name: e2e-failure-diagnostics-${{ matrix.lane }}
           overwrite: true
           # Preserve actionable test/IDE evidence without archiving the entire
@@ -354,7 +361,7 @@ jobs:
             out/ide-tests/tests/**/screenshots/**
           if-no-files-found: warn
   dataGripStarterDriver:
-    if: ${{ (github.event_name == 'workflow_dispatch' && !inputs.idea_only) || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+    if: ${{ inputs.build_candidate || (github.event_name == 'workflow_dispatch' && !inputs.idea_only) || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
     name: Starter / Driver E2E (DataGrip)
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
@@ -367,7 +374,7 @@ jobs:
           persist-credentials: false
 
       - name: Load exact workflow revision E2E policy
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ inputs.build_candidate || github.event_name != 'push' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -417,7 +424,7 @@ jobs:
       - name: Prepare independent DataGrip E2E tasks
         if: ${{ github.event_name == 'pull_request' }}
         env:
-          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -427,16 +434,17 @@ jobs:
 
       - name: Resolve exact validation candidate
         env:
+          BUILD_CANDIDATE: ${{ inputs.build_candidate }}
           GH_TOKEN: ${{ github.token }}
           EXPECTED_JAVA_MAJOR: ${{ inputs.java_lts }}
-          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
           java_target="$(java -XshowSettings:properties -version 2>&1 | awk '$1 == "java.specification.version" && $2 == "=" {print $3}')"
           [[ "$EXPECTED_JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]]
           test "$java_target" = "$EXPECTED_JAVA_MAJOR"
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          if [ "$BUILD_CANDIDATE" = true ]; then
             source "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/resolve-e2e-candidate.sh" 600
           else
             candidate_sha="$(git rev-parse HEAD)"
@@ -486,7 +494,7 @@ jobs:
             if docker exec zmybatis-postgres-datagrip-e2e \
                 pg_isready -h 127.0.0.1 -U zmybatis -d zmybatis >/dev/null &&
               docker exec zmybatis-postgres-datagrip-e2e \
-                psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -qx '1'; then
+                psql -h 127.0.0.1 -U zmybatis -d zmybatis -Atc 'select 1' | grep -x '1' >/dev/null; then
               break
             fi
             if [ "$attempt" -eq 60 ]; then
@@ -500,6 +508,7 @@ jobs:
 
       - name: Run DataGrip Starter / Driver E2E
         env:
+          BUILD_CANDIDATE: ${{ inputs.build_candidate }}
           MOUNT_REQUIRED: ${{ inputs.mount_required }}
         shell: bash
         run: |
@@ -507,7 +516,7 @@ jobs:
           test "$(sha256sum "$ZMYBATIS_E2E_PLUGIN_ARCHIVE" | awk '{print $1}')" = "$ZMYBATIS_E2E_CANDIDATE_SHA256"
           rm -rf build/test-results/dataGripIntegrationTest
           archive_args=()
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          if [ "$BUILD_CANDIDATE" = true ]; then
             archive_args=(--init-script "$RUNNER_TEMP/zmybatis-e2e-policy/scripts/e2e-candidate-archive.init.gradle")
           fi
           # Only a proven pre-adoption HEAD/merge-base may use the stock path.
@@ -524,9 +533,9 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$MOUNT_REQUIRED" = true ]; then
             test -n "${ZMYBATIS_E2E_LOCAL_IDE:-}"
             python3 "$RUNNER_TEMP/zmybatis-e2e-policy/workflow-policy/validate_local_ide.py" records datagrip-e2e.log DB "$ZMYBATIS_E2E_LOCAL_IDE_BUILD" 3
-            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -qx ro
+            findmnt -n -o OPTIONS --mountpoint "$ZMYBATIS_E2E_LOCAL_IDE" | tr ',' '\n' | grep -x ro >/dev/null
           fi
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' datagrip-e2e.log; then
+          if [ "$BUILD_CANDIDATE" = true ] && grep -Eq '^(ZMYBATIS_E2E_TASK task=|> Task ):(buildPlugin|buildSearchableOptions|jarSearchableOptions|prepareJarSearchableOptions|prepareSandbox)( |$)' datagrip-e2e.log; then
             echo "::error::Exact candidate consumer unexpectedly ran a producer packaging task"
             exit 1
           fi
@@ -547,6 +556,7 @@ jobs:
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          retention-days: 1
           name: datagrip-e2e-failure-diagnostics
           overwrite: true
           path: |

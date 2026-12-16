@@ -569,7 +569,9 @@ changelog {
 }
 
 // Configure Gradle Kover Plugin.
+val fastCi = providers.gradleProperty("fastCi").orNull == "true"
 kover {
+    if (fastCi) disable()
     currentProject {
         instrumentation {
             // Process-level Starter/Driver evidence is independent from the normal `check`
@@ -581,7 +583,7 @@ kover {
     reports {
         total {
             xml {
-                onCheck = true
+                onCheck = !fastCi
             }
         }
     }
