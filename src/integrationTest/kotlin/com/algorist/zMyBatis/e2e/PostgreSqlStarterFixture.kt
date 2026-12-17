@@ -18,7 +18,6 @@ import java.sql.SQLException
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.postgresql.Driver as PostgreSqlDriver
