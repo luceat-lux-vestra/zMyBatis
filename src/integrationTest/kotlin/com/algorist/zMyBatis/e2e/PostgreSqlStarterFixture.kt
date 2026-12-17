@@ -18,7 +18,6 @@ import java.sql.SQLException
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.postgresql.Driver as PostgreSqlDriver
@@ -313,7 +312,7 @@ internal class SchemaJourneyData private constructor(val schemaA: String, val sc
                 val previous = failure
                 if (previous == null) {
                     failure = cleanup
-                } else if (previous !== cleanup) {
+                } else {
                     previous.addSuppressed(cleanup)
                 }
             }
@@ -537,7 +536,7 @@ internal class PostgreSqlExecutionProbe private constructor(
                     requirePendingWorker()
                     // Abort the transport, not Statement.cancel(). The server
                     // may retain the query after the client has gone away.
-                    client.abort(Executor { task -> task.run() })
+                    client.abort { task -> task.run() }
                     try {
                         future.get(5, TimeUnit.SECONDS)
                         error("aborted JDBC control must not complete normally")
@@ -564,7 +563,7 @@ internal class PostgreSqlExecutionProbe private constructor(
                             else if (original !== failure) original.addSuppressed(failure)
                         }
                     }
-                    cleanup { if (!client.isClosed) client.abort(Executor { task -> task.run() }) }
+                    cleanup { if (!client.isClosed) client.abort { task -> task.run() } }
                     cleanup { barrier.cancelControlIfStillBlocked(pid) }
                     cleanup {
                         check(pollUntil(5_000) { pid !in barrier.activeBackendPids() }) {

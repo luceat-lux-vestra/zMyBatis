@@ -487,7 +487,7 @@ private fun Driver.freshNativeResult(value: String): Boolean =
         // Identify the sole grid containing the sentinel BEFORE validating
         // its shape. A second, malformed grid with that value is ambiguous.
         nativeMatrices().singleOrNull { it.containsNativeValue(value) } == mapOf(0 to mapOf(0 to value))
-    } catch (_: com.intellij.driver.sdk.WaitForException) {
+    } catch (_: WaitForException) {
         false
     }
 
@@ -985,7 +985,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                     try {
                         observedCells = nativeMatrices().singleOrNull { it == mapOf(0 to mapOf(0 to "7", 1 to "8")) }
                         observedCells != null
-                    } catch (_: com.intellij.driver.sdk.WaitForException) {
+                    } catch (_: WaitForException) {
                         false
                     }
                 }
@@ -1054,7 +1054,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             ) {
                 try {
                     freshNativeResult("41")
-                } catch (_: com.intellij.driver.sdk.WaitForException) {
+                } catch (_: WaitForException) {
                     false
                 }
             }
@@ -1298,7 +1298,6 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         val pid: Int,
     ) {
         fun active() = barrier.activeBackendPids()
-        fun blocked() = barrier.blockedBackendPids()
     }
 
     private fun Driver.switchWithNativeQueryInFlight(switch: () -> Unit) {
@@ -1627,7 +1626,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 else -> null
             }
             liveNames.single { name ->
-                name == label || (prefix != null && prefix.isNotBlank() && name.startsWith(prefix))
+                name == label || (!prefix.isNullOrBlank() && name.startsWith(prefix))
             }
         }
         check(resolved.toSet() == liveNames.toSet()) { "datasource chooser labels must identify all live sources uniquely" }

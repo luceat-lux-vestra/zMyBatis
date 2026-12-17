@@ -112,7 +112,7 @@ class DatabaseToolsExecutionResourceValidityContractTest {
         assertTrue(restore.indexOf("WriteCommandAction.runWriteCommandAction(project)") in
             0 until restore.indexOf("document.modificationStamp == ownedRevision"))
         assertTrue(restore.indexOf("document.modificationStamp == ownedRevision") in
-            0 until restore.indexOf("document.setText(originalText)"))
+            0 until restore.indexOf("document.replaceString(0, document.textLength, originalText)"))
         assertTrue("project lifecycle must be rechecked after console document mutation", lastProjectCheck >= 0)
         val finalProjectBranch = perform.substring(lastProjectCheck, lastDisposedCheck)
         assertTrue(

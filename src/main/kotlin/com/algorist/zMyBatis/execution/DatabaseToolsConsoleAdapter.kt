@@ -227,7 +227,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
         }
 
         fun createAndDeliver(
-            sessionDataSource: com.intellij.database.dataSource.LocalDataSource,
+            sessionDataSource: LocalDataSource,
             existing: List<JdbcConsole>,
         ) {
             val console = createConsole(
@@ -394,7 +394,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
     }
 
     private fun createConsole(
-        dataSource: com.intellij.database.dataSource.LocalDataSource,
+        dataSource: LocalDataSource,
         resourceKey: String,
         existing: List<JdbcConsole>,
     ): JdbcConsole? =
@@ -953,7 +953,7 @@ internal fun preserveNativeRollbackFailure(
         val exceptionalCleanup = cleanup is ProcessCanceledException || cleanup !is Exception
         val primaryPropagates = primary is ProcessCanceledException || (primary != null && primary !is Exception)
         if (exceptionalCleanup && !primaryPropagates) {
-            if (primary != null && primary !== cleanup) cleanup.addSuppressed(primary)
+            if (primary != null) cleanup.addSuppressed(primary)
             throw cleanup
         }
         if (primary != null) {
@@ -979,7 +979,7 @@ internal fun restoreOwnedConsoleDocument(
     WriteCommandAction.runWriteCommandAction(project) {
         if (!project.isDisposed && surfaceStillOwned() &&
             document.modificationStamp == ownedRevision && document.text == ownedText) {
-            if (originalText != ownedText) document.setText(originalText)
+            if (originalText != ownedText) document.replaceString(0, document.textLength, originalText)
             PsiDocumentManager.getInstance(project).commitDocument(document)
             restored = true
             onRestored()
@@ -1000,14 +1000,13 @@ internal inline fun <T> withNativeExecutionCleanup(cleanup: () -> Unit, body: ()
         try {
             cleanup()
         } catch (cleanupFailure: Throwable) {
-            val first = primary
-            if (first == null) throw cleanupFailure
+            val first = primary ?: throw cleanupFailure
             // As with rollback, an ordinary failure must not turn cancellation
             // or a fatal cleanup error into an ordinary acquisition refusal.
             val exceptionalCleanup = cleanupFailure is ProcessCanceledException || cleanupFailure !is Exception
             val primaryPropagates = first is ProcessCanceledException || first !is Exception
             if (exceptionalCleanup && !primaryPropagates) {
-                if (first !== cleanupFailure) cleanupFailure.addSuppressed(first)
+                cleanupFailure.addSuppressed(first)
                 throw cleanupFailure
             }
             if (first !== cleanupFailure) first.addSuppressed(cleanupFailure)
