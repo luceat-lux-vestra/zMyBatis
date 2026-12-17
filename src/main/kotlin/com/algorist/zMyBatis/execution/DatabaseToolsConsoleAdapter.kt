@@ -979,7 +979,7 @@ internal fun restoreOwnedConsoleDocument(
     WriteCommandAction.runWriteCommandAction(project) {
         if (!project.isDisposed && surfaceStillOwned() &&
             document.modificationStamp == ownedRevision && document.text == ownedText) {
-            if (originalText != ownedText) document.text = originalText
+            if (originalText != ownedText) document.replaceString(0, document.textLength, originalText)
             PsiDocumentManager.getInstance(project).commitDocument(document)
             restored = true
             onRestored()
