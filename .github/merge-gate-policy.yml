@@ -18,8 +18,9 @@ mergeStrategy:
 
 # The live ruleset requires one stable aggregate context. PR scope, Build/Test/Plugin Verifier/workflow-policy/
 # dependency evidence and conditional Starter/Driver
-# E2E remain separate jobs inside build.yml; Merge Gate runs with always() and fails
-# unless every policy-declared component has the required result.
+# E2E remain policy-declared components inside build.yml; Plugin Verifier may run
+# within Build only for validated identical HEAD/merge trees, otherwise independently.
+# Merge Gate runs with always() and requires exactly the applicable verifier proof.
 requiredStatusChecks:
   - context: Merge Gate
     producedBy: .github/workflows/build.yml

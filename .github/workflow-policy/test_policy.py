@@ -8,6 +8,7 @@ when those tools do not model the invariant.
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -641,6 +642,129 @@ jobs:
                for source in idea_e2e_sources
            )
            and "ZMYBATIS_E2E_PLUGIN_ARCHIVE" in datagrip_e2e_source,
+           failures)
+    # Execute the actual aggregate shell gate with deterministic route controls.
+    gate_step = build_source.split("      - name: Require every merge-gate component to succeed\n", 1)[1].split("\n      - name: ", 1)[0]
+    gate_script = "\n".join(line[10:] for line in gate_step.split("        run: |\n", 1)[1].splitlines() if line.strip())
+    common_gate = {
+        "PR_SCOPE_RESULT": "success", "PR_DOCS_ONLY": "false", "EXTENDED_REQUIRED": "true",
+        "E2E_REQUIRED": "true", "E2E_RESULT": "success", "BUILD_RESULT": "success",
+        "TEST_RESULT": "success", "DEPENDENCY_SUBMISSION_VALIDATION_RESULT": "success",
+        "LINT_RESULT": "success", "DEPENDENCY_REVIEW_RESULT": "success",
+        "VERIFIER_MERGE_TREE": "a" * 40, "VERIFIED_TREE": "a" * 40,
+        "VERIFIED_SHA": "b" * 40, "EXPECTED_BUILD_SHA": "b" * 40,
+        "VERIFIED_DIGEST": "c" * 64, "EXPECTED_BUILD_DIGEST": "c" * 64,
+        "VERIFIED_ARTIFACT_ID": "123", "EXPECTED_BUILD_ARTIFACT_ID": "123",
+        "VERIFIER_COLOCATED": "true", "VERIFY_RESULT": "skipped",
+    }
+    for label, changes, success in (
+        ("colocated exact proof", {}, True),
+        ("missing colocated proof", {"VERIFIED_TREE": ""}, False),
+        ("wrong digest", {"VERIFIED_DIGEST": "d" * 64}, False),
+        ("malformed equal tree", {"VERIFIER_MERGE_TREE": "x" * 40, "VERIFIED_TREE": "x" * 40}, False),
+        ("malformed equal SHA", {"VERIFIED_SHA": "x" * 40, "EXPECTED_BUILD_SHA": "x" * 40}, False),
+        ("malformed equal digest", {"VERIFIED_DIGEST": "x" * 64, "EXPECTED_BUILD_DIGEST": "x" * 64}, False),
+        ("malformed equal artifact", {"VERIFIED_ARTIFACT_ID": "0", "EXPECTED_BUILD_ARTIFACT_ID": "0"}, False),
+        ("wrong artifact", {"VERIFIED_ARTIFACT_ID": "124"}, False),
+        ("producer failed", {"BUILD_RESULT": "failure"}, False),
+        ("independent success", {"VERIFIER_COLOCATED": "false", "VERIFY_RESULT": "success"}, True),
+        ("manual independent success", {"VERIFIER_COLOCATED": "false", "VERIFY_RESULT": "success",
+                                        "E2E_REQUIRED": "false", "E2E_RESULT": "skipped"}, True),
+        ("docs-only independent success", {"VERIFIER_COLOCATED": "false", "VERIFY_RESULT": "success",
+                                           "PR_DOCS_ONLY": "true", "EXTENDED_REQUIRED": "false",
+                                           "E2E_REQUIRED": "false", "E2E_RESULT": "skipped"}, True),
+        ("wrong source SHA", {"VERIFIED_SHA": "d" * 40}, False),
+        ("unexpected independent success", {"VERIFY_RESULT": "success"}, False),
+        ("independent skipped", {"VERIFIER_COLOCATED": "false"}, False),
+        ("unknown route", {"VERIFIER_COLOCATED": ""}, False),
+        ("nonapplicable colocated route", {"E2E_REQUIRED": "false", "E2E_RESULT": "skipped"}, False),
+    ):
+        result = subprocess.run(["bash", "-c", gate_script], env={**os.environ, **common_gate, **changes},
+                                capture_output=True, text=True, timeout=10)
+        expect(f"Plugin Verifier route: {label}", (result.returncode == 0) == success, failures)
+    colocated_step = build_source.split("      - name: Verify published exact candidate on Build runner\n", 1)[1].split("\n      - name: ", 1)[0]
+    ordered = (
+        'test "$EXPECTED_CANDIDATE_SHA" = "$EXPECTED_HEAD_SHA"',
+        'git diff --quiet HEAD --',
+        'cleanliness="$(git status --porcelain --untracked-files=all)"',
+        'test -z "$cleanliness"',
+        'git worktree add --detach "$verify_source" "$EXPECTED_HEAD_SHA"',
+        'cd "$verify_source"',
+        'git diff --quiet HEAD --',
+        'cleanliness="$(git status --porcelain --untracked-files=all)"',
+        'test -z "$cleanliness"',
+        'test ! -d build/distributions',
+        './gradlew --init-script .github/scripts/verify-candidate-archive.init.gradle',
+        'verification-verdict.txt',
+        'test ! -d build/distributions',
+        'git diff --quiet HEAD --',
+        'cleanliness="$(git status --porcelain --untracked-files=all)"',
+        'test -z "$cleanliness"',
+        'echo "verified_sha=$(git rev-parse HEAD)"',
+    )
+    cursor = 0
+    for fragment in ordered:
+        position = colocated_step.find(fragment, cursor)
+        if position == -1:
+            cursor = -1
+            break
+        cursor = position + len(fragment)
+    expect("colocated verifier uses a clean source worktree and explicit retry and timeout boundaries",
+           cursor != -1
+           and 'start a new workflow run rather than rerunning the producer.' in build_source
+           and "verifier_colocated == 'true' && 135 || 45" in build_source
+           and 'timeout-minutes: 60' in colocated_step
+           and all(task in colocated_step for task in (
+               "buildPlugin", "buildSearchableOptions", "jarSearchableOptions",
+               "prepareJarSearchableOptions", "prepareSandbox", "compileKotlin", "instrumentCode",
+           )),
+           failures)
+    retry_step = build_source.split("      - name: Reject candidate republishing on retry\n", 1)[1].split("\n      - name: ", 1)[0]
+    retry_script = "\n".join(line[10:] for line in retry_step.split("        run: |\n", 1)[1].splitlines())
+    retry_env = {**os.environ, "GITHUB_REPOSITORY": "owner/repo", "GITHUB_RUN_ID": "1", "CANDIDATE_SHA": "a" * 40}
+    mock_gh = (
+        'gh() { printf "%s\\n" "$FIXTURE_ARTIFACTS"; '
+        'for arg in "$@"; do if [ "$arg" = --paginate ] && [ -n "$FIXTURE_PAGE_TWO" ]; then '
+        'printf "%s\\n" "$FIXTURE_PAGE_TWO"; fi; done; return "$FIXTURE_RC"; }\n'
+    )
+    matching = '{"artifacts":[{"name":"zmybatis-validation-candidate-' + "a" * 40 + '"}]}'
+    for label, listing, page_two, rc, success in (
+        ("no publication", '{"artifacts":[]}', "", "0", True),
+        ("matching publication", matching, "", "0", False),
+        ("matching on second page", '{"artifacts":[{"name":"other"}]}', matching, "0", False),
+        ("unrelated publication", '{"artifacts":[{"name":"other"}]}', "", "0", True),
+        ("API failure", '{"artifacts":[]}', "", "1", False),
+    ):
+        result = subprocess.run(["bash", "-c", mock_gh + retry_script],
+                                env={**retry_env, "FIXTURE_ARTIFACTS": listing,
+                                     "FIXTURE_PAGE_TWO": page_two, "FIXTURE_RC": rc},
+                                capture_output=True, text=True, timeout=10)
+        expect(f"Candidate retry guard: {label}", (result.returncode == 0) == success, failures)
+    independent_step = build_source.split("      - name: Run Plugin Verification tasks\n", 1)[1].split("\n      - name: ", 1)[0]
+    for label, source in (("colocated", colocated_step), ("independent", independent_step)):
+        verdict_script = source.split("          for product in IU DB; do\n", 1)[1].split("          done", 1)[0]
+        verdict_script = "set -euo pipefail\nfor product in IU DB; do\n" + verdict_script + "done\n"
+        for case, hosts, success in (
+            ("both hosts", ("IU", "DB"), True),
+            ("IDEA only", ("IU",), False),
+            ("DataGrip only", ("DB",), False),
+            ("duplicate IDEA", ("IU", "IU", "DB"), False),
+            ("empty verdict", ("IU", "DB"), False),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                for index, host in enumerate(hosts):
+                    report = Path(tmp) / "build/reports/pluginVerifier" / f"{host}-{index}"
+                    report.mkdir(parents=True)
+                    (report / "verification-verdict.txt").write_text(
+                        "" if case == "empty verdict" and host == "DB" else "Compatible", encoding="utf-8")
+                result = subprocess.run(["bash", "-c", verdict_script], cwd=tmp, capture_output=True, text=True, timeout=10)
+                expect(f"Verifier {label} report inventory: {case}", (result.returncode == 0) == success, failures)
+    expect("colocated verifier preserves artifact publication before verification and independent fallback",
+           build_source.index("      - name: Upload exact validation candidate") <
+           build_source.index("      - name: Verify published exact candidate on Build runner")
+           and '[ "$merge_tree" = "$head_tree" ]' in build_source
+           and "if: ${{ needs.prScope.outputs.verifier_colocated != 'true' }}" in build_source
+           and 'test "$(git rev-parse \'HEAD^{tree}\')" = "$EXPECTED_MERGE_TREE"' in build_source,
            failures)
     policy_text = (REPO_ROOT / ".github" / "merge-gate-policy.yml").read_text(
         encoding="utf-8"
