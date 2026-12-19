@@ -198,6 +198,73 @@ class LeapExecutionCandidateAdapterProjectFixtureTest : BasePlatformTestCase() {
         assertFalse("candidate fixture timed out waiting for deterministic release", builderTimedOut.get())
     }
 
+    fun testBackgroundExceptionBecomesTypedTaskFailureResult() = withProductionStyleBackgroundTasks {
+        val inputs = candidateInputs()
+        val observed = CompletableFuture<LeapExecutionCandidateResult>()
+
+        val builder: LeapExecutionCandidateBuilder = { _, _, _, _, _, _ ->
+            throw IllegalStateException("synthetic sensitive detail must not surface")
+        }
+
+        requestCandidate(
+            adapter = LeapExecutionCandidateAdapter(project, builder),
+            inputs = inputs,
+            onResult = { observed.complete(it) },
+            onCancelled = {
+                observed.completeExceptionally(
+                    AssertionError("ordinary background exception is not ProgressIndicator cancellation"),
+                )
+            },
+        )
+
+        val completed = PlatformTestUtil.waitForFuture(observed, FIXTURE_TIMEOUT_MILLIS)
+        assertTrue("background exception must become typed TaskFailed", completed is LeapExecutionCandidateResult.TaskFailed)
+        assertEquals(
+            IllegalStateException::class.java,
+            (completed as LeapExecutionCandidateResult.TaskFailed).exceptionClass,
+        )
+    }
+
+    fun testBackgroundExceptionAfterInvalidationBecomesInvocationInvalidated() = withProductionStyleBackgroundTasks {
+        val inputs = candidateInputs()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val invocationActive = AtomicBoolean(true)
+        val builderTimedOut = AtomicBoolean(false)
+        val observed = CompletableFuture<LeapExecutionCandidateResult>()
+
+        val builder: LeapExecutionCandidateBuilder = { _, _, _, _, _, checkCanceled ->
+            checkCanceled()
+            started.countDown()
+            if (!release.await(FIXTURE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                builderTimedOut.set(true)
+            }
+            throw IllegalStateException("late failure after invalidation")
+        }
+
+        try {
+            requestCandidate(
+                adapter = LeapExecutionCandidateAdapter(project, builder),
+                inputs = inputs,
+                isInvocationActive = invocationActive::get,
+                onResult = { observed.complete(it) },
+                onCancelled = {
+                    observed.completeExceptionally(
+                        AssertionError("invalidation is not ProgressIndicator cancellation"),
+                    )
+                },
+            )
+            assertTrue("candidate background task did not start", await(started))
+            invocationActive.set(false)
+        } finally {
+            release.countDown()
+        }
+
+        val completed = PlatformTestUtil.waitForFuture(observed, FIXTURE_TIMEOUT_MILLIS)
+        assertSame(LeapExecutionCandidateResult.InvocationInvalidated, completed)
+        assertFalse("candidate fixture timed out waiting for deterministic release", builderTimedOut.get())
+    }
+
     private fun withProductionStyleBackgroundTasks(block: () -> Unit) {
         PlatformTestUtil.withSystemProperty<Nothing>(
             "intellij.progress.task.ignoreHeadless",

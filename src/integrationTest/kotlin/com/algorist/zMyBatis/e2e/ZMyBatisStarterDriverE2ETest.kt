@@ -484,6 +484,7 @@ internal fun Driver.openZMyBatisExecutionFailureTitle(): String? =
         "zMyBatis: Mapper Source Resolution Interrupted",
         "zMyBatis: Mapper Source Not Executable",
         "zMyBatis: Execution Target Unavailable",
+        "zMyBatis: Execution Preparation Interrupted",
         "zMyBatis: Database Console Unavailable",
         "zMyBatis: Database Console Selection Unavailable",
         "zMyBatis: Execution Refused",

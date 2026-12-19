@@ -103,6 +103,8 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         return CustomerJourneyData.create().also { customerData = it }
     }
 
+    fun requireCustomerData(): CustomerJourneyData = customerData ?: createCustomerData()
+
     fun createSchemaData(): SchemaJourneyData {
         check(schemaData == null) { "schema journey fixture must not be provisioned twice" }
         return SchemaJourneyData.create().also { schemaData = it }
@@ -531,6 +533,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private lateinit var stockDefaultCloseProbe: PostgreSqlExecutionProbe
     private lateinit var stockCheckedCloseProbe: PostgreSqlExecutionProbe
     private var generatedMapperCount = 0
+    private var coldCustomerExecuted = false
 
     @BeforeAll
     fun startSharedFixture(@TempDir tempDir: Path) {
@@ -539,6 +542,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         largeBoundProbe = fixture.probe()
         generatedMapperCount = writeLargeCrossDocumentMapperProject(largeProjectDir, largeZeroProbe, largeBoundProbe)
         assertEquals(258, generatedMapperCount, "large-project regression fixture must keep its bounded mapper scale stable")
+        writeCustomerJourneyMapper(largeProjectDir)
         fixture.start(tempDir, largeProjectDir) { projectDir ->
             writeDirectJavaProviderMapper(projectDir)
             writeCustomerJourneyMapper(projectDir)
@@ -1665,6 +1669,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 stockDefaultCloseProbe, stockCheckedCloseProbe), afterClose = {
                 largeZeroProbe.assertExecutedOnce()
                 largeBoundProbe.assertExecutedOnce()
+                assertTrue(coldCustomerExecuted, "cold customer execution must complete before shutdown")
                 // Detect late or retried execution after the locks are released.
                 projectCloseProbe.assertNotExecuted()
                 checkedCloseProbe.assertNotExecuted()
@@ -1678,6 +1683,10 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             largeZeroProbe.assertNotExecuted()
             largeBoundProbe.assertNotExecuted()
             assertNoNativeGrid("large project must begin without native results from the previous project")
+            val coldCustomers = fixture.requireCustomerData()
+            coldCustomers.advanceNames()
+            executeColdCustomerJourney(largeProjectDir, coldCustomers)
+            coldCustomerExecuted = true
             rejectStaleResult("7007")
             rejectStaleResult("42")
             openFile("LargeProjectMapper.xml")

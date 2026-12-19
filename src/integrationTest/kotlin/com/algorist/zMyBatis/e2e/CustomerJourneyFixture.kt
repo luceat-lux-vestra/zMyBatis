@@ -218,11 +218,72 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
 }
 
 /**
+ * Cold zero-console invocation on a freshly provisioned project datasource with sqlPreview=false.
+ * Verifies the exact reported resultMap-bearing zero-binding SELECT reaches the visible native
+ * result grid without any test-side tab click while preserving editor and disk state.
+ */
+internal fun Driver.executeColdCustomerJourney(
+    projectDir: Path,
+    data: CustomerJourneyData,
+) {
+    val expected = data.rows()
+    assertTrue(expected.isNotEmpty())
+    assertEquals(0, exactCustomerGridCount(expected), "stale visible grid cannot certify cold customer invocation")
+    openFile(CUSTOMER_MAPPER)
+    val editor = ui.codeEditorForFile(CUSTOMER_MAPPER)
+    val original = Files.readString(projectDir.resolve(CUSTOMER_MAPPER))
+
+    editor.clickOn(CUSTOMER_SQL)
+    editor.clickOn(CUSTOMER_SQL, RemoteMouseButton.RIGHT)
+    val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
+    assertEquals("Execute (zMyBatis)", item.getText())
+    val before = savedCustomerEditorState(projectDir)
+    assertFalse(before.unsaved)
+    assertEquals(original, before.text)
+    assertEquals(original, before.diskText)
+    item.click()
+    waitFor("cold customer mapper context menu closes", timeout = 10.seconds) {
+        ui.popups().list().none { it.hasText("Execute (zMyBatis)") }
+    }
+    waitFor("cold customer datasource chooser or explicit refusal", timeout = 30.seconds) {
+        customerFailureVisible() || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+    }
+    assertFalse(customerFailureVisible())
+    val list = ui.popup().list()
+    list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+    list.setFocus()
+    list.keyboard { right() }
+    waitFor("cold customer explicit public schema or refusal", timeout = 3.minutes) {
+        customerFailureVisible() || ui.popups().list().lastOrNull()?.hasText("public") == true
+    }
+    assertFalse(customerFailureVisible())
+    ui.popups().list().last().waitOneText("public").click()
+
+    waitFor("fresh visible cold customer result or refusal", timeout = 2.minutes) {
+        customerFailureVisible() || try {
+            exactCustomerGridCount(expected) == 1
+        } catch (_: com.intellij.driver.sdk.WaitForException) {
+            false
+        }
+    }
+    assertFalse(customerFailureVisible())
+    assertFalse(ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']"), "sqlPreview=false read-only SELECT must not open preview")
+    assertEquals(1, exactCustomerGridCount(expected))
+    ui.waitForNoOpenedDialogs()
+    assertEquals(
+        before,
+        savedCustomerEditorState(projectDir),
+        "cold customer execution must preserve source, revision, caret, selection, editor set and disk state",
+    )
+    println("ZMYBATIS_573_COLD_CUSTOMER native_grid_verified=true editor_preserved=true")
+}
+
+/**
  * Bounded oracle for the pinned fixture's observed UTF-8 .sql history.
  * A complete framed body must equal one of the known single-line statements.
  * This is not a general SQL parser or a maintained IDE storage contract.
  */
-internal fun framedNativeHistoryMatches(bytes: ByteArray, expected: Set<String>): Set<String> {
+internal fun framedNativeHistoryRecords(bytes: ByteArray, expected: Set<String>): List<String> {
     val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
     check('\u0000' !in text) { "native SQL history contains NUL" }
     val lines = text.lines()
@@ -238,14 +299,19 @@ internal fun framedNativeHistoryMatches(bytes: ByteArray, expected: Set<String>)
         val end = boundaries.getOrElse(index + 1) { lines.size }
         val body = lines.subList(start + 1, end).joinToString("\n").trim()
         expected.firstOrNull { body == "$it;" }
-    }.toSet()
+    }
 }
+
+internal fun framedNativeHistoryMatches(bytes: ByteArray, expected: Set<String>): Set<String> =
+    framedNativeHistoryRecords(bytes, expected).toSet()
 
 private fun verifyCustomerHistoryOracleControls(base: String, edited: String, cancelled: String) {
     val expected = setOf(base, edited, cancelled)
     val header = ";-- fixture metadata --"
+    fun records(text: String) = framedNativeHistoryRecords(text.toByteArray(Charsets.UTF_8), expected)
     fun matches(text: String) = framedNativeHistoryMatches(text.toByteArray(Charsets.UTF_8), expected)
     check(matches("$header\n$edited;") == setOf(edited))
+    check(records("$header\n$base;\n$header\n$edited;\n$header\n$base;") == listOf(base, edited, base))
     check(matches("$header\n$base;\n$header\n$edited;\n$header\n$base;") == setOf(base, edited))
     check(matches("$header\n$cancelled;") == setOf(cancelled))
     check(matches("$base;\n$edited;").isEmpty())
@@ -258,7 +324,10 @@ private fun verifyCustomerHistoryOracleControls(base: String, edited: String, ca
 }
 
 /** Run only after normal close of the disposable Starter application. */
-internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: String) {
+internal fun assertCustomerJourneyNativeHistory(
+    configDir: Path,
+    cancelledSql: String,
+) {
     val history = configDir.resolve("consoles/.history")
     assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
     val editedSql = "$CUSTOMER_SQL WHERE id = 2"
@@ -270,7 +339,7 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
         paths.filter { Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile }
             .toList()
     }
-    val matches = mutableSetOf<String>()
+    val perFileMatches = mutableListOf<Set<String>>()
     var sqlFiles = 0
     for (file in files) {
         val bytes = Files.readAllBytes(file)
@@ -280,16 +349,20 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
             "cancelled SQL must not enter native history")
         if (file.fileName.toString().endsWith(".sql", ignoreCase = true)) {
             sqlFiles++
-            matches.addAll(framedNativeHistoryMatches(bytes, expected))
+            perFileMatches.add(framedNativeHistoryMatches(bytes, expected))
         }
     }
     assertTrue(sqlFiles > 0, "observed native SQL history representation must exist")
-    assertTrue(CUSTOMER_SQL in matches, "complete framed base SQL record must enter native history")
-    assertTrue(editedSql in matches, "complete framed edited SQL record must enter native history")
-    assertTrue(defaultSql in matches, "complete framed default-policy SQL record must enter native history")
-    assertFalse(cancelledSql in matches, "cancelled record must not enter native history")
+    assertFalse(perFileMatches.any { cancelledSql in it }, "cancelled record must not enter native history")
+    val savedRecords = setOf(CUSTOMER_SQL, editedSql, defaultSql)
+    // Require all three saved-journey statements in the same console history file so a
+    // separate datasource's cold execution of CUSTOMER_SQL cannot mask a missing saved record.
+    assertTrue(
+        perFileMatches.any { it.containsAll(savedRecords) },
+        "complete framed base, edited and default-policy records must appear together in the saved console history",
+    )
     println("ZMYBATIS_SAVE_PROBE history_framed_records=verified sql_files=$sqlFiles " +
-        "base=true edited=true default=true cancelled=false oracle_controls=verified")
+        "base=true edited=true default=true cancelled=false same_console_file=true oracle_controls=verified")
 }
 
 /**
