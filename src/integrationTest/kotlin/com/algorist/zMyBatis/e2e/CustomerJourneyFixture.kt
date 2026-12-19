@@ -328,7 +328,7 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
         paths.filter { Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile }
             .toList()
     }
-    val matches = mutableSetOf<String>()
+    val perFileMatches = mutableListOf<Set<String>>()
     var sqlFiles = 0
     for (file in files) {
         val bytes = Files.readAllBytes(file)
@@ -338,16 +338,44 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
             "cancelled SQL must not enter native history")
         if (file.fileName.toString().endsWith(".sql", ignoreCase = true)) {
             sqlFiles++
-            matches.addAll(framedNativeHistoryMatches(bytes, expected))
+            perFileMatches.add(framedNativeHistoryMatches(bytes, expected))
         }
     }
     assertTrue(sqlFiles > 0, "observed native SQL history representation must exist")
-    assertTrue(CUSTOMER_SQL in matches, "complete framed base SQL record must enter native history")
-    assertTrue(editedSql in matches, "complete framed edited SQL record must enter native history")
-    assertTrue(defaultSql in matches, "complete framed default-policy SQL record must enter native history")
-    assertFalse(cancelledSql in matches, "cancelled record must not enter native history")
+    assertFalse(perFileMatches.any { cancelledSql in it }, "cancelled record must not enter native history")
+    val savedRecords = setOf(CUSTOMER_SQL, editedSql, defaultSql)
+    // Require all three saved-journey statements in the same console history file so a
+    // separate project's cold execution of CUSTOMER_SQL cannot mask a missing saved record.
+    assertTrue(
+        perFileMatches.any { savedRecords <= it },
+        "complete framed base, edited and default-policy records must appear together in the saved console history",
+    )
     println("ZMYBATIS_SAVE_PROBE history_framed_records=verified sql_files=$sqlFiles " +
-        "base=true edited=true default=true cancelled=false oracle_controls=verified")
+        "base=true edited=true default=true cancelled=false same_console_file=true oracle_controls=verified")
+}
+
+/** Verify the cold project's separate console recorded CUSTOMER_SQL independently of the saved-mapper console. */
+internal fun assertColdCustomerNativeHistory(configDir: Path) {
+    val history = configDir.resolve("consoles/.history")
+    assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
+    val editedSql = "$CUSTOMER_SQL WHERE id = 2"
+    val defaultSql = "$CUSTOMER_SQL WHERE id = 1"
+    val expected = setOf(CUSTOMER_SQL, editedSql, defaultSql)
+    val files = Files.walk(history).use { paths ->
+        paths.filter {
+            Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile &&
+                it.fileName.toString().endsWith(".sql", ignoreCase = true)
+        }.toList()
+    }
+    val coldConsoleMatched = files.any { file ->
+        val matches = framedNativeHistoryMatches(Files.readAllBytes(file), expected)
+        CUSTOMER_SQL in matches && editedSql !in matches && defaultSql !in matches
+    }
+    assertTrue(
+        coldConsoleMatched,
+        "cold customer execution must record a framed base SQL entry in its own console history file",
+    )
+    println("ZMYBATIS_573_COLD_CUSTOMER history_distinct_console_file=verified")
 }
 
 /**

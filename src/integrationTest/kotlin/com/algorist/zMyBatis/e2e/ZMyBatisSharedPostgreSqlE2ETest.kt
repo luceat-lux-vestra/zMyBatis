@@ -1668,6 +1668,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 stockDefaultCloseProbe, stockCheckedCloseProbe), afterClose = {
                 largeZeroProbe.assertExecutedOnce()
                 largeBoundProbe.assertExecutedOnce()
+                assertColdCustomerNativeHistory(fixture.configDir)
                 // Detect late or retried execution after the locks are released.
                 projectCloseProbe.assertNotExecuted()
                 checkedCloseProbe.assertNotExecuted()

@@ -161,8 +161,9 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
 
             val consoleLeaseKey = consoleLeaseKey(console)
             if (!cache.beginReuseLease(consoleLeaseKey)) {
+                releaseSourceLease()
                 if (createdByZMyBatis && console.isValid) Disposer.dispose(console)
-                fail(DatabaseToolsConsoleAcquisitionFailure.ReuseBusy)
+                if (!isProjectUnavailable()) onFailure(DatabaseToolsConsoleAcquisitionFailure.ReuseBusy)
                 return
             }
             val released = AtomicBoolean(false)
