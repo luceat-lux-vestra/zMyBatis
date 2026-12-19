@@ -155,9 +155,24 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         assertTrue(adapter.contains("consoleEditor.document === consoleDoc"))
         assertTrue(adapter.contains("consoles.isEmpty() -> createAndDeliver(sessionDataSource, allConsoles)"))
         assertTrue(adapter.contains("onCreate = { createAndDeliver(sessionDataSource, allConsoles) }"))
-        assertTrue(adapter.contains("stage=after-preflight"))
-        val consoleLeaseGuard = acquisition.substringAfter("if (!cache.beginReuseLease(consoleLeaseKey)) {")
-            .substringBefore("return")
+        val postPreflight = adapter
+            .substringAfter("if (!console.beforeExecuteQueries(approvedModel)) {", missingDelimiterValue = "")
+            .substringBefore("console.executeQueries(consoleEditor, approvedModel, info.execOption)", missingDelimiterValue = "")
+        assertTrue("post-preflight refusal block must exist", postPreflight.isNotEmpty())
+        listOf(
+            "stage=after-preflight",
+            "console unavailable after native preflight",
+            "console editor unavailable after native preflight",
+            "unsafe native console surface after native preflight",
+            "native script admission refused after native preflight",
+        ).forEach { message ->
+            assertTrue("post-preflight refusal log must contain: $message", postPreflight.contains(message))
+        }
+        val leaseGuardMarker = "if (!cache.beginReuseLease(consoleLeaseKey)) {"
+        val leaseGuardStart = acquisition.indexOf(leaseGuardMarker)
+        val leaseGuardEnd = if (leaseGuardStart >= 0) acquisition.indexOf("return", leaseGuardStart) else -1
+        assertTrue("console lease guard must exist", leaseGuardStart >= 0 && leaseGuardEnd > leaseGuardStart)
+        val consoleLeaseGuard = acquisition.substring(leaseGuardStart, leaseGuardEnd)
         assertTrue(
             "newly created console must be disposed if console lease acquisition fails",
             consoleLeaseGuard.contains("if (createdByZMyBatis && console.isValid) Disposer.dispose(console)"),

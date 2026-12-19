@@ -338,7 +338,8 @@ internal fun leapActionFailurePresentation(
                 consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch ->
                     FailurePresentation(
                         title = "zMyBatis: Execution Refused",
-                        message = "The selected console no longer belongs to the approved datasource or schema. No SQL was dispatched.",
+                        message = "The selected console no longer belongs to the approved datasource or schema. No SQL was dispatched." +
+                            "\n\nReason: " + leapActionFailureDiagnosticCode(failure),
                     )
                 consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleSurfaceUnavailable ->
                     FailurePresentation(

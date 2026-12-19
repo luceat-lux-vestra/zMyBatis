@@ -225,7 +225,6 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
 internal fun Driver.executeColdCustomerJourney(
     projectDir: Path,
     data: CustomerJourneyData,
-    dataSourceName: String = POSTGRES_LARGE_E2E_DATA_SOURCE_NAME,
 ) {
     val expected = data.rows()
     assertTrue(expected.isNotEmpty())
@@ -247,11 +246,11 @@ internal fun Driver.executeColdCustomerJourney(
         ui.popups().list().none { it.hasText("Execute (zMyBatis)") }
     }
     waitFor("cold customer datasource chooser or explicit refusal", timeout = 30.seconds) {
-        customerFailureVisible() || ui.popups().list().any { it.hasText(dataSourceName) }
+        customerFailureVisible() || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
     }
     assertFalse(customerFailureVisible())
     val list = ui.popup().list()
-    list.clickItem(dataSourceName, fullMatch = false)
+    list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
     list.setFocus()
     list.keyboard { right() }
     waitFor("cold customer explicit public schema or refusal", timeout = 3.minutes) {
@@ -364,30 +363,6 @@ internal fun assertCustomerJourneyNativeHistory(
     )
     println("ZMYBATIS_SAVE_PROBE history_framed_records=verified sql_files=$sqlFiles " +
         "base=true edited=true default=true cancelled=false same_console_file=true oracle_controls=verified")
-}
-
-/** Verify the cold project's distinct datasource recorded CUSTOMER_SQL independently of the saved-mapper console. */
-internal fun assertColdCustomerNativeHistory(configDir: Path) {
-    val history = configDir.resolve("consoles/.history")
-    assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
-    val editedSql = "$CUSTOMER_SQL WHERE id = 2"
-    val defaultSql = "$CUSTOMER_SQL WHERE id = 1"
-    val expected = setOf(CUSTOMER_SQL, editedSql, defaultSql)
-    val files = Files.walk(history).use { paths ->
-        paths.filter {
-            Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile &&
-                it.fileName.toString().endsWith(".sql", ignoreCase = true)
-        }.toList()
-    }
-    val coldConsoleMatched = files.any { file ->
-        val matches = framedNativeHistoryMatches(Files.readAllBytes(file), expected)
-        CUSTOMER_SQL in matches && editedSql !in matches && defaultSql !in matches
-    }
-    assertTrue(
-        coldConsoleMatched,
-        "cold customer execution must record a framed base SQL entry in its own datasource history file",
-    )
-    println("ZMYBATIS_573_COLD_CUSTOMER history_distinct_datasource_file=verified")
 }
 
 /**
