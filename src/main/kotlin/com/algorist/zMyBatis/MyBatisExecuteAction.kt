@@ -66,7 +66,7 @@ class MyBatisExecuteAction : AnAction() {
     }
 }
 
-private fun leapActionFailureDiagnosticCode(
+internal fun leapActionFailureDiagnosticCode(
     failure: LeapActionContextAdmissionFailure,
 ): String =
     when (failure) {
@@ -124,6 +124,8 @@ private fun leapDeliveryFailureDiagnosticCode(
             "invocation-invalidated"
         LeapExecutionDeliveryFailure.CandidatePreparationCancelled ->
             "candidate-preparation-cancelled"
+        is LeapExecutionDeliveryFailure.CandidatePreparationTaskFailed ->
+            "candidate-preparation-task-failed:" + failure.exceptionClass.name
         is LeapExecutionDeliveryFailure.SourceInvalid ->
             "source-invalid:" + failure.failure.javaClass.simpleName
         is LeapExecutionDeliveryFailure.TargetResolutionFailed ->
@@ -233,88 +235,7 @@ private object LeapActionFailurePresenter {
         project: Project,
         failure: LeapActionContextAdmissionFailure,
     ) {
-        val presentation = when (failure) {
-            LeapActionContextAdmissionFailure.ProjectMismatch,
-            LeapActionContextAdmissionFailure.InvocationInvalidated,
-            LeapActionContextAdmissionFailure.MissingEditor,
-            LeapActionContextAdmissionFailure.MissingPsiFile,
-            -> FailurePresentation(
-                title = "zMyBatis: Execution Context Unavailable",
-                message = "The current IDE execution context is no longer valid. Run zMyBatis again from the mapper statement.",
-            )
-
-            LeapActionContextAdmissionFailure.SourceSelectionCancelled,
-            LeapActionContextAdmissionFailure.ProjectXmlExpansionCancelled,
-            is LeapActionContextAdmissionFailure.SourceSelectionTaskFailed,
-            is LeapActionContextAdmissionFailure.ProjectXmlExpansionTaskFailed,
-            -> FailurePresentation(
-                title = "zMyBatis: Mapper Source Resolution Interrupted",
-                message = "Mapper source resolution stopped before execution. " +
-                    "No SQL was executed. Run zMyBatis again; if this repeats, inspect the IDE log for the recorded stage.",
-            )
-
-            is LeapActionContextAdmissionFailure.SourceCaptureFailed,
-            is LeapActionContextAdmissionFailure.SourceSelectionFailed,
-            is LeapActionContextAdmissionFailure.SourceInvalid,
-            -> FailurePresentation(
-                title = "zMyBatis: Mapper Source Not Executable",
-                message = "The current mapper source could not be proven executable. Refresh the source context and run zMyBatis again.",
-            )
-
-            is LeapActionContextAdmissionFailure.TargetAdmissionFailed,
-            LeapActionContextAdmissionFailure.TargetChanged,
-            -> FailurePresentation(
-                title = "zMyBatis: Execution Target Unavailable",
-                message = "The configured datasource or explicit schema is unavailable or changed. Select the execution target again.",
-            )
-
-            is LeapActionContextAdmissionFailure.InvocationFailed -> {
-                val deliveryFailure =
-                    (failure.failure as? LeapExecutionInvocationFailure.DeliveryFailed)?.failure
-                val consoleFailure =
-                    (deliveryFailure as? LeapExecutionDeliveryFailure.ConsoleAcquisitionFailed)?.failure
-                val nativeFailure =
-                    (deliveryFailure as? LeapExecutionDeliveryFailure.NativeExecutionFailed)?.failure
-                when {
-                    nativeFailure != null -> {
-                        val diagnostic = nativeExecutionDiagnostic(nativeFailure)
-                        FailurePresentation(
-                            title = "zMyBatis: Execution Refused",
-                            message = diagnostic.message + "\n\nReason: " + diagnostic.code,
-                        )
-                    }
-                    consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleCreationFailed ->
-                        FailurePresentation(
-                            title = "zMyBatis: Database Console Unavailable",
-                            message = "zMyBatis could not create a Database Tools console for the selected datasource. " +
-                                "Check the datasource/session state and run the mapper again.",
-                        )
-                    consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch ->
-                        FailurePresentation(
-                            title = "zMyBatis: Execution Refused",
-                            message = "The selected console no longer belongs to the approved datasource or schema. No SQL was dispatched.",
-                        )
-                    consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleSurfaceUnavailable ->
-                        FailurePresentation(
-                            title = "zMyBatis: Database Console Unavailable",
-                            message = "No eligible standalone SQL console could be acquired. No SQL was dispatched.",
-                        )
-                    consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleSelectionUnavailable ->
-                        FailurePresentation(
-                            title = "zMyBatis: Database Console Selection Unavailable",
-                            message = "zMyBatis could not present the Database Tools console chooser for this execution. " +
-                                "Run the mapper again from an active editor.",
-                        )
-                    else ->
-                        FailurePresentation(
-                            title = "zMyBatis: Execution Refused",
-                            message = "zMyBatis could not complete this statement through the supported execution path. Review the mapper, inputs, and target, then try again.",
-                        )
-                }
-            }
-        }
-
-        show(project, presentation, error = true)
+        show(project, leapActionFailurePresentation(failure), error = true)
     }
 
     private fun show(
@@ -333,7 +254,115 @@ private object LeapActionFailurePresenter {
     }
 }
 
-private data class FailurePresentation(
+internal fun leapActionFailurePresentation(
+    failure: LeapActionContextAdmissionFailure,
+): FailurePresentation =
+    when (failure) {
+        LeapActionContextAdmissionFailure.ProjectMismatch,
+        LeapActionContextAdmissionFailure.InvocationInvalidated,
+        LeapActionContextAdmissionFailure.MissingEditor,
+        LeapActionContextAdmissionFailure.MissingPsiFile,
+        -> FailurePresentation(
+            title = "zMyBatis: Execution Context Unavailable",
+            message = "The current IDE execution context is no longer valid. Run zMyBatis again from the mapper statement.",
+        )
+
+        LeapActionContextAdmissionFailure.SourceSelectionCancelled,
+        LeapActionContextAdmissionFailure.ProjectXmlExpansionCancelled,
+        is LeapActionContextAdmissionFailure.SourceSelectionTaskFailed,
+        is LeapActionContextAdmissionFailure.ProjectXmlExpansionTaskFailed,
+        -> FailurePresentation(
+            title = "zMyBatis: Mapper Source Resolution Interrupted",
+            message = "Mapper source resolution stopped before execution. " +
+                "No SQL was executed. Run zMyBatis again; if this repeats, inspect the IDE log for the recorded stage.",
+        )
+
+        is LeapActionContextAdmissionFailure.SourceCaptureFailed,
+        is LeapActionContextAdmissionFailure.SourceSelectionFailed,
+        is LeapActionContextAdmissionFailure.SourceInvalid,
+        -> FailurePresentation(
+            title = "zMyBatis: Mapper Source Not Executable",
+            message = "The current mapper source could not be proven executable. Refresh the source context and run zMyBatis again.",
+        )
+
+        is LeapActionContextAdmissionFailure.TargetAdmissionFailed,
+        LeapActionContextAdmissionFailure.TargetChanged,
+        -> FailurePresentation(
+            title = "zMyBatis: Execution Target Unavailable",
+            message = "The configured datasource or explicit schema is unavailable or changed. Select the execution target again.",
+        )
+
+        is LeapActionContextAdmissionFailure.InvocationFailed -> {
+            val deliveryFailure =
+                (failure.failure as? LeapExecutionInvocationFailure.DeliveryFailed)?.failure
+            val consoleFailure =
+                (deliveryFailure as? LeapExecutionDeliveryFailure.ConsoleAcquisitionFailed)?.failure
+            val nativeFailure =
+                (deliveryFailure as? LeapExecutionDeliveryFailure.NativeExecutionFailed)?.failure
+            when {
+                nativeFailure != null -> {
+                    val diagnostic = nativeExecutionDiagnostic(nativeFailure)
+                    FailurePresentation(
+                        title = "zMyBatis: Execution Refused",
+                        message = diagnostic.message + "\n\nReason: " + diagnostic.code,
+                    )
+                }
+                deliveryFailure == LeapExecutionDeliveryFailure.CandidatePreparationCancelled ||
+                    deliveryFailure is LeapExecutionDeliveryFailure.CandidatePreparationTaskFailed ->
+                    FailurePresentation(
+                        title = "zMyBatis: Execution Preparation Interrupted",
+                        message = "Statement preparation stopped before execution. " +
+                            "No SQL was executed. Run zMyBatis again; if this repeats, inspect the IDE log for the recorded stage." +
+                            "\n\nReason: " + leapActionFailureDiagnosticCode(failure),
+                    )
+                consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ReuseBusy ->
+                    FailurePresentation(
+                        title = "zMyBatis: Execution Refused",
+                        message = "Another zMyBatis execution is already in progress for this mapper or console. " +
+                            "No SQL was dispatched. Wait for it to finish and try again." +
+                            "\n\nReason: " + leapActionFailureDiagnosticCode(failure),
+                    )
+                consoleFailure == DatabaseToolsConsoleAcquisitionFailure.SchemaSwitchFailed ->
+                    FailurePresentation(
+                        title = "zMyBatis: Execution Refused",
+                        message = "zMyBatis could not switch the selected Database Tools console to the approved schema. " +
+                            "No SQL was dispatched." +
+                            "\n\nReason: " + leapActionFailureDiagnosticCode(failure),
+                    )
+                consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleCreationFailed ->
+                    FailurePresentation(
+                        title = "zMyBatis: Database Console Unavailable",
+                        message = "zMyBatis could not create a Database Tools console for the selected datasource. " +
+                            "Check the datasource/session state and run the mapper again.",
+                    )
+                consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch ->
+                    FailurePresentation(
+                        title = "zMyBatis: Execution Refused",
+                        message = "The selected console no longer belongs to the approved datasource or schema. No SQL was dispatched.",
+                    )
+                consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleSurfaceUnavailable ->
+                    FailurePresentation(
+                        title = "zMyBatis: Database Console Unavailable",
+                        message = "No eligible standalone SQL console could be acquired. No SQL was dispatched.",
+                    )
+                consoleFailure == DatabaseToolsConsoleAcquisitionFailure.ConsoleSelectionUnavailable ->
+                    FailurePresentation(
+                        title = "zMyBatis: Database Console Selection Unavailable",
+                        message = "zMyBatis could not present the Database Tools console chooser for this execution. " +
+                            "Run the mapper again from an active editor.",
+                    )
+                else ->
+                    FailurePresentation(
+                        title = "zMyBatis: Execution Refused",
+                        message = "zMyBatis could not complete this statement through the supported execution path. " +
+                            "Review the mapper, inputs, and target, then try again." +
+                            "\n\nReason: " + leapActionFailureDiagnosticCode(failure),
+                    )
+            }
+        }
+    }
+
+internal data class FailurePresentation(
     val title: String,
     val message: String,
 )

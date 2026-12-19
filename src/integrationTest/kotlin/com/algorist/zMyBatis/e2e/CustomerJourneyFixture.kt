@@ -218,6 +218,64 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
 }
 
 /**
+ * Cold zero-console invocation on a freshly provisioned project datasource with sqlPreview=false.
+ * Verifies the exact reported resultMap-bearing zero-binding SELECT reaches the visible native
+ * result grid without any test-side tab click while preserving editor and disk state.
+ */
+internal fun Driver.executeColdCustomerJourney(projectDir: Path, data: CustomerJourneyData) {
+    val expected = data.rows()
+    assertTrue(expected.isNotEmpty())
+    assertEquals(0, exactCustomerGridCount(expected), "stale visible grid cannot certify cold customer invocation")
+    openFile(CUSTOMER_MAPPER)
+    val editor = ui.codeEditorForFile(CUSTOMER_MAPPER)
+    val original = Files.readString(projectDir.resolve(CUSTOMER_MAPPER))
+
+    editor.clickOn(CUSTOMER_SQL)
+    editor.clickOn(CUSTOMER_SQL, RemoteMouseButton.RIGHT)
+    val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
+    assertEquals("Execute (zMyBatis)", item.getText())
+    val before = savedCustomerEditorState(projectDir)
+    assertFalse(before.unsaved)
+    assertEquals(original, before.text)
+    assertEquals(original, before.diskText)
+    item.click()
+    waitFor("cold customer mapper context menu closes", timeout = 10.seconds) {
+        ui.popups().list().none { it.hasText("Execute (zMyBatis)") }
+    }
+    waitFor("cold customer datasource chooser or explicit refusal", timeout = 30.seconds) {
+        customerFailureVisible() || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+    }
+    assertFalse(customerFailureVisible())
+    val list = ui.popup().list()
+    list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+    list.setFocus()
+    list.keyboard { right() }
+    waitFor("cold customer explicit public schema or refusal", timeout = 3.minutes) {
+        customerFailureVisible() || ui.popups().list().lastOrNull()?.hasText("public") == true
+    }
+    assertFalse(customerFailureVisible())
+    ui.popups().list().last().waitOneText("public").click()
+
+    waitFor("fresh visible cold customer result or refusal", timeout = 2.minutes) {
+        customerFailureVisible() || try {
+            exactCustomerGridCount(expected) == 1
+        } catch (_: com.intellij.driver.sdk.WaitForException) {
+            false
+        }
+    }
+    assertFalse(customerFailureVisible())
+    assertFalse(ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']"), "sqlPreview=false read-only SELECT must not open preview")
+    assertEquals(1, exactCustomerGridCount(expected))
+    ui.waitForNoOpenedDialogs()
+    assertEquals(
+        before,
+        savedCustomerEditorState(projectDir),
+        "cold customer execution must preserve source, revision, caret, selection, editor set and disk state",
+    )
+    println("ZMYBATIS_573_COLD_CUSTOMER native_grid_verified=true editor_preserved=true")
+}
+
+/**
  * Bounded oracle for the pinned fixture's observed UTF-8 .sql history.
  * A complete framed body must equal one of the known single-line statements.
  * This is not a general SQL parser or a maintained IDE storage contract.

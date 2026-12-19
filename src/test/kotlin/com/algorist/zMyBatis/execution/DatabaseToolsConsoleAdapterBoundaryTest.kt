@@ -155,6 +155,13 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         assertTrue(adapter.contains("consoleEditor.document === consoleDoc"))
         assertTrue(adapter.contains("consoles.isEmpty() -> createAndDeliver(sessionDataSource, allConsoles)"))
         assertTrue(adapter.contains("onCreate = { createAndDeliver(sessionDataSource, allConsoles) }"))
+        assertTrue(adapter.contains("stage=after-preflight"))
+        val consoleLeaseGuard = acquisition.substringAfter("if (!cache.beginReuseLease(consoleLeaseKey)) {")
+            .substringBefore("return")
+        assertTrue(
+            "newly created console must be disposed if console lease acquisition fails",
+            consoleLeaseGuard.contains("if (createdByZMyBatis && console.isValid) Disposer.dispose(console)"),
+        )
     }
 
     private fun source(relativePath: String): String =
