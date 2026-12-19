@@ -347,7 +347,7 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
     // Require all three saved-journey statements in the same console history file so a
     // separate project's cold execution of CUSTOMER_SQL cannot mask a missing saved record.
     assertTrue(
-        perFileMatches.any { savedRecords <= it },
+        perFileMatches.any { it.containsAll(savedRecords) },
         "complete framed base, edited and default-policy records must appear together in the saved console history",
     )
     println("ZMYBATIS_SAVE_PROBE history_framed_records=verified sql_files=$sqlFiles " +
