@@ -280,7 +280,7 @@ internal fun Driver.executeColdCustomerJourney(projectDir: Path, data: CustomerJ
  * A complete framed body must equal one of the known single-line statements.
  * This is not a general SQL parser or a maintained IDE storage contract.
  */
-internal fun framedNativeHistoryMatches(bytes: ByteArray, expected: Set<String>): Set<String> {
+internal fun framedNativeHistoryRecords(bytes: ByteArray, expected: Set<String>): List<String> {
     val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
     check('\u0000' !in text) { "native SQL history contains NUL" }
     val lines = text.lines()
@@ -296,14 +296,19 @@ internal fun framedNativeHistoryMatches(bytes: ByteArray, expected: Set<String>)
         val end = boundaries.getOrElse(index + 1) { lines.size }
         val body = lines.subList(start + 1, end).joinToString("\n").trim()
         expected.firstOrNull { body == "$it;" }
-    }.toSet()
+    }
 }
+
+internal fun framedNativeHistoryMatches(bytes: ByteArray, expected: Set<String>): Set<String> =
+    framedNativeHistoryRecords(bytes, expected).toSet()
 
 private fun verifyCustomerHistoryOracleControls(base: String, edited: String, cancelled: String) {
     val expected = setOf(base, edited, cancelled)
     val header = ";-- fixture metadata --"
+    fun records(text: String) = framedNativeHistoryRecords(text.toByteArray(Charsets.UTF_8), expected)
     fun matches(text: String) = framedNativeHistoryMatches(text.toByteArray(Charsets.UTF_8), expected)
     check(matches("$header\n$edited;") == setOf(edited))
+    check(records("$header\n$base;\n$header\n$edited;\n$header\n$base;") == listOf(base, edited, base))
     check(matches("$header\n$base;\n$header\n$edited;\n$header\n$base;") == setOf(base, edited))
     check(matches("$header\n$cancelled;") == setOf(cancelled))
     check(matches("$base;\n$edited;").isEmpty())
@@ -316,7 +321,11 @@ private fun verifyCustomerHistoryOracleControls(base: String, edited: String, ca
 }
 
 /** Run only after normal close of the disposable Starter application. */
-internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: String) {
+internal fun assertCustomerJourneyNativeHistory(
+    configDir: Path,
+    cancelledSql: String,
+    expectedBaseCount: Int = 2,
+) {
     val history = configDir.resolve("consoles/.history")
     assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
     val editedSql = "$CUSTOMER_SQL WHERE id = 2"
@@ -328,7 +337,7 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
         paths.filter { Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile }
             .toList()
     }
-    val perFileMatches = mutableListOf<Set<String>>()
+    val perFileRecords = mutableListOf<List<String>>()
     var sqlFiles = 0
     for (file in files) {
         val bytes = Files.readAllBytes(file)
@@ -338,44 +347,32 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
             "cancelled SQL must not enter native history")
         if (file.fileName.toString().endsWith(".sql", ignoreCase = true)) {
             sqlFiles++
-            perFileMatches.add(framedNativeHistoryMatches(bytes, expected))
+            perFileRecords.add(framedNativeHistoryRecords(bytes, expected))
         }
     }
     assertTrue(sqlFiles > 0, "observed native SQL history representation must exist")
-    assertFalse(perFileMatches.any { cancelledSql in it }, "cancelled record must not enter native history")
+    assertFalse(perFileRecords.any { cancelledSql in it }, "cancelled record must not enter native history")
+    val totalBaseCount = perFileRecords.sumOf { records -> records.count { it == CUSTOMER_SQL } }
+    val totalEditedCount = perFileRecords.sumOf { records -> records.count { it == editedSql } }
+    val totalDefaultCount = perFileRecords.sumOf { records -> records.count { it == defaultSql } }
+    // Database Tools groups history by datasource display name, so both the saved (x2) and
+    // cold (x1) journeys write to the same .sql file. Requiring exact framed counts prevents
+    // either journey from masking a missing history record in the other.
+    assertEquals(
+        expectedBaseCount,
+        totalBaseCount,
+        "exact framed base customer SQL record count must match executed invocations",
+    )
+    assertEquals(1, totalEditedCount, "complete framed edited SQL record must appear exactly once")
+    assertEquals(1, totalDefaultCount, "complete framed default-policy SQL record must appear exactly once")
     val savedRecords = setOf(CUSTOMER_SQL, editedSql, defaultSql)
-    // Require all three saved-journey statements in the same console history file so a
-    // separate project's cold execution of CUSTOMER_SQL cannot mask a missing saved record.
     assertTrue(
-        perFileMatches.any { it.containsAll(savedRecords) },
-        "complete framed base, edited and default-policy records must appear together in the saved console history",
+        perFileRecords.any { it.containsAll(savedRecords) },
+        "complete framed base, edited and default-policy records must appear together in the console history",
     )
     println("ZMYBATIS_SAVE_PROBE history_framed_records=verified sql_files=$sqlFiles " +
-        "base=true edited=true default=true cancelled=false same_console_file=true oracle_controls=verified")
-}
-
-/** Verify the cold project's separate console recorded CUSTOMER_SQL independently of the saved-mapper console. */
-internal fun assertColdCustomerNativeHistory(configDir: Path) {
-    val history = configDir.resolve("consoles/.history")
-    assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
-    val editedSql = "$CUSTOMER_SQL WHERE id = 2"
-    val defaultSql = "$CUSTOMER_SQL WHERE id = 1"
-    val expected = setOf(CUSTOMER_SQL, editedSql, defaultSql)
-    val files = Files.walk(history).use { paths ->
-        paths.filter {
-            Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile &&
-                it.fileName.toString().endsWith(".sql", ignoreCase = true)
-        }.toList()
-    }
-    val coldConsoleMatched = files.any { file ->
-        val matches = framedNativeHistoryMatches(Files.readAllBytes(file), expected)
-        CUSTOMER_SQL in matches && editedSql !in matches && defaultSql !in matches
-    }
-    assertTrue(
-        coldConsoleMatched,
-        "cold customer execution must record a framed base SQL entry in its own console history file",
-    )
-    println("ZMYBATIS_573_COLD_CUSTOMER history_distinct_console_file=verified")
+        "base_count=$totalBaseCount edited_count=$totalEditedCount default_count=$totalDefaultCount " +
+        "cancelled=false same_console_file=true oracle_controls=verified")
 }
 
 /**
