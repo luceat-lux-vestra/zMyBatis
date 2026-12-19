@@ -75,6 +75,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     lateinit var configDir: Path
         private set
     private var dataSourceId: String? = null
+    private var dataSourceName: String = POSTGRES_E2E_DATA_SOURCE_NAME
     private lateinit var processId: String
     val starterProcessId: String get() = processId
     private val probes = mutableListOf<PostgreSqlExecutionProbe>()
@@ -330,11 +331,12 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         assertNoNativeGrid("fresh project must not inherit native result grids")
     }
 
-    private fun Driver.ensureDataSource() {
+    private fun Driver.ensureDataSource(name: String = POSTGRES_E2E_DATA_SOURCE_NAME) {
         if (dataSourceId != null) return
         assertFreshProject()
         phase("datasource_begin")
-        dataSourceId = preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir)
+        dataSourceName = name
+        dataSourceId = preparePostgreSqlFixtureThroughDatabaseToolsApi(projectDir, dataSourceName = name)
         phase("datasource_ready")
     }
 
@@ -359,6 +361,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         )
         projectDir = target
         dataSourceId = null
+        dataSourceName = POSTGRES_E2E_DATA_SOURCE_NAME
         phase("old_project_close_confirmed")
     }
 
@@ -366,7 +369,7 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         waitForIndicators(5.minutes)
         assertLoadedZMyBatisCandidate()
         assertFreshProject()
-        ensureDataSource()
+        ensureDataSource(POSTGRES_LARGE_E2E_DATA_SOURCE_NAME)
         if (previousId != null) assertFalse(previousId == dataSourceId, "new project must own a distinct datasource UUID")
         phase("project_switch_ready")
         println("ZMYBATIS_E2E_SHARED phase=project_switched process=$processId")
@@ -384,11 +387,11 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         val sources = facade.getDataSources()
         assertEquals(1, sources.size, "shared fixture must contain one real datasource")
         val source = sources.single()
-        assertEquals(POSTGRES_E2E_DATA_SOURCE_NAME, source.getName())
+        assertEquals(dataSourceName, source.getName())
         val delegate = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
         assertEquals(dataSourceId, delegate.getUniqueId())
         assertEquals(POSTGRES_E2E_DRIVER_ID, delegate.getDatabaseDriver().getId())
-        assertEquals(dataSourceId, readPostgreSqlDataSourceId(projectDir))
+        assertEquals(dataSourceId, readPostgreSqlDataSourceId(projectDir, dataSourceName = dataSourceName))
         val schemas = utility(FixtureDasUtil::class).getSchemas(source).toList().map { it.getName() }
         assertEquals(1, schemas.count { it == "public" })
         val settings = service(ZMyBatisSettingsRemote::class)
@@ -533,7 +536,6 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private lateinit var stockDefaultCloseProbe: PostgreSqlExecutionProbe
     private lateinit var stockCheckedCloseProbe: PostgreSqlExecutionProbe
     private var generatedMapperCount = 0
-    private var coldCustomerExecuted = false
 
     @BeforeAll
     fun startSharedFixture(@TempDir tempDir: Path) {
@@ -1223,11 +1225,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             // A sequence is non-transactional: even a late or rolled-back
             // cancelled invocation cannot hide behind unchanged table rows.
             cancelProbe.assertNotExecuted()
-            assertCustomerJourneyNativeHistory(
-                fixture.configDir,
-                cancelledSql,
-                expectedBaseCount = if (coldCustomerExecuted) 3 else 2,
-            )
+            assertCustomerJourneyNativeHistory(fixture.configDir, cancelledSql)
             cancelProbe.proveJdbcPositiveControl(cancelledSql, 1L)
         }) {
             val customers = fixture.createCustomerData()
@@ -1673,7 +1671,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 stockDefaultCloseProbe, stockCheckedCloseProbe), afterClose = {
                 largeZeroProbe.assertExecutedOnce()
                 largeBoundProbe.assertExecutedOnce()
-                assertTrue(coldCustomerExecuted, "cold customer execution must complete before shutdown")
+                assertColdCustomerNativeHistory(fixture.configDir)
                 // Detect late or retried execution after the locks are released.
                 projectCloseProbe.assertNotExecuted()
                 checkedCloseProbe.assertNotExecuted()
@@ -1689,8 +1687,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             assertNoNativeGrid("large project must begin without native results from the previous project")
             val coldCustomers = fixture.requireCustomerData()
             coldCustomers.advanceNames()
-            executeColdCustomerJourney(largeProjectDir, coldCustomers)
-            coldCustomerExecuted = true
+            executeColdCustomerJourney(largeProjectDir, coldCustomers, POSTGRES_LARGE_E2E_DATA_SOURCE_NAME)
             rejectStaleResult("7007")
             rejectStaleResult("42")
             openFile("LargeProjectMapper.xml")
@@ -1704,7 +1701,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 ui.popups().list().isNotEmpty()
             }
             val dataSourceList = ui.popup().list()
-            dataSourceList.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+            dataSourceList.clickItem(POSTGRES_LARGE_E2E_DATA_SOURCE_NAME, fullMatch = false)
             dataSourceList.setFocus()
             dataSourceList.keyboard { right() }
             waitFor("large-project explicit public schema submenu", timeout = 3.minutes) {

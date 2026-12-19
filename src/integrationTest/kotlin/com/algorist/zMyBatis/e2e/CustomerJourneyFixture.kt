@@ -222,7 +222,11 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
  * Verifies the exact reported resultMap-bearing zero-binding SELECT reaches the visible native
  * result grid without any test-side tab click while preserving editor and disk state.
  */
-internal fun Driver.executeColdCustomerJourney(projectDir: Path, data: CustomerJourneyData) {
+internal fun Driver.executeColdCustomerJourney(
+    projectDir: Path,
+    data: CustomerJourneyData,
+    dataSourceName: String = POSTGRES_LARGE_E2E_DATA_SOURCE_NAME,
+) {
     val expected = data.rows()
     assertTrue(expected.isNotEmpty())
     assertEquals(0, exactCustomerGridCount(expected), "stale visible grid cannot certify cold customer invocation")
@@ -243,11 +247,11 @@ internal fun Driver.executeColdCustomerJourney(projectDir: Path, data: CustomerJ
         ui.popups().list().none { it.hasText("Execute (zMyBatis)") }
     }
     waitFor("cold customer datasource chooser or explicit refusal", timeout = 30.seconds) {
-        customerFailureVisible() || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+        customerFailureVisible() || ui.popups().list().any { it.hasText(dataSourceName) }
     }
     assertFalse(customerFailureVisible())
     val list = ui.popup().list()
-    list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+    list.clickItem(dataSourceName, fullMatch = false)
     list.setFocus()
     list.keyboard { right() }
     waitFor("cold customer explicit public schema or refusal", timeout = 3.minutes) {
@@ -324,7 +328,6 @@ private fun verifyCustomerHistoryOracleControls(base: String, edited: String, ca
 internal fun assertCustomerJourneyNativeHistory(
     configDir: Path,
     cancelledSql: String,
-    expectedBaseCount: Int = 2,
 ) {
     val history = configDir.resolve("consoles/.history")
     assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
@@ -337,7 +340,7 @@ internal fun assertCustomerJourneyNativeHistory(
         paths.filter { Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile }
             .toList()
     }
-    val perFileRecords = mutableListOf<List<String>>()
+    val perFileMatches = mutableListOf<Set<String>>()
     var sqlFiles = 0
     for (file in files) {
         val bytes = Files.readAllBytes(file)
@@ -347,32 +350,44 @@ internal fun assertCustomerJourneyNativeHistory(
             "cancelled SQL must not enter native history")
         if (file.fileName.toString().endsWith(".sql", ignoreCase = true)) {
             sqlFiles++
-            perFileRecords.add(framedNativeHistoryRecords(bytes, expected))
+            perFileMatches.add(framedNativeHistoryMatches(bytes, expected))
         }
     }
     assertTrue(sqlFiles > 0, "observed native SQL history representation must exist")
-    assertFalse(perFileRecords.any { cancelledSql in it }, "cancelled record must not enter native history")
-    val totalBaseCount = perFileRecords.sumOf { records -> records.count { it == CUSTOMER_SQL } }
-    val totalEditedCount = perFileRecords.sumOf { records -> records.count { it == editedSql } }
-    val totalDefaultCount = perFileRecords.sumOf { records -> records.count { it == defaultSql } }
-    // Database Tools groups history by datasource display name, so both the saved (x2) and
-    // cold (x1) journeys write to the same .sql file. Requiring exact framed counts prevents
-    // either journey from masking a missing history record in the other.
-    assertEquals(
-        expectedBaseCount,
-        totalBaseCount,
-        "exact framed base customer SQL record count must match executed invocations",
-    )
-    assertEquals(1, totalEditedCount, "complete framed edited SQL record must appear exactly once")
-    assertEquals(1, totalDefaultCount, "complete framed default-policy SQL record must appear exactly once")
+    assertFalse(perFileMatches.any { cancelledSql in it }, "cancelled record must not enter native history")
     val savedRecords = setOf(CUSTOMER_SQL, editedSql, defaultSql)
+    // Require all three saved-journey statements in the same console history file so a
+    // separate datasource's cold execution of CUSTOMER_SQL cannot mask a missing saved record.
     assertTrue(
-        perFileRecords.any { it.containsAll(savedRecords) },
-        "complete framed base, edited and default-policy records must appear together in the console history",
+        perFileMatches.any { it.containsAll(savedRecords) },
+        "complete framed base, edited and default-policy records must appear together in the saved console history",
     )
     println("ZMYBATIS_SAVE_PROBE history_framed_records=verified sql_files=$sqlFiles " +
-        "base_count=$totalBaseCount edited_count=$totalEditedCount default_count=$totalDefaultCount " +
-        "cancelled=false same_console_file=true oracle_controls=verified")
+        "base=true edited=true default=true cancelled=false same_console_file=true oracle_controls=verified")
+}
+
+/** Verify the cold project's distinct datasource recorded CUSTOMER_SQL independently of the saved-mapper console. */
+internal fun assertColdCustomerNativeHistory(configDir: Path) {
+    val history = configDir.resolve("consoles/.history")
+    assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
+    val editedSql = "$CUSTOMER_SQL WHERE id = 2"
+    val defaultSql = "$CUSTOMER_SQL WHERE id = 1"
+    val expected = setOf(CUSTOMER_SQL, editedSql, defaultSql)
+    val files = Files.walk(history).use { paths ->
+        paths.filter {
+            Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile &&
+                it.fileName.toString().endsWith(".sql", ignoreCase = true)
+        }.toList()
+    }
+    val coldConsoleMatched = files.any { file ->
+        val matches = framedNativeHistoryMatches(Files.readAllBytes(file), expected)
+        CUSTOMER_SQL in matches && editedSql !in matches && defaultSql !in matches
+    }
+    assertTrue(
+        coldConsoleMatched,
+        "cold customer execution must record a framed base SQL entry in its own datasource history file",
+    )
+    println("ZMYBATIS_573_COLD_CUSTOMER history_distinct_datasource_file=verified")
 }
 
 /**

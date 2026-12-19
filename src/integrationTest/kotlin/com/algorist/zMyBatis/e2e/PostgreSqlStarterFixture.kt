@@ -32,6 +32,7 @@ internal const val POSTGRES_E2E_DATA_SOURCE_NAME = POSTGRES_E2E_DRIVER_NAME
 internal const val POSTGRES_CHECKED_DATA_SOURCE_NAME = "zMyBatis disconnect-check fixture"
 internal const val POSTGRES_STOCK_DEFAULT_DATA_SOURCE_NAME = "Stock default close fixture"
 internal const val POSTGRES_STOCK_CHECKED_DATA_SOURCE_NAME = "Stock checked close fixture"
+internal const val POSTGRES_LARGE_E2E_DATA_SOURCE_NAME = "zMyBatis large-project fixture"
 internal const val POSTGRES_RESTART_USER = "zmybatis_restart"
 private const val POSTGRES_E2E_URL = "jdbc:postgresql://127.0.0.1:5432/zmybatis"
 
