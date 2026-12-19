@@ -6,7 +6,7 @@ claim about the other without evidence.
 
 ## Required agent execution authority
 
-Read and apply [EG-AI-001 execution policy](docs/engineering/agent-execution-policy.md) and [agent recovery](docs/engineering/agent-recovery.md) before non-trivial work. They own the shared authorization, bounded work-unit, checkpoint, CI observation, and exact-evidence lifecycle. This file owns zMyBatis product and engineering obligations; the checked-in merge-gate policy and live rulesets own native enforcement. Resolve actual contradictions before action. Independent owners reconcile their own refs and evidence; unrelated product work or an open PR is not, by itself, a reason to block a disjoint authorized unit.
+Read and apply [EG-AI-001 execution policy](docs/engineering/agent-execution-policy.md) and [agent recovery](docs/engineering/agent-recovery.md) before non-trivial work. They own the shared 3-layer authorization, bounded execution-unit, review-isolation, rolling-checkpoint, native CI observation, and replacement-first governance rules. This file (with linked domain contracts and the checked-in merge-gate policy) owns zMyBatis product and engineering obligations; the checked-in merge-gate policy and live rulesets own native enforcement; no repository-local Layer 2 operational contract is currently adopted. Resolve actual contradictions before action. Independent owners reconcile their own refs and evidence; unrelated product work or an open PR is not, by itself, a reason to block a disjoint authorized unit.
 
 For pre-1.0 work:
 
@@ -26,8 +26,10 @@ application-runtime semantics and unsafe/ambiguous authority still fail closed.
 The deleted legacy action/evaluator/extractor/dialog/history architecture must not be reintroduced as
 fallback, compatibility routing, or test-only semantic authority.
 
-CI green is necessary evidence, never sufficient approval. Every PASS belongs to one exact final PR
-HEAD SHA. See [CONTRIBUTING.md](CONTRIBUTING.md), [docs/test-contracts.md](docs/test-contracts.md),
+CI green is necessary evidence, never sufficient approval. Validation readiness follows
+project-owned native CI checks, test scopes, relevant review, and live merge requirements on the
+active candidate—no separate exact-HEAD composition certificate or replay attestation is required.
+See [CONTRIBUTING.md](CONTRIBUTING.md), [docs/test-contracts.md](docs/test-contracts.md),
 and [SECURITY.md](SECURITY.md).
 
 ## 1. Current product boundary
