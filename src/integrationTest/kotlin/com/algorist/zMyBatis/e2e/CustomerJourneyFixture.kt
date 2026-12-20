@@ -366,7 +366,11 @@ internal fun Driver.executeNestedXmlInputJourney(projectDir: Path) {
         editor.clickOn(select, RemoteMouseButton.RIGHT)
         ui.popupMenu().findMenuItemByText("Execute (zMyBatis)").click()
         if (selectTarget) {
-            val list = ui.popup().list()
+            waitFor("M18 datasource chooser or refusal", timeout = 30.seconds) {
+                customerFailureVisible() || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+            }
+            assertFalse(customerFailureVisible(), "M18 should reach the fixture datasource chooser")
+            val list = ui.popups().list().single { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }.list()
             list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
             list.setFocus()
             list.keyboard { right() }
