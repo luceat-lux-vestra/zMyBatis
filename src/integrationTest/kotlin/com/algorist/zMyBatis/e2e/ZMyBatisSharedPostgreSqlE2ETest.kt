@@ -1831,13 +1831,14 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             val count = history.items.size
             // The chooser wraps the SQL in a private JList item and may
             // truncate its rendered label. Only its read-only editor preview
-            // exposes the complete selected native entry.
+            // exposes the complete selected native entry. Bound the scan and give
+            // each selection time to update asynchronously on a busy IDE.
             assertTrue(count in 1..12, "unexpected history size for the fresh fixture datasource")
             val sql = "SELECT * FROM customers"
             val found = (0 until count).any { index ->
                 history.selectItemAtIndex(index)
                 try {
-                    waitFor("whole SQL in the native history preview", timeout = 1.seconds) {
+                    waitFor("whole SQL in the native history preview", timeout = 3.seconds) {
                         val entry = xx("//div[@class='EditorComponentImpl']", JEditorUiComponent::class.java)
                             .list().singleOrNull()?.text ?: return@waitFor false
                         val lines = entry.trim().lines()
@@ -1857,9 +1858,15 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             assertTrue(found, "the exact cold statement must appear in Database Tools Query History")
             button("Close").click()
         }
-        assertTrue(manager.getSelectedTextEditor()?.getDocument()?.getText()?.isBlank() == true,
-            "reading history must not paste or dispatch the selected statement")
         ui.waitForNoOpenedDialogs()
+        val selectedConsole = waitFor(
+            message = "closing native history returns focus to the original console",
+            timeout = 15.seconds,
+            getter = { manager.getSelectedTextEditor() },
+            checker = { it?.getVirtualFile()?.getPath() == selectedPath },
+        )
+        assertTrue(checkNotNull(selectedConsole).getDocument().getText().isBlank(),
+            "reading history must not paste the selected statement into the console")
         println("ZMYBATIS_573_COLD_CUSTOMER native_query_history_ui_verified=true")
     }
 

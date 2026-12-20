@@ -75,6 +75,16 @@ class NativeExecutionDiagnosticTest {
         assertTrue(schemaPresentation.message.contains("switch the selected Database Tools console"))
         assertTrue(schemaPresentation.message.contains("Reason: invocation-failed:delivery-failed:console-acquisition-failed:SchemaSwitchFailed"))
 
+        val targetMismatch = LeapActionContextAdmissionFailure.InvocationFailed(
+            LeapExecutionInvocationFailure.DeliveryFailed(
+                LeapExecutionDeliveryFailure.ConsoleAcquisitionFailed(DatabaseToolsConsoleAcquisitionFailure.ConsoleTargetMismatch),
+            ),
+        )
+        val targetPresentation = leapActionFailurePresentation(targetMismatch)
+        assertEquals("zMyBatis: Execution Refused", targetPresentation.title)
+        assertTrue(targetPresentation.message.contains("No SQL was dispatched"))
+        assertTrue(targetPresentation.message.contains("Reason: invocation-failed:delivery-failed:console-acquisition-failed:ConsoleTargetMismatch"))
+
         val deliveryInvalidated = LeapActionContextAdmissionFailure.InvocationFailed(
             LeapExecutionInvocationFailure.DeliveryFailed(LeapExecutionDeliveryFailure.InvocationInvalidated),
         )
