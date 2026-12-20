@@ -5,6 +5,7 @@ import com.algorist.zMyBatis.e2e.IdeaStarterFixture.copySampleProject
 import com.algorist.zMyBatis.e2e.IdeaStarterFixture.starterContext
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
+import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.sdk.FileEditorManager
 import com.intellij.driver.sdk.WaitForException
 import com.intellij.driver.sdk.Project
@@ -452,6 +453,12 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         phase("scenario_end")
         failure?.let { throw it }
     }
+}
+
+@Remote("javax.swing.JTree")
+private interface FixtureSwingTree {
+    fun getSelectionCount(): Int
+    fun getLeadSelectionRow(): Int
 }
 
 @Remote("com.intellij.ide.impl.ProjectUtil")
@@ -1847,7 +1854,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             timeout = 30.seconds,
             getter = {
                 ui.xx("//div[contains(@classhierarchy, 'javax.swing.JTree')]", JTreeUiComponent::class.java)
-                    .list().flatMap { tree ->
+                    .list().filter { it.component.isShowing() }.flatMap { tree ->
                         tree.collectExpandedPaths()
                             .filter { it.path.lastOrNull()?.contains(dataSource) == true }
                             .map { tree to it }
@@ -1856,10 +1863,17 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             checker = { it.size == 1 },
         ).single()
         tree.clickRow(target.row)
-        // The Driver SDK click and the remote Swing selection update can race.
-        // Do not press F4 until the full, uniquely discovered path is the only selection.
+        val swingTree = cast(tree.component, FixtureSwingTree::class)
+        // Driver renders expanded and selected paths with different root conventions.
+        // Instead, reconcile the sole Swing selection with the current row for the exact path.
         waitFor("fixture datasource tree selects the exact path for $dataSource", timeout = 15.seconds) {
-            tree.collectSelectedPaths().singleOrNull()?.path == target.path
+            val currentTarget = tree.collectExpandedPaths()
+                .filter { it.path.lastOrNull()?.contains(dataSource) == true }
+                .singleOrNull()
+            currentTarget != null && currentTarget.path == target.path &&
+                withContext(OnDispatcher.EDT) {
+                    swingTree.getSelectionCount() == 1 && swingTree.getLeadSelectionRow() == currentTarget.row
+                }
         }
         return tree
     }
