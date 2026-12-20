@@ -1849,16 +1849,21 @@ class ZMyBatisSharedPostgreSqlE2ETest {
 
     private fun Driver.selectUniqueFixtureDataSource(dataSource: String): JTreeUiComponent {
         ideFrame { invokeAction("ActivateDatabaseToolWindow", now = false) }
+        fun isFixtureRoot(path: List<String>): Boolean {
+            val label = path.singleOrNull() ?: return false
+            return label == dataSource || label.substringBefore("  ") == dataSource
+        }
         val (tree, target) = waitFor(
             message = "unique fixture datasource tree row for $dataSource",
             timeout = 30.seconds,
             getter = {
-                ui.xx("//div[contains(@classhierarchy, 'javax.swing.JTree')]", JTreeUiComponent::class.java)
-                    .list().filter { it.component.isShowing() }.flatMap { tree ->
-                        tree.collectExpandedPaths()
-                            .filter { it.path.lastOrNull()?.contains(dataSource) == true }
-                            .map { tree to it }
-                    }
+                // Services also renders a datasource node for an open console.
+                // Only Database Tools' own explorer can open the fixture's query console here.
+                ui.xx(JTreeUiComponent::class.java) {
+                    byType("com.intellij.database.view.DatabaseViewTreeComponent")
+                }.list().filter { it.component.isShowing() }.flatMap { tree ->
+                    tree.collectExpandedPaths().filter { isFixtureRoot(it.path) }.map { tree to it }
+                }
             },
             checker = { it.size == 1 },
         ).single()
@@ -1868,9 +1873,9 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         // Instead, reconcile the sole Swing selection with the current row for the exact path.
         waitFor("fixture datasource tree selects the exact path for $dataSource", timeout = 15.seconds) {
             val currentTarget = tree.collectExpandedPaths()
-                .filter { it.path.lastOrNull()?.contains(dataSource) == true }
+                .filter { isFixtureRoot(it.path) }
                 .singleOrNull()
-            currentTarget != null && currentTarget.path == target.path &&
+            currentTarget != null &&
                 withContext(OnDispatcher.EDT) {
                     swingTree.getSelectionCount() == 1 && swingTree.getLeadSelectionRow() == currentTarget.row
                 }
