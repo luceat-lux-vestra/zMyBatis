@@ -8,6 +8,7 @@ import com.intellij.driver.model.RemoteMouseButton
 import com.intellij.driver.sdk.Document
 import com.intellij.driver.sdk.FileEditorManager
 import com.intellij.driver.sdk.Project
+import com.intellij.driver.sdk.VirtualFile
 import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.openFile
 import com.intellij.driver.sdk.singleProject
@@ -55,7 +56,10 @@ private interface CustomerDatabaseSessionClientRemote
 @Remote("com.intellij.database.console.JdbcConsoleCore", plugin = "com.intellij.database/intellij.database.core.impl")
 private interface CustomerJdbcConsoleCoreRemote {
     fun isValid(): Boolean
+    fun getVirtualFile(): VirtualFile
 }
+
+private data class CustomerConsoleIdentity(val virtualFilePath: String, val jvmIdentity: Int)
 
 @Remote("com.intellij.openapi.fileEditor.FileDocumentManager")
 interface CustomerJourneyFileDocumentManager {
@@ -242,9 +246,9 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
 }
 
 private fun Driver.countValidCustomerJdbcConsoles(projectDir: Path): Int =
-    validCustomerJdbcConsoleIds(projectDir).size
+    validCustomerJdbcConsoleIdentities(projectDir).size
 
-private fun Driver.validCustomerJdbcConsoleIds(projectDir: Path): Set<String> = withContext(OnDispatcher.EDT) {
+private fun Driver.validCustomerJdbcConsoleIdentities(projectDir: Path): Set<CustomerConsoleIdentity> = withContext(OnDispatcher.EDT) {
     val project = singleProject()
     val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
     val source = facade.getDataSources().single()
@@ -257,9 +261,15 @@ private fun Driver.validCustomerJdbcConsoleIds(projectDir: Path): Set<String> = 
     utility(CustomerDatabaseSessionsRemote::class).getSessions(project, local)
         .flatMap { it.getClients().asList() }
         .filter { (it as RefWrapper).getRef().className() == JDBC_CONSOLE_CLASS }
-        .distinctBy { (it as RefWrapper).getRef().id() }
-        .filter { cast(it, CustomerJdbcConsoleCoreRemote::class).isValid() }
-        .mapTo(mutableSetOf()) { (it as RefWrapper).getRef().id() }
+        // Driver assigns a new transport handle on each read. Pair the stable
+        // virtual-file path with the actual console object's JVM identity instead.
+        .mapNotNullTo(mutableSetOf()) { client ->
+            val console = cast(client, CustomerJdbcConsoleCoreRemote::class)
+            if (!console.isValid()) null else CustomerConsoleIdentity(
+                cast(console.getVirtualFile(), VirtualFile::class).getPath(),
+                (client as RefWrapper).getRef().identityHashCode(),
+            )
+        }
 }
 
 /**
@@ -343,8 +353,8 @@ internal fun writeNestedXmlInputJourneyMapper(projectDir: Path) {
 }
 
 internal fun Driver.executeNestedXmlInputJourney(projectDir: Path) {
-    val originalIds = validCustomerJdbcConsoleIds(projectDir)
-    assertEquals(1, originalIds.size, "the preceding cold mapper owns the only eligible console")
+    val originalIdentities = validCustomerJdbcConsoleIdentities(projectDir)
+    assertEquals(1, originalIdentities.size, "the preceding cold mapper owns the only eligible console")
     val mapperPath = projectDir.resolve(NESTED_XML_MAPPER)
     val before = Files.readString(mapperPath)
     openFile(NESTED_XML_MAPPER)
@@ -378,7 +388,7 @@ internal fun Driver.executeNestedXmlInputJourney(projectDir: Path) {
         }
         assertFalse(customerFailureVisible(), "M18 needs a native result, not a refusal")
         assertEquals(1, exactCustomerGridCount(listOf(expected)))
-        assertEquals(originalIds, validCustomerJdbcConsoleIds(projectDir), "M18 must reuse the live console")
+        assertEquals(originalIdentities, validCustomerJdbcConsoleIdentities(projectDir), "M18 must reuse the live console")
         val manager = service(FileEditorManager::class, singleProject())
         val selected = checkNotNull(manager.getSelectedTextEditor())
         assertEquals(mapperPath.toString(), selected.getVirtualFile().getPath())
