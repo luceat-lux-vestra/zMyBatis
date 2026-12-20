@@ -1780,9 +1780,9 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         val manager = service(FileEditorManager::class, project)
         val previouslyOpen = manager.getOpenFiles().map { it.getPath() }.toSet()
         val tree = selectUniqueFixtureDataSource(POSTGRES_E2E_DATA_SOURCE_NAME)
-        tree.keyboard { key(KeyEvent.VK_F4) }
+        invokeAction("Jdbc.OpenConsole.New", now = false, component = tree.component)
         val selectedPath = waitFor(
-            message = "Database Tools opens a blank console solely for reading history",
+            message = "Database Tools opens a new blank console solely for reading history",
             timeout = 30.seconds,
             getter = { manager.getSelectedTextEditor() },
             checker = {
