@@ -1,5 +1,15 @@
 package com.algorist.zMyBatis.mybatis
 
+import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
+import com.algorist.zMyBatis.core.execution.ExecutionTargetId
+import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
+import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
+import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
+import com.algorist.zMyBatis.core.execution.ResolvedExecutionTarget
+import com.algorist.zMyBatis.core.execution.StableDataSourceId
+import com.algorist.zMyBatis.core.materialization.NativeExecutionPlanMaterializer
+import com.algorist.zMyBatis.core.materialization.PreparedPlanSqlMaterializationResult
+import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
 import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
 import com.algorist.zMyBatis.core.input.InputEnvironment
 import com.algorist.zMyBatis.core.input.InputEnvironmentResult
@@ -205,6 +215,49 @@ class P2CallerAuthorityParityTest {
         assertEquals(requirement.id, execution.rawInterpolations.single().requirementId)
         assertEquals(source.sourceGraph.rootStatement.id, execution.statementId)
         assertEquals(source.sourceRevisions, execution.sourceRevisions)
+    }
+
+    @Test
+    fun xmlOnlyNestedValuesWithExplicitBigintPreserveStockNumericBinding() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT #{test,jdbcType=BIGINT}::BIGINT AS result_value
+                    <if test="user.id == 1">, 1::BIGINT AS user_match</if>
+                    <if test="cust.name == 'test'">, 1::BIGINT AS customer_match</if>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val requirement = contract.requirements.single()
+        val databaseId = MyBatisDatabaseId("PostgreSQL")
+        val target = ResolvedExecutionTarget(
+            ExecutionTargetDescriptor(ExecutionTargetId(StableDataSourceId("fixture"), ExplicitSchemaIdentity("public")), null),
+            databaseId,
+        )
+        for (testValue in listOf(42L, 43L)) {
+            val matched = testValue == 42L
+            val input = InputValue.ObjectValue(
+                mapOf(
+                    "test" to integer(testValue),
+                    "user" to InputValue.ObjectValue(mapOf("id" to integer(if (matched) 1 else 2))),
+                    "cust" to InputValue.ObjectValue(mapOf("name" to InputValue.Text(if (matched) "test" else "different"))),
+                ),
+            )
+            val request = (MyBatisPreparationRequest.create(source, contract, environment(contract, listOf(requirement.id to input)), databaseId)
+                as PreparationRequestResult.Ready).request
+            val prepared = xmlSuccess(request)
+            val binding = prepared.orderedBindings.single()
+            assertEquals("java.math.BigInteger", binding.metadata.mappingJavaTypeIdentity)
+            assertEquals("org.apache.ibatis.type.BigIntegerTypeHandler", binding.metadata.typeHandlerIdentity)
+            assertEquals("BIGINT", binding.metadata.effectiveJdbcTypeIdentity)
+            val plan = (PreparedExecutionPlanner.freeze(prepared, target) as PreparedExecutionPlanResult.Ready).plan
+            val result = NativeExecutionPlanMaterializer.materialize(plan)
+            assertTrue("M18 native SQL expected; got $result", result is PreparedPlanSqlMaterializationResult.Ready)
+            val sql = normalizeSql((result as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql)
+            val addons = if (matched) " , 1::BIGINT AS user_match , 1::BIGINT AS customer_match" else ""
+            assertEquals("SELECT CAST('$testValue' AS numeric)::BIGINT AS result_value$addons", sql)
+        }
     }
 
     @Test

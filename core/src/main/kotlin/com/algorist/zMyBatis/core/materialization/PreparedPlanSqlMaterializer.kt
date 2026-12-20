@@ -198,6 +198,21 @@ private object PostgreSqlPreparedPlanSqlMaterializer {
         jdbcType: String,
         value: BigInteger,
     ): BindingRenderResult {
+        // For an untyped XML scalar explicitly mapped as BIGINT, stock MyBatis'
+        // BigIntegerTypeHandler uses setBigDecimal, so PostgreSQL sees numeric
+        // independently of any cast in the original statement. Keep this narrow
+        // bridge within BIGINT bounds and leave all other handler/type pairs closed.
+        if (
+            jdbcType == "BIGINT" && binding.metadata.jdbcTypeIdentity == "BIGINT" &&
+            binding.metadata.mappingJavaTypeIdentity == "java.math.BigInteger" &&
+            binding.metadata.typeHandlerIdentity == "org.apache.ibatis.type.BigIntegerTypeHandler"
+        ) {
+            return if (value in LONG_MIN..LONG_MAX) {
+                BindingRenderResult.Ready("CAST('$value' AS numeric)")
+            } else {
+                BindingRenderResult.ValueUnsupported
+            }
+        }
         val spec = INTEGER_SPECS[jdbcType] ?: return BindingRenderResult.MetadataUnsupported
         if (!matchesStockBinding(binding, spec, jdbcType)) {
             return BindingRenderResult.MetadataUnsupported

@@ -550,6 +550,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         generatedMapperCount = writeLargeCrossDocumentMapperProject(largeProjectDir, largeZeroProbe, largeBoundProbe)
         assertEquals(258, generatedMapperCount, "large-project regression fixture must keep its bounded mapper scale stable")
         writeCustomerJourneyMapper(largeProjectDir)
+        writeNestedXmlInputJourneyMapper(largeProjectDir)
         fixture.start(tempDir, largeProjectDir) { projectDir ->
             writeDirectJavaProviderMapper(projectDir)
             writeCustomerJourneyMapper(projectDir)
@@ -1679,6 +1680,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             coldCustomers.advanceNames()
             executeColdCustomerJourney(largeProjectDir, coldCustomers)
             coldCustomerExecuted = true
+            executeNestedXmlInputJourney(largeProjectDir)
             rejectStaleResult("7007")
             rejectStaleResult("42")
             openFile("LargeProjectMapper.xml")

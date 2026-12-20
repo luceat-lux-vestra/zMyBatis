@@ -11,6 +11,7 @@ import com.intellij.driver.sdk.Project
 import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.openFile
 import com.intellij.driver.sdk.singleProject
+import com.intellij.driver.sdk.ui.components.UiComponent
 import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
 import com.intellij.driver.sdk.ui.components.elements.button
 import com.intellij.driver.sdk.ui.components.elements.dialog
@@ -19,18 +20,21 @@ import com.intellij.driver.sdk.ui.components.elements.list
 import com.intellij.driver.sdk.ui.components.elements.popup
 import com.intellij.driver.sdk.ui.components.elements.popupMenu
 import com.intellij.driver.sdk.ui.components.elements.popups
+import com.intellij.driver.sdk.ui.components.elements.textField
 import com.intellij.driver.sdk.ui.components.elements.waitForNoOpenedDialogs
 import com.intellij.driver.sdk.ui.ui
 import com.intellij.driver.sdk.waitFor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 private const val CUSTOMER_MAPPER = "CustomerMapper.xml"
+private const val NESTED_XML_MAPPER = "XmlOnlyInputValidationMapper.xml"
 private const val CUSTOMER_SQL = "SELECT * FROM customers"
 private const val CUSTOMER_PREVIEW = "zMyBatis — SQL Preview"
 private const val JDBC_CONSOLE_CLASS = "com.intellij.database.console.JdbcConsole"
@@ -237,7 +241,10 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
     execute(changed, selectTarget = false)
 }
 
-private fun Driver.countValidCustomerJdbcConsoles(projectDir: Path): Int = withContext(OnDispatcher.EDT) {
+private fun Driver.countValidCustomerJdbcConsoles(projectDir: Path): Int =
+    validCustomerJdbcConsoleIds(projectDir).size
+
+private fun Driver.validCustomerJdbcConsoleIds(projectDir: Path): Set<String> = withContext(OnDispatcher.EDT) {
     val project = singleProject()
     val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
     val source = facade.getDataSources().single()
@@ -251,7 +258,8 @@ private fun Driver.countValidCustomerJdbcConsoles(projectDir: Path): Int = withC
         .flatMap { it.getClients().asList() }
         .filter { (it as RefWrapper).getRef().className() == JDBC_CONSOLE_CLASS }
         .distinctBy { (it as RefWrapper).getRef().id() }
-        .count { cast(it, CustomerJdbcConsoleCoreRemote::class).isValid() }
+        .filter { cast(it, CustomerJdbcConsoleCoreRemote::class).isValid() }
+        .mapTo(mutableSetOf()) { (it as RefWrapper).getRef().id() }
 }
 
 /**
@@ -318,6 +326,87 @@ internal fun Driver.executeColdCustomerJourney(
         "cold customer execution must preserve source, revision, caret, selection, editor set and disk state",
     )
     println("ZMYBATIS_573_COLD_CUSTOMER native_grid_verified=true editor_preserved=true")
+}
+
+internal fun writeNestedXmlInputJourneyMapper(projectDir: Path) {
+    Files.writeString(projectDir.resolve(NESTED_XML_MAPPER), """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+        <mapper namespace="fixture.XmlOnlyInputValidationMapper">
+            <select id="findByIdJSON">
+                SELECT #{test,jdbcType=BIGINT}::BIGINT AS result_value
+                <if test="user.id == 1">, 1::BIGINT AS user_match</if>
+                <if test="cust.name == 'test'">, 1::BIGINT AS customer_match</if>
+            </select>
+        </mapper>
+    """.trimIndent())
+}
+
+internal fun Driver.executeNestedXmlInputJourney(projectDir: Path) {
+    val originalIds = validCustomerJdbcConsoleIds(projectDir)
+    assertEquals(1, originalIds.size, "the preceding cold mapper owns the only eligible console")
+    val mapperPath = projectDir.resolve(NESTED_XML_MAPPER)
+    val before = Files.readString(mapperPath)
+    openFile(NESTED_XML_MAPPER)
+    val editor = ui.codeEditorForFile(NESTED_XML_MAPPER)
+    val select = "SELECT #{test,jdbcType=BIGINT}"
+    fun execute(expected: List<String>, selectTarget: Boolean, fill: com.intellij.driver.sdk.ui.Finder.() -> Unit) {
+        assertEquals(0, exactCustomerGridCount(listOf(expected)), "a stale result cannot satisfy M18")
+        editor.clickOn(select)
+        editor.clickOn(select, RemoteMouseButton.RIGHT)
+        ui.popupMenu().findMenuItemByText("Execute (zMyBatis)").click()
+        if (selectTarget) {
+            val list = ui.popup().list()
+            list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+            list.setFocus()
+            list.keyboard { right() }
+            waitFor("M18 explicit public schema", timeout = 30.seconds) {
+                ui.popups().list().lastOrNull()?.hasText("public") == true
+            }
+            ui.popups().list().last().waitOneText("public").click()
+        }
+        ui.dialog(title = "Enter MyBatis Parameters") {
+            fill(this)
+            button("OK").click()
+        }
+        waitFor("M18 exact native result or refusal", timeout = 2.minutes) {
+            customerFailureVisible() || try {
+                exactCustomerGridCount(listOf(expected)) == 1
+            } catch (_: com.intellij.driver.sdk.WaitForException) {
+                false
+            }
+        }
+        assertFalse(customerFailureVisible(), "M18 needs a native result, not a refusal")
+        assertEquals(1, exactCustomerGridCount(listOf(expected)))
+        assertEquals(originalIds, validCustomerJdbcConsoleIds(projectDir), "M18 must reuse the live console")
+        val manager = service(FileEditorManager::class, singleProject())
+        val selected = checkNotNull(manager.getSelectedTextEditor())
+        assertEquals(mapperPath.toString(), selected.getVirtualFile().getPath())
+        assertEquals(before, selected.getDocument().getText())
+        assertEquals(before, Files.readString(mapperPath))
+    }
+    execute(listOf("42042", "1", "1"), selectTarget = true) {
+        for ((path, value) in listOf("test" to "42042", "user.id" to "1", "cust.name" to "test")) {
+            val field = textField { byAccessibleName(path) }
+            field.click()
+            field.keyboard { typeText(value) }
+        }
+    }
+    execute(listOf("43043"), selectTarget = false) {
+        val tabs = x(UiComponent::class.java) { byType("javax.swing.JTabbedPane") }
+        tabs.setFocus()
+        tabs.keyboard { right() }
+        val json = textArea()
+        waitFor("real M18 JSON editor is selected", timeout = 10.seconds) { json.component.isShowing() }
+        val template = json.text
+        assertTrue(listOf("\"test\"", "\"user\"", "\"id\"", "\"cust\"", "\"name\"").all(template::contains))
+        json.click()
+        json.keyboard {
+            hotKey(KeyEvent.VK_CONTROL, KeyEvent.VK_A)
+            typeText("""{"user":{"id":2},"cust":{"name":"different"},"test":43043}""")
+        }
+    }
+    println("ZMYBATIS_M18 fields_native=true json_native=true same_console=true editor_preserved=true")
 }
 
 /**
