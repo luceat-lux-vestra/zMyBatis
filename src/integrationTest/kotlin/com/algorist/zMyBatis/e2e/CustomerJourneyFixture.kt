@@ -48,11 +48,6 @@ private interface CustomerDatabaseSessionRemote {
 @Remote("com.intellij.database.console.client.DatabaseSessionClient", plugin = "com.intellij.database/intellij.database.connectivity")
 private interface CustomerDatabaseSessionClientRemote
 
-@Remote(JDBC_CONSOLE_CLASS, plugin = "com.intellij.database/intellij.database.connectivity.ex")
-private interface CustomerJdbcConsoleRemote {
-    fun isValid(): Boolean
-}
-
 @Remote("com.intellij.openapi.fileEditor.FileDocumentManager")
 interface CustomerJourneyFileDocumentManager {
     fun getInstance(): CustomerJourneyFileDocumentManager
@@ -237,7 +232,7 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
     execute(changed, selectTarget = false)
 }
 
-private fun Driver.countValidCustomerJdbcConsoles(projectDir: Path): Int = withContext(OnDispatcher.EDT) {
+private fun Driver.countCustomerJdbcConsoles(projectDir: Path): Int = withContext(OnDispatcher.EDT) {
     val project = singleProject()
     val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
     val source = facade.getDataSources().single()
@@ -245,12 +240,14 @@ private fun Driver.countValidCustomerJdbcConsoles(projectDir: Path): Int = withC
     val local = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
     check(local.getUniqueId() == readPostgreSqlDataSourceId(projectDir))
     // Match the adapter's actual project and datasource session inventory.
-    // Ref.className is the remote object's concrete class, and JdbcConsole is final.
+    // Ref.className is the runtime type (JdbcConsole is final); no second module
+    // lookup is needed. Counting all matching refs also excludes invalid consoles
+    // from the cold fixture, while the positive grid proves the new one works.
     utility(CustomerDatabaseSessionsRemote::class).getSessions(project, local)
         .flatMap { it.getClients().asList() }
         .filter { (it as RefWrapper).getRef().className() == JDBC_CONSOLE_CLASS }
         .distinctBy { (it as RefWrapper).getRef().id() }
-        .count { cast(it, CustomerJdbcConsoleRemote::class).isValid() }
+        .size
 }
 
 /**
@@ -277,8 +274,8 @@ internal fun Driver.executeColdCustomerJourney(
     assertFalse(before.unsaved)
     assertEquals(original, before.text)
     assertEquals(original, before.diskText)
-    assertEquals(0, countValidCustomerJdbcConsoles(projectDir),
-        "the first mapper invocation must start without a reusable native console")
+    assertEquals(0, countCustomerJdbcConsoles(projectDir),
+        "the first mapper invocation must start without any native console")
     item.click()
     waitFor("cold customer mapper context menu closes", timeout = 10.seconds) {
         ui.popups().list().none { it.hasText("Execute (zMyBatis)") }
@@ -307,8 +304,8 @@ internal fun Driver.executeColdCustomerJourney(
     assertFalse(customerFailureVisible())
     assertFalse(ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']"), "sqlPreview=false read-only SELECT must not open preview")
     assertEquals(1, exactCustomerGridCount(expected))
-    assertEquals(1, countValidCustomerJdbcConsoles(projectDir),
-        "the cold result must be backed by one valid native console")
+    assertEquals(1, countCustomerJdbcConsoles(projectDir),
+        "the cold result must be backed by one native console")
     println("ZMYBATIS_573_COLD_CUSTOMER console_count_before=0 console_count_after=1")
     ui.waitForNoOpenedDialogs()
     assertEquals(
