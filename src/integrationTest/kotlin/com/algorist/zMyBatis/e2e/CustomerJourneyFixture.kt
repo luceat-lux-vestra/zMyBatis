@@ -7,6 +7,7 @@ import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.model.RemoteMouseButton
 import com.intellij.driver.sdk.Document
 import com.intellij.driver.sdk.FileEditorManager
+import com.intellij.driver.sdk.Project
 import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.openFile
 import com.intellij.driver.sdk.singleProject
@@ -32,6 +33,25 @@ import kotlin.time.Duration.Companion.seconds
 private const val CUSTOMER_MAPPER = "CustomerMapper.xml"
 private const val CUSTOMER_SQL = "SELECT * FROM customers"
 private const val CUSTOMER_PREVIEW = "zMyBatis — SQL Preview"
+private const val JDBC_CONSOLE_CLASS = "com.intellij.database.console.JdbcConsole"
+
+@Remote("com.intellij.database.console.session.DatabaseSessionManager", plugin = "com.intellij.database/intellij.database.connectivity")
+private interface CustomerDatabaseSessionsRemote {
+    fun getSessions(project: Project, dataSource: FixtureLocalDataSource): List<CustomerDatabaseSessionRemote>
+}
+
+@Remote("com.intellij.database.console.session.DatabaseSession", plugin = "com.intellij.database/intellij.database.connectivity")
+private interface CustomerDatabaseSessionRemote {
+    fun getClients(): Array<CustomerDatabaseSessionClientRemote>
+}
+
+@Remote("com.intellij.database.console.client.DatabaseSessionClient", plugin = "com.intellij.database/intellij.database.connectivity")
+private interface CustomerDatabaseSessionClientRemote
+
+@Remote(JDBC_CONSOLE_CLASS, plugin = "com.intellij.database/intellij.database.connectivity.ex")
+private interface CustomerJdbcConsoleRemote {
+    fun isValid(): Boolean
+}
 
 @Remote("com.intellij.openapi.fileEditor.FileDocumentManager")
 interface CustomerJourneyFileDocumentManager {
@@ -217,6 +237,22 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
     execute(changed, selectTarget = false)
 }
 
+private fun Driver.countValidCustomerJdbcConsoles(projectDir: Path): Int = withContext(OnDispatcher.EDT) {
+    val project = singleProject()
+    val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
+    val source = facade.getDataSources().single()
+    check(source.getName() == POSTGRES_E2E_DATA_SOURCE_NAME)
+    val local = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
+    check(local.getUniqueId() == readPostgreSqlDataSourceId(projectDir))
+    // Match the adapter's actual project and datasource session inventory.
+    // Ref.className is the remote object's concrete class, and JdbcConsole is final.
+    utility(CustomerDatabaseSessionsRemote::class).getSessions(project, local)
+        .flatMap { it.getClients().asList() }
+        .filter { (it as RefWrapper).getRef().className() == JDBC_CONSOLE_CLASS }
+        .distinctBy { (it as RefWrapper).getRef().id() }
+        .count { cast(it, CustomerJdbcConsoleRemote::class).isValid() }
+}
+
 /**
  * Cold zero-console invocation on a freshly provisioned project datasource with sqlPreview=false.
  * Verifies the exact reported resultMap-bearing zero-binding SELECT reaches the visible native
@@ -241,6 +277,8 @@ internal fun Driver.executeColdCustomerJourney(
     assertFalse(before.unsaved)
     assertEquals(original, before.text)
     assertEquals(original, before.diskText)
+    assertEquals(0, countValidCustomerJdbcConsoles(projectDir),
+        "the first mapper invocation must start without a reusable native console")
     item.click()
     waitFor("cold customer mapper context menu closes", timeout = 10.seconds) {
         ui.popups().list().none { it.hasText("Execute (zMyBatis)") }
@@ -269,6 +307,9 @@ internal fun Driver.executeColdCustomerJourney(
     assertFalse(customerFailureVisible())
     assertFalse(ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']"), "sqlPreview=false read-only SELECT must not open preview")
     assertEquals(1, exactCustomerGridCount(expected))
+    assertEquals(1, countValidCustomerJdbcConsoles(projectDir),
+        "the cold result must be backed by one valid native console")
+    println("ZMYBATIS_573_COLD_CUSTOMER console_count_before=0 console_count_after=1")
     ui.waitForNoOpenedDialogs()
     assertEquals(
         before,
