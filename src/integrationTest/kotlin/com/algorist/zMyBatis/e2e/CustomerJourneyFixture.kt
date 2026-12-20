@@ -387,7 +387,7 @@ internal fun Driver.executeNestedXmlInputJourney(projectDir: Path) {
     }
     execute(listOf("42042", "1", "1"), selectTarget = true) {
         for ((path, value) in listOf("test" to "42042", "user.id" to "1", "cust.name" to "test")) {
-            val field = textField { byAccessibleName(path) }
+            val field = textField { byType("javax.swing.JTextField") and byAccessibleName(path) }
             field.click()
             field.keyboard { typeText(value) }
         }
