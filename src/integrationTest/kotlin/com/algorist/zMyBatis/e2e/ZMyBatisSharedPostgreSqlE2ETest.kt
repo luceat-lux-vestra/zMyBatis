@@ -1766,7 +1766,101 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 "large-project bound execution must remain on the native Database Tools result path",
             )
             ui.waitForNoOpenedDialogs()
+            assertColdCustomerInNativeQueryHistory()
         }
+    }
+
+    /**
+     * After all normal result/editor checks, consult Database Tools' history
+     * dialog for the only datasource in this fresh project. The warm journey
+     * used a different datasource UUID. Merely opening a blank query console
+     * here does not execute or paste SQL, so it cannot create the asserted row.
+     */
+    @Suppress("OPT_IN_USAGE")
+    private fun Driver.assertColdCustomerInNativeQueryHistory() {
+        val project = singleProject()
+        val source = utility(FixtureDbPsiFacadeUtility::class).getInstance(project).getDataSources().single()
+        assertEquals(POSTGRES_E2E_DATA_SOURCE_NAME, source.getName())
+        val delegate = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
+        assertEquals(readPostgreSqlDataSourceId(largeProjectDir), delegate.getUniqueId())
+        val manager = service(FileEditorManager::class, project)
+        val previouslyOpen = manager.getOpenFiles().map { it.getPath() }.toSet()
+        ideFrame { invokeAction("ActivateDatabaseToolWindow", now = false) }
+        val (tree, row) = waitFor(
+            message = "unique cold datasource tree row for native history",
+            timeout = 30.seconds,
+            getter = {
+                ui.xx("//div[contains(@classhierarchy, 'javax.swing.JTree')]", JTreeUiComponent::class.java)
+                    .list().flatMap { tree ->
+                        tree.collectExpandedPaths().filter {
+                            it.path.lastOrNull()?.contains(POSTGRES_E2E_DATA_SOURCE_NAME) == true
+                        }.map { tree to it.row }
+                    }
+            },
+            checker = { it.size == 1 },
+        ).single()
+        tree.clickRow(row)
+        assertTrue(tree.collectSelectedPaths().single().path.last().contains(POSTGRES_E2E_DATA_SOURCE_NAME))
+        tree.keyboard { key(KeyEvent.VK_F4) }
+        val selectedPath = waitFor(
+            message = "Database Tools opens a blank console solely for reading history",
+            timeout = 30.seconds,
+            getter = { manager.getSelectedTextEditor() },
+            checker = {
+                it != null && it.getVirtualFile().getPath() !in previouslyOpen &&
+                    it.getDocument().getText().isBlank()
+            },
+        )!!.getVirtualFile().getPath()
+        val editor = waitFor(
+            message = "unique UI editor for the selected blank history console",
+            timeout = 30.seconds,
+            getter = {
+                ui.xx("//div[@class='EditorTabs']//div[@class='EditorComponentImpl']", JEditorUiComponent::class.java)
+                    .list().filter { it.editor.getVirtualFile().getPath() == selectedPath }
+            },
+            checker = { it.size == 1 },
+        ).single()
+        editor.click()
+        invokeAction("Console.Jdbc.BrowseHistory", now = false, component = editor.component)
+        val historyTitle = "$POSTGRES_E2E_DATA_SOURCE_NAME Query History"
+        waitFor("native history opens for the exact datasource", timeout = 15.seconds) {
+            ui.isDialogOpened("//div[@title='$historyTitle']")
+        }
+        ui.dialog(title = historyTitle) {
+            val history = list()
+            val count = history.items.size
+            // The chooser wraps the SQL in a private JList item and may
+            // truncate its rendered label. Only its read-only editor preview
+            // exposes the complete selected native entry.
+            assertTrue(count in 1..12, "unexpected history size for the fresh fixture datasource")
+            val sql = "SELECT * FROM customers"
+            val found = (0 until count).any { index ->
+                history.selectItemAtIndex(index)
+                try {
+                    waitFor("whole SQL in the native history preview", timeout = 1.seconds) {
+                        val entry = xx("//div[@class='EditorComponentImpl']", JEditorUiComponent::class.java)
+                            .list().singleOrNull()?.text ?: return@waitFor false
+                        val lines = entry.trim().lines()
+                        val header = lines.first()
+                        val body = if (lines.size == 2 && header.startsWith(";-- ") && header.endsWith("--")) {
+                            lines.last()
+                        } else {
+                            entry
+                        }
+                        body.trim().removeSuffix(";").trimEnd() == sql
+                    }
+                    true
+                } catch (_: WaitForException) {
+                    false
+                }
+            }
+            assertTrue(found, "the exact cold statement must appear in Database Tools Query History")
+            button("Close").click()
+        }
+        assertTrue(manager.getSelectedTextEditor()?.getDocument()?.getText()?.isBlank() == true,
+            "reading history must not paste or dispatch the selected statement")
+        ui.waitForNoOpenedDialogs()
+        println("ZMYBATIS_573_COLD_CUSTOMER native_query_history_ui_verified=true")
     }
 
     @AfterAll
