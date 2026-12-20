@@ -1542,22 +1542,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         val project = singleProject()
         val manager = service(FileEditorManager::class, project)
         val previouslyOpen = manager.getOpenFiles().map { it.getPath() }.toSet()
-        ideFrame { invokeAction("ActivateDatabaseToolWindow", now = false) }
-        val (tree, row) = waitFor(
-            message = "unique stock datasource tree row",
-            timeout = 30.seconds,
-            getter = {
-                ui.xx("//div[contains(@classhierarchy, 'javax.swing.JTree')]", JTreeUiComponent::class.java)
-                    .list().flatMap { tree ->
-                        tree.collectExpandedPaths().filter { it.path.lastOrNull()?.contains(dataSource) == true }
-                            .map { tree to it.row }
-                    }
-            },
-            checker = { it.size == 1 },
-        ).single()
-        tree.clickRow(row)
-        assertTrue(tree.collectSelectedPaths().single().path.last().contains(dataSource),
-            "selected tree row must be the unique stock datasource")
+        val tree = selectUniqueFixtureDataSource(dataSource)
         tree.keyboard { key(KeyEvent.VK_F4) }
         val selectedPath = waitFor(
             message = "stock query console opens a distinct blank editor",
@@ -1785,22 +1770,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         assertEquals(readPostgreSqlDataSourceId(largeProjectDir), delegate.getUniqueId())
         val manager = service(FileEditorManager::class, project)
         val previouslyOpen = manager.getOpenFiles().map { it.getPath() }.toSet()
-        ideFrame { invokeAction("ActivateDatabaseToolWindow", now = false) }
-        val (tree, row) = waitFor(
-            message = "unique cold datasource tree row for native history",
-            timeout = 30.seconds,
-            getter = {
-                ui.xx("//div[contains(@classhierarchy, 'javax.swing.JTree')]", JTreeUiComponent::class.java)
-                    .list().flatMap { tree ->
-                        tree.collectExpandedPaths().filter {
-                            it.path.lastOrNull()?.contains(POSTGRES_E2E_DATA_SOURCE_NAME) == true
-                        }.map { tree to it.row }
-                    }
-            },
-            checker = { it.size == 1 },
-        ).single()
-        tree.clickRow(row)
-        assertTrue(tree.collectSelectedPaths().single().path.last().contains(POSTGRES_E2E_DATA_SOURCE_NAME))
+        val tree = selectUniqueFixtureDataSource(POSTGRES_E2E_DATA_SOURCE_NAME)
         tree.keyboard { key(KeyEvent.VK_F4) }
         val selectedPath = waitFor(
             message = "Database Tools opens a blank console solely for reading history",
@@ -1868,6 +1838,30 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         assertTrue(checkNotNull(selectedConsole).getDocument().getText().isBlank(),
             "reading history must not paste the selected statement into the console")
         println("ZMYBATIS_573_COLD_CUSTOMER native_query_history_ui_verified=true")
+    }
+
+    private fun Driver.selectUniqueFixtureDataSource(dataSource: String): JTreeUiComponent {
+        ideFrame { invokeAction("ActivateDatabaseToolWindow", now = false) }
+        val (tree, target) = waitFor(
+            message = "unique fixture datasource tree row for $dataSource",
+            timeout = 30.seconds,
+            getter = {
+                ui.xx("//div[contains(@classhierarchy, 'javax.swing.JTree')]", JTreeUiComponent::class.java)
+                    .list().flatMap { tree ->
+                        tree.collectExpandedPaths()
+                            .filter { it.path.lastOrNull()?.contains(dataSource) == true }
+                            .map { tree to it }
+                    }
+            },
+            checker = { it.size == 1 },
+        ).single()
+        tree.clickRow(target.row)
+        // The Driver SDK click and the remote Swing selection update can race.
+        // Do not press F4 until the full, uniquely discovered path is the only selection.
+        waitFor("fixture datasource tree selects the exact path for $dataSource", timeout = 15.seconds) {
+            tree.collectSelectedPaths().singleOrNull()?.path == target.path
+        }
+        return tree
     }
 
     @AfterAll
