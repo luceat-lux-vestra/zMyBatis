@@ -357,6 +357,35 @@ class P2CallerAuthorityParityTest {
         assertTrue(execution.rawInterpolations.isEmpty())
     }
 
+    @Test
+    fun includeSelectorNameDoesNotHideTheSameNamedRuntimeBoundParameter() {
+        val source = xmlSource(
+            body = """
+                <sql id="value">#{picked,jdbcType=BIGINT}</sql>
+                <sql id="forward"><include refid="${rawOpen}picked}"/></sql>
+                <select id="find">
+                    SELECT <include refid="forward"><property name="picked" value="value"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertEquals(1, contract.requirements.size)
+        val input = contract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
+        val environment = environment(
+            contract,
+            listOf(input.id to InputValue.ObjectValue(mapOf("picked" to integer(42)))),
+        )
+
+        val execution = xmlSuccess(request(source, contract, environment))
+
+        assertEquals("SELECT ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("picked"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(integer(42)), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
     private fun collectionCase(
         methodName: String,
         declaredType: String,
