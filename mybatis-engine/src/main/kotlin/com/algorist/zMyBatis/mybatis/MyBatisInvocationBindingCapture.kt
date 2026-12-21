@@ -12,6 +12,7 @@ import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparedBinding
 import com.algorist.zMyBatis.core.preparation.PreparedBindingMetadata
 import com.algorist.zMyBatis.core.preparation.PreparedBindingOrigin
+import java.math.BigInteger
 
 /**
  * Captures stock MyBatis parameter mappings without syntax-specific foreach/bind admission.
@@ -139,10 +140,10 @@ internal object MyBatisInvocationBindingCapture {
                 )
             }
 
-            // The BIGINT bridge normalizes numeric values to IntegerValue. Reject this
-            // incompatible stock handler/value pair while the runtime class is still known.
+            // The stock handler accepts only BigInteger for non-null values. Check the
+            // BIGINT bridge before core conversion erases the runtime value's original type.
             if (
-                runtimeValue is Long && mapping.jdbcTypeIdentity == "BIGINT" &&
+                runtimeValue != null && runtimeValue !is BigInteger && mapping.jdbcTypeIdentity == "BIGINT" &&
                 mapping.mappingJavaTypeIdentity == "java.math.BigInteger" &&
                 typeHandlerName == "org.apache.ibatis.type.BigIntegerTypeHandler"
             ) {

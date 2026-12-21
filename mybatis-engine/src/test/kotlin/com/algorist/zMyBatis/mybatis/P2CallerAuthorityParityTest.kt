@@ -298,6 +298,47 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun explicitBigIntegerHandlerRequiresBigIntegerRuntimeForBigint() {
+        val databaseId = MyBatisDatabaseId("PostgreSQL")
+        val target = ResolvedExecutionTarget(
+            ExecutionTargetDescriptor(ExecutionTargetId(StableDataSourceId("fixture"), ExplicitSchemaIdentity("public")), null),
+            databaseId,
+        )
+        fun prepare(runtimeType: String, options: String, value: Long = 42): PreparationResult {
+            val source = xmlSource(
+                body = """<select id="find">SELECT #{amount,$options} <if test="amount != null">AS value</if></select>""",
+                mapperParameters = listOf(parameter(0, "amount", runtimeType, null)),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val input = environment(contract, listOf(contract.requirements.single().id to integer(value)))
+            val request = (MyBatisPreparationRequest.create(source, contract, input, databaseId)
+                as PreparationRequestResult.Ready).request
+            return XmlMapperPreparationEngine.prepare(request)
+        }
+
+        val explicit = "javaType=java.math.BigInteger,jdbcType=BIGINT"
+        val rejectedTypes = listOf("java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long")
+        rejectedTypes.forEach { runtimeType ->
+            val rejected = prepare(runtimeType, explicit)
+            assertTrue("Expected $runtimeType to be incompatible with the stock BigInteger handler", rejected is PreparationResult.Failed)
+            val failure = (rejected as PreparationResult.Failed).failure
+            assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, failure.kind)
+            assertEquals("amount", failure.bindingProperty)
+            assertEquals(runtimeType, failure.diagnosticType)
+
+            val inferred = prepare(runtimeType, "jdbcType=BIGINT") as PreparationResult.Success
+            assertEquals(runtimeType, inferred.execution.orderedBindings.single().metadata.mappingJavaTypeIdentity)
+        }
+
+        listOf(Long.MIN_VALUE, Long.MAX_VALUE).forEach { boundary ->
+            val accepted = prepare("java.math.BigInteger", explicit, boundary) as PreparationResult.Success
+            val plan = (PreparedExecutionPlanner.freeze(accepted.execution, target) as PreparedExecutionPlanResult.Ready).plan
+            val result = NativeExecutionPlanMaterializer.materialize(plan) as PreparedPlanSqlMaterializationResult.Ready
+            assertEquals("SELECT CAST('$boundary' AS numeric) AS value", normalizeSql(result.artifact.executionSql))
+        }
+    }
+
+    @Test
     fun xmlOnlyObjectContractCarriesCallerPathHintsWithoutPromotingMyBatisInternals() {
         val source = xmlSource(
             body = """
