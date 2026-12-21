@@ -139,6 +139,21 @@ internal object MyBatisInvocationBindingCapture {
                 )
             }
 
+            // The BIGINT bridge normalizes numeric values to IntegerValue. Reject this
+            // incompatible stock handler/value pair while the runtime class is still known.
+            if (
+                runtimeValue is Long && mapping.jdbcTypeIdentity == "BIGINT" &&
+                mapping.mappingJavaTypeIdentity == "java.math.BigInteger" &&
+                typeHandlerName == "org.apache.ibatis.type.BigIntegerTypeHandler"
+            ) {
+                return failed(
+                    PreparationFailureKind.UNSUPPORTED_BINDING_VALUE,
+                    VALUE_UNSUPPORTED,
+                    property,
+                    runtimeValue.javaClass.name,
+                )
+            }
+
             val alias = payload.aliasToRequirementId[rootProperty]?.let { requirementId ->
                 request.parameterContract.aliases.singleOrNull {
                     it.name == rootProperty && it.requirementId == requirementId

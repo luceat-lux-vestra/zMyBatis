@@ -21,6 +21,7 @@ import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.input.ParameterContract
 import com.algorist.zMyBatis.core.input.ProvidedInput
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
+import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationRequestResult
 import com.algorist.zMyBatis.core.preparation.PreparationResult
 import com.algorist.zMyBatis.core.preparation.PreparationSource
@@ -258,6 +259,42 @@ class P2CallerAuthorityParityTest {
             val addons = if (matched) " , 1::BIGINT AS user_match , 1::BIGINT AS customer_match" else ""
             assertEquals("SELECT CAST('$testValue' AS numeric)::BIGINT AS result_value$addons", sql)
         }
+    }
+
+    @Test
+    fun explicitBigIntegerHandlerRejectsGeneratedLongButInferredLongStillMaterializes() {
+        fun bindRequest(options: String): MyBatisPreparationRequest {
+            val source = xmlSource(
+                """
+                <select id="find">
+                    <bind name="amount" value="42L"/>
+                    SELECT #{amount,$options}
+                </select>
+                """.trimIndent(),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val databaseId = MyBatisDatabaseId("PostgreSQL")
+            return (MyBatisPreparationRequest.create(source, contract, environment(contract, emptyList()), databaseId)
+                as PreparationRequestResult.Ready).request
+        }
+
+        val rejected = XmlMapperPreparationEngine.prepare(bindRequest("javaType=java.math.BigInteger,jdbcType=BIGINT"))
+        assertTrue(rejected is PreparationResult.Failed)
+        val failure = (rejected as PreparationResult.Failed).failure
+        assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, failure.kind)
+        assertEquals("amount", failure.bindingProperty)
+        assertEquals("java.lang.Long", failure.diagnosticType)
+
+        val inferred = xmlSuccess(bindRequest("jdbcType=BIGINT"))
+        assertEquals("java.lang.Long", inferred.orderedBindings.single().metadata.mappingJavaTypeIdentity)
+        assertEquals("org.apache.ibatis.type.LongTypeHandler", inferred.orderedBindings.single().metadata.typeHandlerIdentity)
+        val target = ResolvedExecutionTarget(
+            ExecutionTargetDescriptor(ExecutionTargetId(StableDataSourceId("fixture"), ExplicitSchemaIdentity("public")), null),
+            MyBatisDatabaseId("PostgreSQL"),
+        )
+        val plan = (PreparedExecutionPlanner.freeze(inferred, target) as PreparedExecutionPlanResult.Ready).plan
+        val result = NativeExecutionPlanMaterializer.materialize(plan) as PreparedPlanSqlMaterializationResult.Ready
+        assertEquals("SELECT CAST('42' AS bigint)", normalizeSql(result.artifact.executionSql))
     }
 
     @Test
