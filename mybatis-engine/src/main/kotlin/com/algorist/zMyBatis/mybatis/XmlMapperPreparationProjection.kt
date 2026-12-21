@@ -6,6 +6,7 @@ import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
 import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
 import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.core.source.SourceRevision
+import com.algorist.zMyBatis.core.source.StaticXmlInclude
 import com.algorist.zMyBatis.core.source.StatementKind
 import com.algorist.zMyBatis.core.source.XmlStatementId
 import java.io.ByteArrayInputStream
@@ -43,7 +44,6 @@ internal object XmlMapperPreparationProjection {
     private const val XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>"
     private const val MAPPER_DOCTYPE =
         "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\" \"https://mybatis.org/dtd/mybatis-3-mapper.dtd\">"
-    private const val PROPERTY_PLACEHOLDER_OPEN = "$" + "{"
 
     private val statementElementNames = setOf("select", "insert", "update", "delete")
     private val safeMapperDoctype = Regex(
@@ -162,34 +162,61 @@ internal object XmlMapperPreparationProjection {
         }
 
         val selectedFragments = linkedMapOf<FragmentIdentity, FragmentCandidate>()
-        val queue = ArrayDeque<IncludeOwner>()
-        queue.add(IncludeOwner(rootMapper.namespace, projectedRoot))
+        val stack = ArrayDeque<IncludeFrame>()
+        val visited = mutableSetOf<IncludeVisit>()
+        val active = mutableSetOf<FragmentIdentity>()
+        var usesParameterizedRefid = false
+        stack.addLast(IncludeFrame(descendantIncludes(projectedRoot).iterator(), emptyMap()))
 
-        while (queue.isNotEmpty()) {
-            val owner = queue.removeFirst()
-            for (include in descendantIncludes(owner.element)) {
-                val refid = include.getAttribute("refid").trim()
-                if (refid.isEmpty() || PROPERTY_PLACEHOLDER_OPEN in refid) {
-                    return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+        while (stack.isNotEmpty()) {
+            val frame = stack.last()
+            if (!frame.includes.hasNext()) {
+                frame.visit?.let {
+                    active.remove(it.id)
+                    visited += it
                 }
-                val canonical = if ('.' in refid) {
-                    refid
-                } else {
-                    "${owner.namespace}.$refid"
-                }
-                val candidates = fragmentsByCanonicalName[canonical].orEmpty()
-                val selected = selectFragmentVariant(candidates, effectiveDatabaseId?.value)
-                    ?: return failed(PreparationFailureKind.MYBATIS_PARSE, ROOT_STATEMENT_MISSING)
-                val id = FragmentIdentity(
-                    selected.mapper.sourceFileId,
-                    selected.mapper.namespace,
-                    selected.element.getAttribute("id").trim(),
-                    selected.element.getAttribute("databaseId").trim().ifEmpty { null },
-                )
-                if (selectedFragments.putIfAbsent(id, selected) == null) {
-                    queue.add(IncludeOwner(selected.mapper.namespace, selected.element))
-                }
+                stack.removeLast()
+                continue
             }
+            val include = frame.includes.next()
+            val rawRefid = include.getAttribute("refid")
+            val refid = StaticXmlInclude.resolveRefid(rawRefid, frame.properties)
+                ?: return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+            val declarations = directChildren(include).filter { it.tagName == "property" }
+            if (declarations.any { !it.hasAttribute("name") || !it.hasAttribute("value") }) {
+                return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+            }
+            val properties = StaticXmlInclude.childProperties(
+                frame.properties,
+                declarations.map { it.getAttribute("name") to it.getAttribute("value") },
+            ) ?: return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+            usesParameterizedRefid = usesParameterizedRefid || StaticXmlInclude.hasProperty(rawRefid)
+            val canonical = StaticXmlInclude.qualify(rootMapper.namespace, refid)
+            val candidates = fragmentsByCanonicalName[canonical].orEmpty()
+            val selected = selectFragmentVariant(candidates, effectiveDatabaseId?.value)
+                ?: return failed(PreparationFailureKind.MYBATIS_PARSE, ROOT_STATEMENT_MISSING)
+            val id = FragmentIdentity(
+                selected.mapper.sourceFileId,
+                selected.mapper.namespace,
+                selected.element.getAttribute("id").trim(),
+                selected.element.getAttribute("databaseId").trim().ifEmpty { null },
+            )
+            if (id in active) {
+                return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+            }
+            selectedFragments.putIfAbsent(id, selected)
+            val visit = IncludeVisit(id, properties)
+            if (visit !in visited) {
+                active += id
+                stack.addLast(IncludeFrame(descendantIncludes(selected.element).iterator(), properties, visit))
+            }
+        }
+
+        // The new slice proves fragment selection, not property rewriting of SQL/bind/OGNL text.
+        if (usesParameterizedRefid &&
+            (hasNonSelectionProperty(projectedRoot) || selectedFragments.values.any { hasNonSelectionProperty(it.element) })
+        ) {
+            return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
         }
 
         val fragmentDocuments = selectedFragments.values
@@ -232,6 +259,32 @@ internal object XmlMapperPreparationProjection {
         val documents = fragmentDocuments + projectedRootDocument
         runtimeMappingFailure(documents)?.let { return Result.Failed(it) }
         return Result.Ready(documents)
+    }
+
+    private fun hasNonSelectionProperty(root: Element): Boolean {
+        val nodes = ArrayDeque<Node>()
+        nodes.add(root)
+        while (nodes.isNotEmpty()) {
+            val node = nodes.removeFirst()
+            if (node is Element) {
+                val attributes = node.attributes
+                for (index in 0 until attributes.length) {
+                    val attribute = attributes.item(index)
+                    if (!StaticXmlInclude.hasProperty(attribute.nodeValue.orEmpty())) continue
+                    val selector = node.tagName == "include" && attribute.nodeName == "refid"
+                    val forwarding = node.tagName == "property" && attribute.nodeName == "value" &&
+                        (node.parentNode as? Element)?.tagName == "include"
+                    if (!selector && !forwarding) return true
+                }
+            } else if ((node.nodeType == Node.TEXT_NODE || node.nodeType == Node.CDATA_SECTION_NODE) &&
+                StaticXmlInclude.hasProperty(node.nodeValue.orEmpty())
+            ) {
+                return true
+            }
+            val children = node.childNodes
+            for (index in 0 until children.length) nodes.add(children.item(index))
+        }
+        return false
     }
 
     private fun runtimeMappingFailure(
@@ -439,8 +492,14 @@ internal object XmlMapperPreparationProjection {
         val databaseId: String?,
     )
 
-    private data class IncludeOwner(
-        val namespace: String,
-        val element: Element,
+    private data class IncludeFrame(
+        val includes: Iterator<Element>,
+        val properties: Map<String, String>,
+        val visit: IncludeVisit? = null,
+    )
+
+    private data class IncludeVisit(
+        val id: FragmentIdentity,
+        val properties: Map<String, String>,
     )
 }

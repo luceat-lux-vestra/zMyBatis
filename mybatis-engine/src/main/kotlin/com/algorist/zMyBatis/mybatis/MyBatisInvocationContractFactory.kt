@@ -24,6 +24,7 @@ import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
 import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.core.source.SourceRevision
 import com.algorist.zMyBatis.core.source.StatementId
+import com.algorist.zMyBatis.core.source.StaticXmlInclude
 import com.algorist.zMyBatis.core.source.XmlStatementId
 import java.io.ByteArrayInputStream
 import java.io.StringReader
@@ -463,6 +464,8 @@ object MyBatisInvocationContractFactory {
             val scan = ScanState()
             inspectNode(
                 node = rootStatement,
+                rootNamespace = rootDocument.namespace,
+                selectorProperties = emptyMap(),
                 variables = emptyMap(),
                 fragments = fragments,
                 fragmentStack = linkedSetOf(),
@@ -478,6 +481,8 @@ object MyBatisInvocationContractFactory {
 
         private fun inspectNode(
             node: Node,
+            rootNamespace: String,
+            selectorProperties: Map<String, String>,
             variables: Map<String, String>,
             fragments: Map<String, FragmentRef>,
             fragmentStack: MutableSet<String>,
@@ -488,23 +493,31 @@ object MyBatisInvocationContractFactory {
                 is Element -> {
                     if (node.tagName == "property") return
                     if (node.tagName == "include") {
-                        val refid = substitute(node.getAttribute("refid"), variables)
-                        val fragment = fragments[qualifyRefid(node, refid, fragments)]
-                            ?: return
-                        if (!fragmentStack.add(refid)) return
+                        val refid = StaticXmlInclude.resolveRefid(
+                            node.getAttribute("refid"),
+                            selectorProperties,
+                        ) ?: return
+                        val canonical = StaticXmlInclude.qualify(rootNamespace, refid)
+                        val fragment = fragments[canonical] ?: return
+                        val declarations = directChildren(node).filter { it.tagName == "property" }
+                        val childSelectors = StaticXmlInclude.childProperties(
+                            selectorProperties,
+                            declarations.map { it.getAttribute("name") to it.getAttribute("value") },
+                        ) ?: return
+                        if (!fragmentStack.add(canonical)) return
 
                         val childVariables = LinkedHashMap(variables)
-                        directChildren(node)
-                            .filter { it.tagName == "property" }
-                            .forEach { property ->
-                                val name = property.getAttribute("name").trim()
-                                val value = substitute(property.getAttribute("value"), variables)
-                                if (name.isNotEmpty()) childVariables[name] = value
-                            }
+                        declarations.forEach { property ->
+                            val name = property.getAttribute("name").trim()
+                            val value = substitute(property.getAttribute("value"), variables)
+                            if (name.isNotEmpty()) childVariables[name] = value
+                        }
                         val fragmentSource = fragment.document.sourceEvidence()
                         fragment.element.childNodes.forEachNode { child ->
                             inspectNode(
                                 child,
+                                rootNamespace,
+                                childSelectors,
                                 childVariables,
                                 fragments,
                                 fragmentStack,
@@ -512,7 +525,7 @@ object MyBatisInvocationContractFactory {
                                 scan,
                             )
                         }
-                        fragmentStack.remove(refid)
+                        fragmentStack.remove(canonical)
                         return
                     }
 
@@ -566,7 +579,9 @@ object MyBatisInvocationContractFactory {
                         inspectText(attribute.nodeValue.orEmpty(), variables, scan, source)
                     }
                     node.childNodes.forEachNode { child ->
-                        inspectNode(child, variables, fragments, fragmentStack, source, scan)
+                        inspectNode(
+                            child, rootNamespace, selectorProperties, variables, fragments, fragmentStack, source, scan,
+                        )
                     }
                 }
                 else -> inspectText(node.nodeValue.orEmpty(), variables, scan, source)
@@ -641,20 +656,6 @@ object MyBatisInvocationContractFactory {
             ).use(builder::parse)
             val namespace = document.documentElement.getAttribute("namespace").trim()
             return ParsedDocument(projected, namespace, document)
-        }
-
-        private fun qualifyRefid(
-            include: Element,
-            refid: String,
-            fragments: Map<String, FragmentRef>,
-        ): String {
-            if ('.' in refid) return refid
-            val mapper = generateSequence(include.parentNode) { it.parentNode }
-                .filterIsInstance<Element>()
-                .firstOrNull { it.tagName == "mapper" }
-            val namespace = mapper?.getAttribute("namespace")?.trim().orEmpty()
-            val qualified = "$namespace.$refid"
-            return if (qualified in fragments) qualified else refid
         }
 
         private fun substitute(

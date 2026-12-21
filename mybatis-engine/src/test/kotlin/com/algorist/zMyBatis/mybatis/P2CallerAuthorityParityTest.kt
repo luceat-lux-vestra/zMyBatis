@@ -332,6 +332,31 @@ class P2CallerAuthorityParityTest {
         assertTrue(execution.rawInterpolations.isEmpty())
     }
 
+    @Test
+    fun nestedPropertySelectedRefidKeepsActualCallerBindingWithoutRawApproval() {
+        val source = xmlSource(
+            body = """
+                <sql id="value">#{answer,jdbcType=BIGINT}</sql>
+                <sql id="forward"><include refid="${rawOpen}picked}"/></sql>
+                <select id="find">
+                    SELECT <include refid="forward"><property name="picked" value="value"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
+        val environment = environment(
+            contract,
+            listOf(input.id to InputValue.ObjectValue(mapOf("answer" to integer(42)))),
+        )
+        val execution = xmlSuccess(request(source, contract, environment))
+        assertEquals("SELECT ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf(integer(42)), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
     private fun collectionCase(
         methodName: String,
         declaredType: String,

@@ -112,6 +112,124 @@ class XmlMapperPreparationProjectionParityTest {
     }
 
     @Test
+    fun staticNestedRefidCanSelectDifferentFragmentsInSiblingCallSites() {
+        val selected = "$" + "{selected}"
+        val inherited = "$" + "{outer}"
+        val fixture = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    <sql id="first">41</sql>
+                    <sql id="second">42</sql>
+                    <sql id="inner"><include refid="$selected"/></sql>
+                    <sql id="forward">
+                        <include refid="inner"><property name="selected" value="$inherited"/></include>
+                    </sql>
+                    <select id="find">
+                        SELECT <include refid="forward"><property name="outer" value="first"/></include>,
+                        <include refid="forward"><property name="outer" value="second"/></include>
+                    </select>
+                """.trimIndent(),
+            ),
+        )
+        assertProjectionParity(fixture, null)
+        val projected = ready(fixture).documents.single { !it.rootStatementDocument }.content
+        assertTrue(projected.contains("id=\"first\""))
+        assertTrue(projected.contains("id=\"second\""))
+    }
+
+    @Test
+    fun staticRefidUsesStockNestedRootNamespaceAndPreservesBindingProvenance() {
+        val selected = "$" + "{selected}"
+        val root = mapperDocument(
+            "example.Mapper",
+            """
+                <sql id="value">#{record.id,jdbcType=BIGINT}</sql>
+                <select id="find" parameterType="map">
+                    SELECT <include refid="common.Mapper.forward"><property name="selected" value="value"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val shared = mapperDocument(
+            "common.Mapper",
+            """
+                <sql id="value">0</sql>
+                <sql id="forward">
+                    <include refid="common.Mapper.indirection">
+                        <property name=" selected " value="common.Mapper.value"/>
+                    </include>
+                </sql>
+                <sql id="indirection"><include refid="$selected"/></sql>
+            """.trimIndent(),
+        )
+        val base = inlineFixture(root)
+        val sharedSnapshot = SourceSnapshot(SourceFileId("shared.xml"), SourceRevision("r-shared"), shared)
+        val snapshots = base.snapshots + sharedSnapshot
+        val fixture = base.copy(
+            snapshots = snapshots,
+            source = XmlMapperPreparationSource(
+                StatementSourceGraph(base.source.sourceGraph.rootStatement, snapshots, emptyList()),
+            ),
+        )
+        assertProjectionParity(fixture, mapOf("record" to mapOf("id" to 42L)))
+        val contract = MyBatisInvocationContractFactory.XmlInvocationUsageScanner.scan(ready(fixture))
+        assertTrue("the chosen fragment must own caller evidence", contract.requiresCallerObject)
+        assertTrue(contract.rawUses.isEmpty())
+    }
+
+    @Test
+    fun unprovenRefidDuplicatePropertyAndCycleDoNotReachStockExecution() {
+        val selected = "$" + "{selected}"
+        val external = "$" + "{external.name}"
+        for (
+            properties in listOf(
+                "",
+                """<property name="selected" value="$external"/>""",
+                """<property name="selected" value="42"/><property name="selected" value="41"/>""",
+                """<property name="selected" value="forward"/>""",
+            )
+        ) {
+            val fixture = inlineFixture(
+                mapperDocument(
+                    "example.Mapper",
+                    """
+                        <sql id="forward"><include refid="$selected"/></sql>
+                        <select id="find">SELECT <include refid="forward">$properties</include></select>
+                    """.trimIndent(),
+                ),
+            )
+            assertTrue(
+                XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+                    is XmlMapperPreparationProjection.Result.Failed,
+            )
+        }
+    }
+
+    @Test
+    fun propertySelectedFragmentDoesNotAdmitAdditionalSqlInterpolation() {
+        val selected = "$" + "{selected}"
+        val text = "$" + "{displayValue}"
+        val fixture = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    <sql id="plain">$text</sql>
+                    <sql id="forward"><include refid="$selected"/></sql>
+                    <select id="find">
+                        SELECT <include refid="forward"><property name="selected" value="plain"/></include>
+                    </select>
+                """.trimIndent(),
+            ),
+        )
+        val projection = XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+        assertTrue(projection is XmlMapperPreparationProjection.Result.Failed)
+        assertEquals(
+            "xml-preparation-projection-include-unsupported",
+            (projection as XmlMapperPreparationProjection.Result.Failed).failure.code,
+        )
+    }
+
+    @Test
     fun databaseIdSelectsTheSameFragmentVariantAsFullStockMyBatis() {
         val fixture = resourceFixture(
             rootResource = "parity/include-root.xml",

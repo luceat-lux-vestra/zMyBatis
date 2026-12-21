@@ -463,6 +463,53 @@ class XmlStatementSourceGraphResolverTest {
     }
 
     @Test
+    fun staticRefidRetainsDifferentSourceSnapshotsAcrossRepeatedFragmentCalls() {
+        val selected = "$" + "{selected}"
+        val root = document(
+            "root.xml",
+            """
+                <mapper namespace="root.Mapper">
+                  <sql id="forward"><include refid="$selected"/></sql>
+                  <select id="find">
+                    SELECT <include refid="forward"><property name="selected" value="a.Mapper.value"/></include>,
+                    <include refid="forward"><property name="selected" value="b.Mapper.value"/></include>
+                  </select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val first = document("a.xml", """<mapper namespace="a.Mapper"><sql id="value">41</sql></mapper>""")
+        val second = document("b.xml", """<mapper namespace="b.Mapper"><sql id="value">42</sql></mapper>""")
+        val graph = resolved(resolve(rootId(root, "root.Mapper", "find"), root, first, second))
+        assertEquals(
+            setOf(root.snapshot.fileId, first.snapshot.fileId, second.snapshot.fileId),
+            graph.sourceSnapshots.map { it.fileId }.toSet(),
+        )
+        assertEquals(4, graph.dependencies.size)
+    }
+
+    @Test
+    fun staticallySelectedMissingAndCyclicTargetsKeepTheirTypedGraphRefusal() {
+        val selected = "$" + "{selected}"
+        for ((value, kind) in listOf(
+            "missing" to XmlStatementSourceGraphFailure.MissingFragment::class.java,
+            "forward" to XmlStatementSourceGraphFailure.DependencyCycle::class.java,
+        )) {
+            val root = document(
+                "root.xml",
+                """
+                    <mapper namespace="root.Mapper">
+                      <sql id="forward"><include refid="$selected"/></sql>
+                      <select id="find">
+                        SELECT <include refid="forward"><property name="selected" value="$value"/></include>
+                      </select>
+                    </mapper>
+                """.trimIndent(),
+            )
+            assertEquals(kind, failed(resolve(root, rootId(root, "root.Mapper", "find"))).javaClass)
+        }
+    }
+
+    @Test
     fun duplicateAndRevisionMismatchedInputsFailClosedDeterministically() {
         val root = document(
             "root.xml",
