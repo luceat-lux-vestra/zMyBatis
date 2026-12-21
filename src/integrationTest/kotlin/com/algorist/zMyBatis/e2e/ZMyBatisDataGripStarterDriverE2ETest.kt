@@ -190,6 +190,22 @@ class ZMyBatisDataGripStarterDriverE2ETest {
             """.trimIndent(),
         )
 
+        Files.writeString(
+            projectDir.resolve("HyphenatedMapper.xml"),
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+            <mapper namespace="fixture.HyphenatedMapper">
+              <sql id="user-columns">#{answer,javaType=java.lang.Long,jdbcType=BIGINT}</sql>
+              <sql id="unused-columns">-1</sql>
+              <sql id="forward"><include refid="${'$'}{selected}"/></sql>
+              <select id="find" resultType="long">
+                SELECT <include refid="forward"><property name="selected" value="user-columns"/></include> AS selected_value
+              </select>
+            </mapper>
+            """.trimIndent(),
+        )
+
         val postgresJar =
             Path.of(PostgreSqlDriver::class.java.protectionDomain.codeSource.location.toURI())
         val startedAt = System.nanoTime()
@@ -201,6 +217,7 @@ class ZMyBatisDataGripStarterDriverE2ETest {
             context.paths.configDir, postgresJar, POSTGRES_E2E_DRIVER_ID, POSTGRES_E2E_DRIVER_NAME,
         )
 
+        var approvedIncludeSql: String? = null
         context
             .runIdeWithDriver()
             .useDriverAndCloseIde {
@@ -268,7 +285,64 @@ class ZMyBatisDataGripStarterDriverE2ETest {
                     "DataGrip bound XML execution must not open the retired zMyBatis result modal",
                 )
                 ui.waitForNoOpenedDialogs()
+
+                openFile("HyphenatedMapper.xml")
+                ui.codeEditorForFile("HyphenatedMapper.xml").clickOnPosition(6, 12)
+                ideFrame { invokeAction("zMyBatis.Execute", now = false) }
+
+                waitFor("hyphenated include parameter form", timeout = 60.seconds) {
+                    ui.isDialogOpened("//div[@title='$PARAMETER_DIALOG_TITLE']") ||
+                        ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) } ||
+                        openZMyBatisExecutionFailureTitle() != null
+                }
+                assertNoZMyBatisExecutionFailure("hyphenated include on DataGrip")
+                if (ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }) {
+                    val list = ui.popup().list()
+                    list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+                    list.setFocus()
+                    list.keyboard { right() }
+                    waitFor("hyphenated include public schema", timeout = 3.minutes) {
+                        ui.popups().list().lastOrNull()?.hasText("public") == true
+                    }
+                    ui.popups().list().last().waitOneText("public").click()
+                }
+                ui.dialog(title = PARAMETER_DIALOG_TITLE) {
+                    waitOneText("answer *")
+                    assertFalse(hasText("selected *"), "static include selector must not become a caller field")
+                }
+                submitSingleParameterDialogValue("42")
+                ui.dialog(title = "zMyBatis — SQL Preview") {
+                    val preview = dataGripTextArea().text.trim()
+                    val exactSql = preview.substringBefore(
+                        "\n\nBinding metadata (values materialized in SQL above):",
+                    ).trim()
+                    assertEquals(
+                        "SELECT CAST('42' AS bigint) AS selected_value",
+                        exactSql.replace(Regex("\\s+"), " "),
+                    )
+                    approvedIncludeSql = exactSql
+                    assertTrue(preview.contains("#1 property=answer"))
+                    assertTrue(preview.contains("jdbcType=BIGINT"))
+                    button("Execute").click()
+                }
+                waitFor("fresh native PostgreSQL result after selecting hyphenated fragment", timeout = 2.minutes) {
+                    try {
+                        ui.accessibleTable {
+                            byType("com.intellij.database.run.ui.table.TableResultView")
+                        }.content().values.map { row -> row.values.map(String::trim) } == listOf(listOf("42"))
+                    } catch (_: com.intellij.driver.sdk.WaitForException) {
+                        false
+                    }
+                }
+                assertFalse(ui.isDialogOpened("//div[@title='zMyBatis: Query Result']"))
+                ui.waitForNoOpenedDialogs()
             }
+
+        assertNativePostgreSqlHistoryContainsAndExcludes(
+            context.paths.configDir,
+            requireNotNull(approvedIncludeSql),
+            "SELECT -1 AS selected_value",
+        )
 
         println(
             "ZMYBATIS_HOST_EVIDENCE host=DATAGRIP release=$DATAGRIP_RELEASE " +
