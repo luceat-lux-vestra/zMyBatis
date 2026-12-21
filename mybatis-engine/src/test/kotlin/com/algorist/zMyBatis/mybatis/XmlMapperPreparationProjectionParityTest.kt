@@ -120,14 +120,14 @@ class XmlMapperPreparationProjectionParityTest {
                 "example.Mapper",
                 """
                     <sql id="first">41</sql>
-                    <sql id="second">42</sql>
+                    <sql id="user-columns">42</sql>
                     <sql id="inner"><include refid="$selected"/></sql>
                     <sql id="forward">
                         <include refid="inner"><property name="selected" value="$inherited"/></include>
                     </sql>
                     <select id="find">
                         SELECT <include refid="forward"><property name="outer" value="first"/></include>,
-                        <include refid="forward"><property name="outer" value="second"/></include>
+                        <include refid="forward"><property name="outer" value="user-columns"/></include>
                     </select>
                 """.trimIndent(),
             ),
@@ -135,7 +135,7 @@ class XmlMapperPreparationProjectionParityTest {
         assertProjectionParity(fixture, null)
         val projected = ready(fixture).documents.single { !it.rootStatementDocument }.content
         assertTrue(projected.contains("id=\"first\""))
-        assertTrue(projected.contains("id=\"second\""))
+        assertTrue(projected.contains("id=\"user-columns\""))
     }
 
     @Test
@@ -236,14 +236,13 @@ class XmlMapperPreparationProjectionParityTest {
     }
 
     @Test
-    fun unprovenRefidDuplicatePropertyAndCycleDoNotReachStockExecution() {
+    fun unprovenRefidAndCycleDoNotReachStockExecution() {
         val selected = "$" + "{selected}"
         val external = "$" + "{external.name}"
         for (
             properties in listOf(
                 "",
                 """<property name="selected" value="$external"/>""",
-                """<property name="selected" value="42"/><property name="selected" value="41"/>""",
                 """<property name="selected" value="forward"/>""",
             )
         ) {
@@ -261,6 +260,38 @@ class XmlMapperPreparationProjectionParityTest {
                     is XmlMapperPreparationProjection.Result.Failed,
             )
         }
+    }
+
+    @Test
+    fun duplicateSelectorPropertiesRefuseIndividuallyValidFragmentTargets() {
+        val selected = "$" + "{selected}"
+        val first = """<property name="selected" value="first"/>"""
+        val second = """<property name="selected" value="second"/>"""
+        fun fixture(properties: String) = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    <sql id="first">41</sql>
+                    <sql id="second">42</sql>
+                    <sql id="forward"><include refid="$selected"/></sql>
+                    <select id="find">SELECT <include refid="forward">$properties</include></select>
+                """.trimIndent(),
+            ),
+        )
+
+        assertProjectionParity(fixture(first), null)
+        assertProjectionParity(fixture(second), null)
+
+        val duplicate = fixture(first + second)
+        val result = XmlMapperPreparationProjection.project(duplicate.source, duplicate.statementId, null)
+        assertTrue(
+            "duplicate declarations must fail before stock execution, got $result",
+            result is XmlMapperPreparationProjection.Result.Failed,
+        )
+        assertEquals(
+            "xml-preparation-projection-include-unsupported",
+            (result as XmlMapperPreparationProjection.Result.Failed).failure.code,
+        )
     }
 
     @Test

@@ -472,13 +472,13 @@ class XmlStatementSourceGraphResolverTest {
                   <sql id="forward"><include refid="$selected"/></sql>
                   <select id="find">
                     SELECT <include refid="forward"><property name="selected" value="a.Mapper.value"/></include>,
-                    <include refid="forward"><property name="selected" value="b.Mapper.value"/></include>
+                    <include refid="forward"><property name="selected" value="b.Mapper.user-columns"/></include>
                   </select>
                 </mapper>
             """.trimIndent(),
         )
         val first = document("a.xml", """<mapper namespace="a.Mapper"><sql id="value">41</sql></mapper>""")
-        val second = document("b.xml", """<mapper namespace="b.Mapper"><sql id="value">42</sql></mapper>""")
+        val second = document("b.xml", """<mapper namespace="b.Mapper"><sql id="user-columns">42</sql></mapper>""")
         val graph = resolved(resolve(rootId(root, "root.Mapper", "find"), root, first, second))
         assertEquals(
             setOf(root.snapshot.fileId, first.snapshot.fileId, second.snapshot.fileId),

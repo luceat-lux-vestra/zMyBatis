@@ -10,7 +10,7 @@ object StaticXmlInclude {
     private const val ENABLE_DEFAULT_VALUE = "org.apache.ibatis.parsing.PropertyParser.enable-default-value"
     private const val DEFAULT_VALUE_SEPARATOR = "org.apache.ibatis.parsing.PropertyParser.default-value-separator"
     private val propertyName = Regex("[A-Za-z_][A-Za-z0-9_.-]*")
-    private val fragmentName = Regex("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*")
+    private val fragmentName = Regex("[A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z_][A-Za-z0-9_-]*)*")
 
     fun hasProperty(value: String): Boolean = PROPERTY_START in value
 
