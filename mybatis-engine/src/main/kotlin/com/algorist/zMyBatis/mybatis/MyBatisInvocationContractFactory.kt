@@ -599,7 +599,6 @@ object MyBatisInvocationContractFactory {
                 val root = expression.substringBefore('.').substringBefore('[').trim()
                 if (
                     expression.isEmpty() ||
-                    expression in variables ||
                     root in scan.internalNames
                 ) {
                     return@forEach
