@@ -510,6 +510,31 @@ class XmlStatementSourceGraphResolverTest {
     }
 
     @Test
+    fun propertySelectedRefidReportsCustomPropertyParserInsteadOfChoosingAFragment() {
+        val selected = "${'$'}{chosen}"
+        val root = document(
+            "root.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  <sql id="value">42</sql>
+                  <sql id="forward"><include refid="$selected"/></sql>
+                  <select id="find">
+                    SELECT <include refid="forward">
+                      <property name="chosen" value="value"/>
+                      <property name="org.apache.ibatis.parsing.PropertyParser.default-value-separator" value=":"/>
+                    </include>
+                  </select>
+                </mapper>
+            """.trimIndent(),
+        )
+
+        val failure = failed(resolve(root, rootId(root, "a.Mapper", "find")))
+            as XmlStatementSourceGraphFailure.UnsupportedReference
+        assertEquals(XmlStatementSourceGraphFailure.UnsupportedReference.Reason.CUSTOM_PROPERTY_PARSER, failure.reason)
+        assertEquals(selected, failure.refid)
+    }
+
+    @Test
     fun duplicateAndRevisionMismatchedInputsFailClosedDeterministically() {
         val root = document(
             "root.xml",

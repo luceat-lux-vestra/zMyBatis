@@ -75,7 +75,13 @@ sealed interface XmlStatementSourceGraphFailure {
         val ownerFileId: SourceFileId,
         val refid: String,
         val referenceRange: SourceRange,
-    ) : XmlStatementSourceGraphFailure
+        val reason: Reason = Reason.UNPROVEN_REFID_OR_PROPERTIES,
+    ) : XmlStatementSourceGraphFailure {
+        enum class Reason {
+            UNPROVEN_REFID_OR_PROPERTIES,
+            CUSTOM_PROPERTY_PARSER,
+        }
+    }
 
     data class UnsupportedIdentifier(
         val sourceFileId: SourceFileId,
@@ -379,11 +385,17 @@ object XmlStatementSourceGraphResolver {
         val refid = StaticXmlInclude.resolveRefid(include.refid, inherited)
         val properties = StaticXmlInclude.childProperties(inherited, include.properties)
         if (refid == null || properties == null) {
+            val reason = if (StaticXmlInclude.usesCustomPropertyParser(include.refid, inherited)) {
+                XmlStatementSourceGraphFailure.UnsupportedReference.Reason.CUSTOM_PROPERTY_PARSER
+            } else {
+                XmlStatementSourceGraphFailure.UnsupportedReference.Reason.UNPROVEN_REFID_OR_PROPERTIES
+            }
             return TargetResolution.Failed(
                 XmlStatementSourceGraphFailure.UnsupportedReference(
                     ownerFileId = ownerDiscovery.sourceFileId,
                     refid = include.refid,
                     referenceRange = include.sourceRange,
+                    reason = reason,
                 ),
             )
         }

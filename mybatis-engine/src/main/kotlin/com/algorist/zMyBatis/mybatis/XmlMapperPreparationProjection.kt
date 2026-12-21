@@ -41,6 +41,7 @@ internal object XmlMapperPreparationProjection {
     private const val EXTERNAL_ENTITY_UNSUPPORTED = "xml-preparation-external-entity-unsupported"
     private const val PROJECTION_INVARIANT = "xml-preparation-projection-invariant-failure"
     private const val UNSUPPORTED_REFERENCE = "xml-preparation-projection-include-unsupported"
+    private const val CUSTOM_PROPERTY_PARSER = "xml-preparation-projection-include-custom-property-parser-unsupported"
     private const val XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>"
     private const val MAPPER_DOCTYPE =
         "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\" \"https://mybatis.org/dtd/mybatis-3-mapper.dtd\">"
@@ -180,6 +181,9 @@ internal object XmlMapperPreparationProjection {
             }
             val include = frame.includes.next()
             val rawRefid = include.getAttribute("refid")
+            if (StaticXmlInclude.usesCustomPropertyParser(rawRefid, frame.properties)) {
+                return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, CUSTOM_PROPERTY_PARSER)
+            }
             val refid = StaticXmlInclude.resolveRefid(rawRefid, frame.properties)
                 ?: return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
             val declarations = directChildren(include).filter { it.tagName == "property" }

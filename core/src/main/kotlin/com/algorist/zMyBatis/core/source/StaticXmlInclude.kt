@@ -7,14 +7,20 @@ package com.algorist.zMyBatis.core.source
  */
 object StaticXmlInclude {
     private const val PROPERTY_START = "$" + "{"
+    private const val ENABLE_DEFAULT_VALUE = "org.apache.ibatis.parsing.PropertyParser.enable-default-value"
+    private const val DEFAULT_VALUE_SEPARATOR = "org.apache.ibatis.parsing.PropertyParser.default-value-separator"
     private val propertyName = Regex("[A-Za-z_][A-Za-z0-9_.-]*")
     private val fragmentName = Regex("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*")
 
     fun hasProperty(value: String): Boolean = PROPERTY_START in value
 
+    // Reserved declarations can change how stock MyBatis interprets the complete selector key.
+    fun usesCustomPropertyParser(refid: String, inherited: Map<String, String>): Boolean =
+        hasProperty(refid) && (ENABLE_DEFAULT_VALUE in inherited || DEFAULT_VALUE_SEPARATOR in inherited)
+
     fun resolveRefid(refid: String, inherited: Map<String, String>): String? =
         if (hasProperty(refid)) {
-            propertyKey(refid)?.let(inherited::get)
+            propertyKey(refid)?.takeUnless { usesCustomPropertyParser(refid, inherited) }?.let(inherited::get)
         } else {
             refid.takeUnless(String::isBlank)
         }
@@ -36,10 +42,11 @@ object StaticXmlInclude {
         val child = inherited.toMutableMap()
         for ((name, raw) in declarations) {
             if (!names.add(name)) return null
-            val value = if (hasProperty(raw)) {
-                propertyKey(raw)?.let(inherited::get)
-            } else {
-                raw.takeIf(fragmentName::matches)
+            val value = when {
+                // Preserve the declaration even if its value is not a selector identifier.
+                name == ENABLE_DEFAULT_VALUE || name == DEFAULT_VALUE_SEPARATOR -> raw
+                hasProperty(raw) -> propertyKey(raw)?.let(inherited::get)
+                else -> raw.takeIf(fragmentName::matches)
             }
             if (value == null) child.remove(name) else child[name] = value
         }
