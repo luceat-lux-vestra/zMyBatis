@@ -161,9 +161,17 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
 
             val consoleLeaseKey = consoleLeaseKey(console)
             if (!cache.beginReuseLease(consoleLeaseKey)) {
-                releaseSourceLease()
-                if (createdByZMyBatis && console.isValid) Disposer.dispose(console)
-                if (!isProjectUnavailable()) onFailure(DatabaseToolsConsoleAcquisitionFailure.ReuseBusy)
+                finishBusyConsoleAcquisition(
+                    releaseSourceLease = ::releaseSourceLease,
+                    reportOrdinary = { failure ->
+                        LOG.warn("zMyBatis: unclaimed console cleanup failed (type=${failure.javaClass.name})")
+                    },
+                    disposeUnclaimed = {
+                        if (createdByZMyBatis && console.isValid) Disposer.dispose(console)
+                    },
+                ) {
+                    if (!isProjectUnavailable()) onFailure(DatabaseToolsConsoleAcquisitionFailure.ReuseBusy)
+                }
                 return
             }
             val released = AtomicBoolean(false)
@@ -969,6 +977,19 @@ internal fun preserveNativeRollbackFailure(
             reportOrdinary(cleanup as Exception)
         }
     }
+}
+
+/** Keep the same source lease through rollback; do not dispose a borrowed console. */
+internal fun finishBusyConsoleAcquisition(
+    releaseSourceLease: () -> Unit,
+    reportOrdinary: (Exception) -> Unit,
+    disposeUnclaimed: () -> Unit,
+    notifyBusy: () -> Unit,
+) {
+    withNativeExecutionCleanup(releaseSourceLease) {
+        preserveNativeRollbackFailure(null, reportOrdinary, disposeUnclaimed)
+    }
+    notifyBusy()
 }
 
 /** Shared by actual dispatch and the light IDE fixture; compare under the write lock. */
