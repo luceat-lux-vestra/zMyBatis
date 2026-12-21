@@ -178,6 +178,64 @@ class XmlMapperPreparationProjectionParityTest {
     }
 
     @Test
+    fun propertySelectedRefidRefusesCustomPropertyParserWhenStockSelectsADifferentFragment() {
+        val selected = "${'$'}{choice_leaf}"
+        val xml = mapperDocument(
+            "example.Mapper",
+            """
+                <sql id="first">41</sql>
+                <sql id="second">42</sql>
+                <sql id="forward"><include refid="$selected"/></sql>
+                <select id="find">
+                    SELECT <include refid="forward">
+                        <property name="choice_leaf" value="first"/>
+                        <property name="choice" value="second"/>
+                        <property name="org.apache.ibatis.parsing.PropertyParser.enable-default-value" value="true"/>
+                        <property name="org.apache.ibatis.parsing.PropertyParser.default-value-separator" value="_"/>
+                    </include>
+                </select>
+            """.trimIndent(),
+        )
+        val full = Configuration()
+        parseMapper(full, xml, "full:custom-property-parser")
+        val stockSql = snapshot(full, "example.Mapper.find", null).sql
+        assertEquals("SELECT 42", stockSql.replace(Regex("\\s+"), " ").trim())
+
+        val fixture = inlineFixture(xml)
+        val result = XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+        assertTrue(
+            "custom parser controls must prevent static selection, got $result",
+            result is XmlMapperPreparationProjection.Result.Failed,
+        )
+        assertEquals(
+            "xml-preparation-projection-include-custom-property-parser-unsupported",
+            (result as XmlMapperPreparationProjection.Result.Failed).failure.code,
+        )
+    }
+
+    @Test
+    fun propertyParserControlsDoNotDisableFixedRefids() {
+        val text = "${'$'}{choice_leaf}"
+        val fixture = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    <sql id="value">$text</sql>
+                    <select id="find">
+                        SELECT <include refid="value">
+                            <property name="choice_leaf" value="41"/>
+                            <property name="choice" value="42"/>
+                            <property name="org.apache.ibatis.parsing.PropertyParser.enable-default-value" value="true"/>
+                            <property name="org.apache.ibatis.parsing.PropertyParser.default-value-separator" value="_"/>
+                        </include>
+                    </select>
+                """.trimIndent(),
+            ),
+        )
+        assertProjectionParity(fixture, null)
+    }
+
+    @Test
     fun unprovenRefidDuplicatePropertyAndCycleDoNotReachStockExecution() {
         val selected = "$" + "{selected}"
         val external = "$" + "{external.name}"
