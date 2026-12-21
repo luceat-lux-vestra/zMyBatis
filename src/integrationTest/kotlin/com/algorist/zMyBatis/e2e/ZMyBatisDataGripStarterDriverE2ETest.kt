@@ -287,7 +287,18 @@ class ZMyBatisDataGripStarterDriverE2ETest {
                 ui.waitForNoOpenedDialogs()
 
                 openFile("HyphenatedMapper.xml")
-                ui.codeEditorForFile("HyphenatedMapper.xml").clickOnPosition(6, 12)
+                val declaration = "<select id=\"find\" "
+                val (statementLine, statementColumn) = Files.readAllLines(projectDir.resolve("HyphenatedMapper.xml"))
+                    .mapIndexedNotNull { index, line ->
+                        if (line.trimStart().startsWith(declaration)) {
+                            // Driver uses 1-based positions; put the caret inside the statement ID.
+                            (index + 1) to (line.indexOf("id=\"find\"") + "id=\"".length + 1)
+                        } else {
+                            null
+                        }
+                    }
+                    .single()
+                ui.codeEditorForFile("HyphenatedMapper.xml").clickOnPosition(statementLine, statementColumn)
                 ideFrame { invokeAction("zMyBatis.Execute", now = false) }
 
                 waitFor("hyphenated include parameter form", timeout = 60.seconds) {
