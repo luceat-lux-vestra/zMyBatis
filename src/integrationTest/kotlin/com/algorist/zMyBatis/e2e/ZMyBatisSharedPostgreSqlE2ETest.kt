@@ -482,7 +482,7 @@ private fun Driver.nativeMatrices(): List<Map<Int, Map<Int, String>>> =
 private fun Map<Int, Map<Int, String>>.containsNativeValue(value: String): Boolean =
     values.any { row -> value in row.values }
 
-private fun Driver.freshNativeResult(value: String): Boolean =
+internal fun Driver.freshNativeResult(value: String): Boolean =
     try {
         // Identify the sole grid containing the sentinel BEFORE validating
         // its shape. A second, malformed grid with that value is ambiguous.
@@ -491,7 +491,7 @@ private fun Driver.freshNativeResult(value: String): Boolean =
         false
     }
 
-private fun Driver.rejectStaleResult(value: String) {
+internal fun Driver.rejectStaleResult(value: String) {
     assertFalse(nativeMatrices().any { it.containsNativeValue(value) },
         "stale visible native result must not satisfy a new claim")
 }

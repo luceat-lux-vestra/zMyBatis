@@ -318,9 +318,10 @@ class ZMyBatisDataGripStarterDriverE2ETest {
                     ui.popups().list().last().waitOneText("public").click()
                 }
                 ui.dialog(title = PARAMETER_DIALOG_TITLE) {
-                    waitOneText("answer *")
-                    assertFalse(hasText("selected *"), "static include selector must not become a caller field")
+                    waitOneText("answer")
+                    assertFalse(hasText("selected"), "static include selector must not become a caller field")
                 }
+                rejectStaleResult("42")
                 submitSingleParameterDialogValue("42")
                 ui.dialog(title = "zMyBatis — SQL Preview") {
                     val preview = dataGripTextArea().text.trim()
@@ -337,13 +338,7 @@ class ZMyBatisDataGripStarterDriverE2ETest {
                     button("Execute").click()
                 }
                 waitFor("fresh native PostgreSQL result after selecting hyphenated fragment", timeout = 2.minutes) {
-                    try {
-                        ui.accessibleTable {
-                            byType("com.intellij.database.run.ui.table.TableResultView")
-                        }.content().values.map { row -> row.values.map(String::trim) } == listOf(listOf("42"))
-                    } catch (_: com.intellij.driver.sdk.WaitForException) {
-                        false
-                    }
+                    freshNativeResult("42")
                 }
                 assertFalse(ui.isDialogOpened("//div[@title='zMyBatis: Query Result']"))
                 ui.waitForNoOpenedDialogs()
