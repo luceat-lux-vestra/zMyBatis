@@ -508,7 +508,8 @@ object MyBatisInvocationContractFactory {
 
                         val childVariables = LinkedHashMap(variables)
                         declarations.forEach { property ->
-                            val name = property.getAttribute("name").trim()
+                            // Stock PropertyParser preserves exact property names, including whitespace.
+                            val name = property.getAttribute("name")
                             val value = substitute(property.getAttribute("value"), variables)
                             if (name.isNotEmpty()) childVariables[name] = value
                         }
@@ -610,11 +611,12 @@ object MyBatisInvocationContractFactory {
                 ""
             }.parse(text)
             rawInterpolation.findAll(text).forEach { match ->
-                val expression = match.groupValues[1].trim()
+                val propertyKey = match.groupValues[1]
+                val expression = propertyKey.trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
                 if (
                     expression.isEmpty() ||
-                    expression in variables ||
+                    propertyKey in variables ||
                     root in scan.internalNames
                 ) {
                     return@forEach
@@ -662,7 +664,7 @@ object MyBatisInvocationContractFactory {
             value: String,
             variables: Map<String, String>,
         ): String = rawInterpolation.replace(value) { match ->
-            variables[match.groupValues[1].trim()] ?: match.value
+            variables[match.groupValues[1]] ?: match.value
         }
 
         private fun directChildren(parent: Element): List<Element> = buildList {

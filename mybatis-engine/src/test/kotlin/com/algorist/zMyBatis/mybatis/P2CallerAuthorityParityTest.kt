@@ -4,6 +4,7 @@ import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
 import com.algorist.zMyBatis.core.input.InputEnvironment
 import com.algorist.zMyBatis.core.input.InputEnvironmentResult
 import com.algorist.zMyBatis.core.input.InputEvidence
+import com.algorist.zMyBatis.core.input.InputKind
 import com.algorist.zMyBatis.core.input.InputRequirementId
 import com.algorist.zMyBatis.core.input.InputShape
 import com.algorist.zMyBatis.core.input.InputUsageKind
@@ -491,6 +492,87 @@ class P2CallerAuthorityParityTest {
         assertEquals(listOf("picked"), execution.orderedBindings.map { it.property })
         assertEquals(listOf(integer(42)), execution.orderedBindings.map { it.value })
         assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun includeLiteralPropertyMatchingUsesTheExactStockWhitespaceKey() {
+        for (key in listOf("picked", " picked ")) {
+            assertZeroInputMatchesStock(
+                """
+                    <sql id="literal">'${rawOpen}$key}'</sql>
+                    <select id="find">
+                        SELECT <include refid="literal"><property name="$key" value="literal"/></include>
+                    </select>
+                """.trimIndent(),
+                "SELECT 'literal'",
+            )
+        }
+    }
+
+    @Test
+    fun mismatchedIncludePropertyWhitespacePreservesRuntimeRawCallerEvidence() {
+        for ((name, token) in listOf(" picked " to "picked", "picked" to " picked ")) {
+            val source = xmlSource(
+                body = """
+                    <sql id="literal">'${rawOpen}$token}'</sql>
+                    <select id="find">
+                        SELECT <include refid="literal"><property name="$name" value="literal"/></include>
+                    </select>
+                """.trimIndent(),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            assertFalse(contract.isPreparationBlocked)
+            assertEquals(1, contract.requirements.size)
+            val input = contract.requirements.single()
+            assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER, InputUsageKind.RAW_INTERPOLATION), input.usageKinds)
+            assertEquals(
+                listOf("picked"),
+                input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                    .filter { it.kind == InputKind.RAW_INTERPOLATION }.map { it.expression },
+            )
+            val environment = environment(
+                contract,
+                listOf(input.id to InputValue.ObjectValue(mapOf("picked" to InputValue.Text("caller")))),
+            )
+            val execution = xmlSuccess(request(source, contract, environment))
+
+            assertMatchesStock(source, mapOf("picked" to "caller"), execution)
+            assertEquals("SELECT 'caller'", normalizeSql(execution.sqlWithPlaceholders))
+            assertTrue(execution.orderedBindings.isEmpty())
+            assertEquals(listOf(input.id), execution.rawInterpolations.map { it.requirementId })
+        }
+    }
+
+    @Test
+    fun mismatchedIncludePropertyWhitespacePreservesRawAndBoundProvenance() {
+        val source = xmlSource(
+            body = """
+                <sql id="literal">'${rawOpen}picked}', #{id,jdbcType=BIGINT}</sql>
+                <select id="find">
+                    SELECT <include refid="literal"><property name=" picked " value="literal"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER, InputUsageKind.RAW_INTERPOLATION), input.usageKinds)
+        assertEquals(
+            setOf(InputKind.BOUND to "id", InputKind.RAW_INTERPOLATION to "picked"),
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .map { it.kind to it.expression }.toSet(),
+        )
+        val environment = environment(
+            contract,
+            listOf(input.id to InputValue.ObjectValue(mapOf("picked" to InputValue.Text("caller"), "id" to integer(42)))),
+        )
+        val execution = xmlSuccess(request(source, contract, environment))
+
+        assertMatchesStock(source, mapOf("picked" to "caller", "id" to 42L), execution)
+        assertEquals("SELECT 'caller', ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("id"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(integer(42)), execution.orderedBindings.map { it.value })
+        assertEquals(listOf(input.id), execution.rawInterpolations.map { it.requirementId })
     }
 
     private fun assertZeroInputMatchesStock(body: String, expectedSql: String) {
