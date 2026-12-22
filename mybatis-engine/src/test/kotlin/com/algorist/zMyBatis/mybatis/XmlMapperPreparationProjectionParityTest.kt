@@ -236,6 +236,123 @@ class XmlMapperPreparationProjectionParityTest {
     }
 
     @Test
+    fun numericLeadingFragmentIdIsSupportedWhenFixedButRefusedAsStaticSelector() {
+        val selected = "${'$'}{selected}"
+        val fixed = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    <sql id="2nd_cols">42</sql>
+                    <select id="find">SELECT <include refid="2nd_cols"/></select>
+                """.trimIndent(),
+            ),
+        )
+        assertProjectionParity(fixed, null)
+        val xml = mapperDocument(
+            "example.Mapper",
+            """
+                <sql id="2nd_cols">42</sql>
+                <sql id="forward"><include refid="$selected"/></sql>
+                <select id="find">
+                    SELECT <include refid="forward"><property name="selected" value="2nd_cols"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val full = Configuration()
+        parseMapper(full, xml, "full:numeric-leading-fragment-id")
+        assertEquals(
+            "SELECT 42",
+            snapshot(full, "example.Mapper.find", null).sql.replace(Regex("\\s+"), " ").trim(),
+        )
+
+        val fixture = inlineFixture(xml)
+        val result = XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+        assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
+        assertEquals(
+            "xml-preparation-projection-include-unsupported",
+            (result as XmlMapperPreparationProjection.Result.Failed).failure.code,
+        )
+    }
+
+    @Test
+    fun commentSplitRawOpenerCannotBypassPropertySelectedRefidScope() {
+        val selected = "${'$'}{selected}"
+        val splitRaw = "${'$'}<!-- ignored -->{rewrite}"
+        val include = """
+            <include refid="forward">
+                <property name="selected" value="value"/>
+                <property name="rewrite" value="replacement"/>
+            </include>
+        """.trimIndent()
+        for ((fragment, statement, stockSql) in listOf(
+            Triple(splitRaw, "SELECT $include", "SELECT replacement"),
+            Triple("42", "SELECT $include, $splitRaw", "SELECT 42 , replacement"),
+        )) {
+            val xml = mapperDocument(
+                "example.Mapper",
+                """
+                    <sql id="value">$fragment</sql>
+                    <sql id="forward"><include refid="$selected"/></sql>
+                    <select id="find">$statement</select>
+                """.trimIndent(),
+            )
+            val full = Configuration()
+            parseMapper(full, xml, "full:comment-split-raw")
+            assertEquals(
+                stockSql,
+                snapshot(full, "example.Mapper.find", mapOf("rewrite" to "replacement"))
+                    .sql.replace(Regex("\\s+"), " ").trim(),
+            )
+            val fixture = inlineFixture(xml)
+            val result = XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+            assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
+            assertEquals(
+                "xml-preparation-projection-include-unsupported",
+                (result as XmlMapperPreparationProjection.Result.Failed).failure.code,
+            )
+        }
+    }
+
+    @Test
+    fun commentSplitRuntimeMappingOptionCannotBypassClassLoadingGuard() {
+        val xml = mapperDocument(
+            "example.Mapper",
+            """
+                <select id="find">SELECT #{picked,java<!-- ignored -->Type=java.io.File}</select>
+            """.trimIndent(),
+        )
+        val full = Configuration()
+        parseMapper(full, xml, "full:comment-split-mapping-option")
+        val stock = full.getMappedStatement("example.Mapper.find").getBoundSql(mapOf("picked" to 42L))
+        assertEquals(java.io.File::class.java, stock.parameterMappings.single().javaType)
+
+        val fixture = inlineFixture(xml)
+        val result = XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+        assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
+        assertEquals(
+            "xml-preparation-runtime-class-loading-unsupported",
+            (result as XmlMapperPreparationProjection.Result.Failed).failure.code,
+        )
+    }
+
+    @Test
+    fun fixedIncludeStillSubstitutesCommentSplitPropertyAndIgnoresCommentOnlyMappingOption() {
+        val splitRaw = "${'$'}<!-- ignored -->{rewrite}"
+        val fixture = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    <sql id="value">$splitRaw <!-- javaType=java.io.File --></sql>
+                    <select id="find">
+                        SELECT <include refid="value"><property name="rewrite" value="replacement"/></include>
+                    </select>
+                """.trimIndent(),
+            ),
+        )
+        assertProjectionParity(fixture, null)
+    }
+
+    @Test
     fun unprovenRefidAndCycleDoNotReachStockExecution() {
         val selected = "$" + "{selected}"
         val external = "$" + "{external.name}"

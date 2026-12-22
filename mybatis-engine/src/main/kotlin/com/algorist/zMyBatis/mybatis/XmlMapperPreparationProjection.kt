@@ -394,6 +394,8 @@ internal object XmlMapperPreparationProjection {
             isNamespaceAware = false
             isValidating = false
             isXIncludeAware = false
+            // Match stock MyBatis before checking property and mapping token boundaries.
+            isIgnoringComments = true
             isExpandEntityReferences = false
             setFeature("http://xml.org/sax/features/external-general-entities", false)
             setFeature("http://xml.org/sax/features/external-parameter-entities", false)

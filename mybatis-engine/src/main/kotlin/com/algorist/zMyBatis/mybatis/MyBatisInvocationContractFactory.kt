@@ -31,6 +31,7 @@ import java.io.StringReader
 import java.nio.charset.StandardCharsets
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
+import org.apache.ibatis.parsing.GenericTokenParser
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
@@ -60,7 +61,6 @@ object MyBatisInvocationContractFactory {
         "char",
     )
     private val rawInterpolation = Regex("""\$\{([^}]*)}""")
-    private val boundPlaceholder = Regex("""#\{([^}]*)}""")
     private val simpleRoot = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
     fun build(source: PreparationSource): ParameterContract = when (source) {
@@ -594,22 +594,21 @@ object MyBatisInvocationContractFactory {
             scan: ScanState,
             source: SourceEvidence,
         ) {
-            boundPlaceholder.findAll(text).forEach { match ->
-                val expression = match.groupValues[1].substringBefore(',').trim()
+            // Use stock MyBatis token boundaries, including escaped openers and closers.
+            // The parser's rendered result is deliberately ignored; only bound evidence is collected.
+            GenericTokenParser("#{", "}") { content ->
+                val expression = content.substringBefore(',').trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
-                if (
-                    expression.isEmpty() ||
-                    root in scan.internalNames
-                ) {
-                    return@forEach
+                if (expression.isNotEmpty() && root !in scan.internalNames) {
+                    scan.requiresCallerObject = true
+                    scan.objectEvidence += InputEvidence.Placeholder(
+                        kind = InputKind.BOUND,
+                        expression = expression,
+                        source = source,
+                    )
                 }
-                scan.requiresCallerObject = true
-                scan.objectEvidence += InputEvidence.Placeholder(
-                    kind = InputKind.BOUND,
-                    expression = expression,
-                    source = source,
-                )
-            }
+                ""
+            }.parse(text)
             rawInterpolation.findAll(text).forEach { match ->
                 val expression = match.groupValues[1].trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
@@ -640,6 +639,8 @@ object MyBatisInvocationContractFactory {
                 isNamespaceAware = false
                 isValidating = false
                 isXIncludeAware = false
+                // Match stock MyBatis XPathParser: comments are removed before text scanning.
+                isIgnoringComments = true
                 isExpandEntityReferences = false
                 setFeature("http://xml.org/sax/features/external-general-entities", false)
                 setFeature("http://xml.org/sax/features/external-parameter-entities", false)

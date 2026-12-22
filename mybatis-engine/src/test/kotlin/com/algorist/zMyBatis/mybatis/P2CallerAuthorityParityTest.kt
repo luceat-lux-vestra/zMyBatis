@@ -14,6 +14,7 @@ import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
 import com.algorist.zMyBatis.core.preparation.PreparationRequestResult
 import com.algorist.zMyBatis.core.preparation.PreparationResult
 import com.algorist.zMyBatis.core.preparation.PreparationSource
+import com.algorist.zMyBatis.core.preparation.PreparedExecution
 import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
 import com.algorist.zMyBatis.core.source.CapturedStatement
 import com.algorist.zMyBatis.core.source.JavaAnnotationStatementCapture
@@ -33,6 +34,7 @@ import com.algorist.zMyBatis.mybatis.parity.OracleParameterMapper
 import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Method
 import java.math.BigInteger
+import org.apache.ibatis.builder.xml.XMLMapperBuilder
 import org.apache.ibatis.reflection.ParamNameResolver
 import org.apache.ibatis.session.Configuration
 import org.junit.Assert.assertEquals
@@ -384,6 +386,141 @@ class P2CallerAuthorityParityTest {
         assertEquals(listOf("picked"), execution.orderedBindings.map { it.property })
         assertEquals(listOf(integer(42)), execution.orderedBindings.map { it.value })
         assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun rootXmlCommentsDoNotManufactureCallerInputOrRawApproval() {
+        assertZeroInputMatchesStock(
+            """
+                <select id="find">
+                    SELECT 42 <!-- #{ignored,jdbcType=BIGINT} ${rawOpen}ignored} -->
+                </select>
+            """.trimIndent(),
+            "SELECT 42",
+        )
+    }
+
+    @Test
+    fun propertySelectedFragmentCommentsDoNotManufactureCallerInputOrRawApproval() {
+        assertZeroInputMatchesStock(
+            """
+                <sql id="value">42 <!-- #{ignored,jdbcType=BIGINT} ${rawOpen}ignored} --></sql>
+                <sql id="forward"><include refid="${rawOpen}picked}"/></sql>
+                <select id="find">
+                    SELECT <include refid="forward"><property name="picked" value="value"/></include>
+                </select>
+            """.trimIndent(),
+            "SELECT 42",
+        )
+    }
+
+    @Test
+    fun commentInsideBoundTokenDoesNotSplitItsStockCallerEvidence() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT #{pick<!-- ignored -->ed,jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
+        assertEquals(
+            listOf("picked"),
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+        )
+        val environment = environment(
+            contract,
+            listOf(input.id to InputValue.ObjectValue(mapOf("picked" to integer(42)))),
+        )
+        val execution = xmlSuccess(request(source, contract, environment))
+
+        assertMatchesStock(source, mapOf("picked" to 42L), execution)
+        assertEquals("SELECT ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("picked"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(integer(42)), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
+        // Stock GenericTokenParser treats the backslash immediately before the opener
+        // as an escape even when another backslash precedes it.
+        for (escape in listOf("\\", "\\\\")) {
+            assertZeroInputMatchesStock(
+                """
+                    <sql id="literal">'${escape}#{picked}'</sql>
+                    <select id="find">
+                        SELECT <include refid="literal"><property name="picked" value="value"/></include>
+                    </select>
+                """.trimIndent(),
+                "SELECT '${escape.dropLast(1)}#{picked}'",
+            )
+        }
+    }
+
+    @Test
+    fun escapedBoundTokensDoNotHideARealSameNamedBindingInCdata() {
+        val source = xmlSource(
+            body = """
+                <sql id="literal">'\#{ghost}', <![CDATA[#{picked,jdbcType=BIGINT}]]>, '\#{picked}'</sql>
+                <select id="find">
+                    SELECT <include refid="literal"><property name="picked" value="value"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
+        assertEquals(
+            listOf("picked"),
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+        )
+        val environment = environment(
+            contract,
+            listOf(input.id to InputValue.ObjectValue(mapOf("picked" to integer(42)))),
+        )
+        val execution = xmlSuccess(request(source, contract, environment))
+
+        assertMatchesStock(source, mapOf("picked" to 42L), execution)
+        assertTrue(execution.sqlWithPlaceholders.contains("'#{ghost}'"))
+        assertTrue(execution.sqlWithPlaceholders.contains("'#{picked}'"))
+        assertEquals(listOf("picked"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(integer(42)), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    private fun assertZeroInputMatchesStock(body: String, expectedSql: String) {
+        val source = xmlSource(body)
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertTrue(contract.requirements.isEmpty())
+        val execution = xmlSuccess(request(source, contract, environment(contract, emptyList())))
+
+        assertMatchesStock(source, null, execution)
+        assertEquals(expectedSql, normalizeSql(execution.sqlWithPlaceholders))
+        assertTrue(execution.orderedBindings.isEmpty())
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    private fun assertMatchesStock(
+        source: XmlMapperPreparationSource,
+        parameterObject: Any?,
+        execution: PreparedExecution,
+    ) {
+        val configuration = Configuration()
+        val snapshot = source.sourceGraph.sourceSnapshots.single()
+        snapshot.content.byteInputStream().use { input ->
+            XMLMapperBuilder(input, configuration, snapshot.fileId.value, configuration.sqlFragments).parse()
+        }
+        val id = source.sourceGraph.rootStatement.id as XmlStatementId
+        val stock = configuration.getMappedStatement("${id.namespace}.${id.statementId}").getBoundSql(parameterObject)
+
+        assertEquals(normalizeSql(stock.sql), normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(stock.parameterMappings.map { it.property }, execution.orderedBindings.map { it.property })
     }
 
     private fun collectionCase(
