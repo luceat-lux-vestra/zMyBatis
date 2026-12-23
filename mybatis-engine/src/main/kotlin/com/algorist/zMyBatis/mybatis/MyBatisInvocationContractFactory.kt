@@ -691,9 +691,9 @@ object MyBatisInvocationContractFactory {
             val refidAttr = parentInclude.getAttribute("refid")
             if (StaticXmlInclude.hasProperty(refidAttr)) return true
             val targetFragment = fragments.values.firstOrNull { ref ->
-                ref.fragment.getAttribute("id").trim() == refidAttr.trim()
+                ref.element.getAttribute("id").trim() == refidAttr.trim()
             } ?: return false
-            return !fragmentReferencesProperty(targetFragment.fragment, propName)
+            return !fragmentReferencesProperty(targetFragment.element, propName)
         }
 
         private fun fragmentReferencesProperty(node: Node, propName: String): Boolean {
@@ -704,8 +704,11 @@ object MyBatisInvocationContractFactory {
             val text = node.nodeValue.orEmpty()
             if (text.contains("\${$propName}")) return true
             if (node is Element) {
+                val isInclude = node.tagName == "include"
                 for (i in 0 until node.attributes.length) {
-                    val attrVal = node.attributes.item(i).nodeValue.orEmpty()
+                    val attr = node.attributes.item(i)
+                    if (isInclude && attr.nodeName == "refid") continue
+                    val attrVal = attr.nodeValue.orEmpty()
                     if (attrVal.contains("\${$propName}")) return true
                 }
             }
