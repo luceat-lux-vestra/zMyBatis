@@ -269,6 +269,19 @@ object XmlStatementSourceGraphResolver {
             .groupBy { it.canonicalName }
             .mapValues { (_, candidates) -> candidates.sortedWith(fragmentCandidateComparator) }
 
+        val referencedPropertyKeys = buildSet {
+            discoveriesByFileId.values.forEach { discovery ->
+                discovery.includes.forEach { include ->
+                    if (include.owner is XmlMapperDeclarationRef.Fragment) {
+                        StaticXmlInclude.referencedPropertyKey(include.refid)?.let(::add)
+                        include.properties.forEach { (_, value) ->
+                            StaticXmlInclude.referencedPropertyKey(value)?.let(::add)
+                        }
+                    }
+                }
+            }
+        }
+
         val reachableFileIds = linkedSetOf(rootSnapshot.fileId)
         val dependencyEdges = linkedSetOf<SourceDependencyEdge>()
         val visited = mutableSetOf<FragmentVisit>()
@@ -296,6 +309,7 @@ object XmlStatementSourceGraphResolver {
                         rootNamespace = rootDiscovery.namespace,
                         include = include,
                         inherited = frame.properties,
+                        referencedPropertyKeys = referencedPropertyKeys,
                         candidatesByCanonicalName = candidatesByCanonicalName,
                         effectiveDatabaseId = effectiveDatabaseId,
                     )
@@ -344,6 +358,7 @@ object XmlStatementSourceGraphResolver {
                     rootNamespace = rootDiscovery.namespace,
                     include = include,
                     inherited = emptyMap(),
+                    referencedPropertyKeys = referencedPropertyKeys,
                     candidatesByCanonicalName = candidatesByCanonicalName,
                     effectiveDatabaseId = effectiveDatabaseId,
                 )
@@ -383,6 +398,7 @@ object XmlStatementSourceGraphResolver {
         rootNamespace: String,
         include: XmlMapperIncludeReference,
         inherited: Map<String, String>,
+        referencedPropertyKeys: Set<String>,
         candidatesByCanonicalName: Map<String, List<FragmentCandidate>>,
         effectiveDatabaseId: MyBatisDatabaseId?,
     ): TargetResolution {
@@ -412,7 +428,10 @@ object XmlStatementSourceGraphResolver {
                 effectiveDatabaseId,
             ) { it.declaration.databaseId }
         ) {
-            is DatabaseIdVariantSelection.Selected -> TargetResolution.Resolved(selection.variant, properties)
+            is DatabaseIdVariantSelection.Selected -> TargetResolution.Resolved(
+                selection.variant,
+                StaticXmlInclude.retainRelevant(properties, referencedPropertyKeys),
+            )
             DatabaseIdVariantSelection.Missing -> TargetResolution.Failed(
                 XmlStatementSourceGraphFailure.MissingFragment(
                     ownerFileId = ownerDiscovery.sourceFileId,

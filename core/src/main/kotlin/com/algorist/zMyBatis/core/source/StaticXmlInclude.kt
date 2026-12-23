@@ -53,6 +53,23 @@ object StaticXmlInclude {
         return child
     }
 
+    fun referencedPropertyKey(value: String): String? =
+        if (hasProperty(value)) propertyKey(value) else null
+
+    /**
+     * Restricts an inherited property map to keys that can affect nested include resolution
+     * (keys referenced by fragment refids/forwarded values plus reserved PropertyParser controls).
+     */
+    fun retainRelevant(
+        properties: Map<String, String>,
+        referencedKeys: Set<String>,
+    ): Map<String, String> {
+        if (properties.isEmpty()) return emptyMap()
+        return properties.filterKeys { key ->
+            key in referencedKeys || key == ENABLE_DEFAULT_VALUE || key == DEFAULT_VALUE_SEPARATOR
+        }
+    }
+
     private fun propertyKey(value: String): String? =
         value.takeIf { it.startsWith(PROPERTY_START) && it.endsWith('}') }
             ?.substring(PROPERTY_START.length, value.length - 1)

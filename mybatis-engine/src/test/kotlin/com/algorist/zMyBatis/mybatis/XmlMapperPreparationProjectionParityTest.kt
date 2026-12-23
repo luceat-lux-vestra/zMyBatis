@@ -412,6 +412,82 @@ class XmlMapperPreparationProjectionParityTest {
     }
 
     @Test
+    fun fixedIncludeForwardingInterpolationAlongsideParameterizedRefidIsRefused() {
+        val selected = "$" + "{selected}"
+        val x = "$" + "{x}"
+        val b = "$" + "{b}"
+        val fixture = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    <sql id="value">42</sql>
+                    <sql id="forward"><include refid="$selected"/></sql>
+                    <sql id="frag">$x</sql>
+                    <select id="find">
+                        <bind name="b" value="'#{picked}'"/>
+                        SELECT <include refid="forward"><property name="selected" value="value"/></include>,
+                        <include refid="frag"><property name="x" value="$b"/></include>
+                    </select>
+                """.trimIndent(),
+            ),
+        )
+        val result = XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+        assertTrue(
+            "expected projection refusal for non-selection interpolation, got $result",
+            result is XmlMapperPreparationProjection.Result.Failed,
+        )
+        assertEquals(
+            "xml-preparation-projection-include-unsupported",
+            (result as XmlMapperPreparationProjection.Result.Failed).failure.code,
+        )
+    }
+
+    @Test
+    fun cdataSplitDollarAndElementSplitDollarMatchStockWithoutFalseRefusal() {
+        val selected = "$" + "{selected}"
+        val cdataSplit = "$" + "<![CDATA[{x}]]>"
+        val fixture = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    <sql id="value">'$cdataSplit'</sql>
+                    <sql id="forward"><include refid="$selected"/></sql>
+                    <select id="find">
+                        SELECT <include refid="forward"><property name="selected" value="value"/></include>
+                        <if test="ok">, '$' <if test="ok">||</if> '{x}'</if>
+                    </select>
+                """.trimIndent(),
+            ),
+        )
+        assertProjectionParity(fixture, mapOf("ok" to true, "x" to "CALLER"))
+    }
+
+    @Test
+    fun branchingDagWithUnusedInheritedPropertiesProjectsLinearly() {
+        val depth = 24
+        val fragments = buildString {
+            for (i in 0 until depth) {
+                appendLine(
+                    """<sql id="n$i"><include refid="n${i + 1}"><property name="p$i" value="a"/></include><include refid="n${i + 1}"><property name="p$i" value="b"/></include></sql>""",
+                )
+            }
+            appendLine("""<sql id="n$depth">1</sql>""")
+        }
+        val fixture = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    $fragments
+                    <select id="find">SELECT 1 FROM (SELECT <include refid="n0"/>) t</select>
+                """.trimIndent(),
+            ),
+        )
+        val projected = ready(fixture)
+        assertFalse(projected.selectorOnlyPropertyUseProven)
+        assertTrue(projected.documents.single { !it.rootStatementDocument }.content.contains("""id="n$depth""""))
+    }
+
+    @Test
     fun propertySelectedFragmentDoesNotAdmitAdditionalSqlInterpolation() {
         val selected = "$" + "{selected}"
         val text = "$" + "{displayValue}"

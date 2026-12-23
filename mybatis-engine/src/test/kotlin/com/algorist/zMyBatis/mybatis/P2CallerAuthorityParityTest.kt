@@ -702,6 +702,136 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun multiHopRenamedAndPropertySelectedForwardingWithBindLiteralNeedsNoCallerInput() {
+        val source = xmlSource(
+            body = """
+                <sql id="value">
+                    <bind name="literal" value="'#{picked}'"/>
+                    #{literal,jdbcType=VARCHAR}
+                </sql>
+                <sql id="leaf"><include refid="${rawOpen}target}"/></sql>
+                <sql id="inner">
+                    <include refid="${rawOpen}next}"><property name="target" value="${rawOpen}selected}"/></include>
+                </sql>
+                <sql id="forward">
+                    <include refid="inner"><property name="selected" value="${rawOpen}picked}"/></include>
+                </sql>
+                <select id="find">
+                    SELECT <include refid="forward">
+                        <property name="next" value="leaf"/>
+                        <property name="picked" value="value"/>
+                    </include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertTrue(contract.requirements.isEmpty())
+
+        val execution = xmlSuccess(request(source, contract, environment(contract, emptyList())))
+
+        assertMatchesStock(source, null, execution)
+        assertEquals("SELECT ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("literal"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(InputValue.Text("#{picked}")), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun cdataSplitDollarInFixedIncludeDoesNotManufactureBindLiteralCallerInput() {
+        val cdataSplit = "$" + "<![CDATA[{x}]]>"
+        val source = xmlSource(
+            body = """
+                <sql id="value">
+                    <bind name="literal" value="'#{picked}'"/>
+                    '$cdataSplit', #{literal,jdbcType=VARCHAR}
+                </sql>
+                <select id="find">
+                    SELECT <include refid="value"><property name="picked" value="unused"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertTrue(contract.requirements.isEmpty())
+
+        val execution = xmlSuccess(request(source, contract, environment(contract, emptyList())))
+
+        assertMatchesStock(source, null, execution)
+        assertEquals("SELECT '$ {x} ', ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("literal"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(InputValue.Text("#{picked}")), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun processingInstructionDoesNotManufactureCallerInputOrRawUse() {
+        assertZeroInputMatchesStock(
+            """
+                <sql id="value">42 <?hint #{ghost} ${rawOpen}ghost}?></sql>
+                <sql id="forward"><include refid="${rawOpen}picked}"/></sql>
+                <select id="find">
+                    SELECT <include refid="forward"><property name="picked" value="value"/></include>
+                </select>
+            """.trimIndent(),
+            "SELECT 42",
+        )
+    }
+
+    @Test
+    fun conditionalBindAndForeachLocalsDoNotSuppressSubsequentCallerRawInterpolation() {
+        val conditionalBindSource = xmlSource(
+            body = """
+                <select id="find">
+                    <if test="flag"><bind name="x" value="'a'"/></if>
+                    SELECT '${rawOpen}x}'
+                </select>
+            """.trimIndent(),
+        )
+        val bindContract = MyBatisInvocationContractFactory.build(conditionalBindSource)
+        val bindInput = bindContract.requirements.single()
+        assertTrue(InputUsageKind.RAW_INTERPOLATION in bindInput.usageKinds)
+        val bindEnv = environment(
+            bindContract,
+            listOf(
+                bindInput.id to InputValue.ObjectValue(
+                    mapOf("flag" to InputValue.BooleanValue(false), "x" to InputValue.Text("caller")),
+                ),
+            ),
+        )
+        val bindExec = xmlSuccess(request(conditionalBindSource, bindContract, bindEnv))
+        assertMatchesStock(conditionalBindSource, mapOf("flag" to false, "x" to "caller"), bindExec)
+        assertEquals("SELECT 'caller'", normalizeSql(bindExec.sqlWithPlaceholders))
+        assertEquals(listOf(bindInput.id), bindExec.rawInterpolations.map { it.requirementId })
+
+        val foreachSource = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT <foreach collection="ids" item="item" separator=",">#{item,jdbcType=BIGINT}</foreach>, '${rawOpen}item}'
+                </select>
+            """.trimIndent(),
+        )
+        val foreachContract = MyBatisInvocationContractFactory.build(foreachSource)
+        val foreachInput = foreachContract.requirements.single()
+        assertTrue(InputUsageKind.RAW_INTERPOLATION in foreachInput.usageKinds)
+        val foreachEnv = environment(
+            foreachContract,
+            listOf(
+                foreachInput.id to InputValue.ObjectValue(
+                    mapOf(
+                        "ids" to InputValue.ListValue(listOf(integer(1))),
+                        "item" to InputValue.Text("caller"),
+                    ),
+                ),
+            ),
+        )
+        val foreachExec = xmlSuccess(request(foreachSource, foreachContract, foreachEnv))
+        assertMatchesStock(foreachSource, mapOf("ids" to listOf(1L), "item" to "caller"), foreachExec)
+        assertEquals("SELECT ? , 'caller'", normalizeSql(foreachExec.sqlWithPlaceholders))
+        assertEquals(listOf(foreachInput.id), foreachExec.rawInterpolations.map { it.requirementId })
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.

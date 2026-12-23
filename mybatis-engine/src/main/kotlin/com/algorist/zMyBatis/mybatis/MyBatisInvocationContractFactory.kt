@@ -29,6 +29,7 @@ import com.algorist.zMyBatis.core.source.XmlStatementId
 import java.io.ByteArrayInputStream
 import java.io.StringReader
 import java.nio.charset.StandardCharsets
+import java.util.ArrayDeque
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.apache.ibatis.parsing.GenericTokenParser
@@ -467,12 +468,7 @@ object MyBatisInvocationContractFactory {
             // this does not authorize raw interpolation or change raw-use discovery.
             val scan = ScanState(
                 excludeLiteralBindBoundTokens = documents.none {
-                    hasRawOpener(
-                        document = it.document,
-                        rootNamespace = rootDocument.namespace,
-                        selectorOnlyPropertyUseProven = projection.selectorOnlyPropertyUseProven,
-                        fragments = fragments,
-                    )
+                    hasRawOpener(it.document, projection.selectorOnlyPropertyUseProven)
                 },
             )
             inspectNode(
@@ -480,6 +476,7 @@ object MyBatisInvocationContractFactory {
                 rootNamespace = rootDocument.namespace,
                 selectorProperties = emptyMap(),
                 variables = emptyMap(),
+                rawInternalNames = linkedSetOf(),
                 fragments = fragments,
                 fragmentStack = linkedSetOf(),
                 source = rootDocument.sourceEvidence(),
@@ -497,6 +494,7 @@ object MyBatisInvocationContractFactory {
             rootNamespace: String,
             selectorProperties: Map<String, String>,
             variables: Map<String, String>,
+            rawInternalNames: MutableSet<String>,
             fragments: Map<String, FragmentRef>,
             fragmentStack: MutableSet<String>,
             source: SourceEvidence,
@@ -533,6 +531,7 @@ object MyBatisInvocationContractFactory {
                                 rootNamespace,
                                 childSelectors,
                                 childVariables,
+                                rawInternalNames,
                                 fragments,
                                 fragmentStack,
                                 fragmentSource,
@@ -543,6 +542,8 @@ object MyBatisInvocationContractFactory {
                         return
                     }
 
+                    val foreachScopedNames = mutableListOf<String>()
+                    var bindNameToAdd: String? = null
                     when (node.tagName) {
                         "if", "when" -> node.getAttribute("test").trim()
                             .takeIf(String::isNotEmpty)
@@ -556,10 +557,16 @@ object MyBatisInvocationContractFactory {
                         "foreach" -> {
                             node.getAttribute("item").trim()
                                 .takeIf(String::isNotEmpty)
-                                ?.let(scan.internalNames::add)
+                                ?.let {
+                                    scan.internalNames.add(it)
+                                    foreachScopedNames.add(it)
+                                }
                             node.getAttribute("index").trim()
                                 .takeIf(String::isNotEmpty)
-                                ?.let(scan.internalNames::add)
+                                ?.let {
+                                    scan.internalNames.add(it)
+                                    foreachScopedNames.add(it)
+                                }
                             node.getAttribute("collection").trim()
                                 .takeIf(String::isNotEmpty)
                                 ?.let { expression ->
@@ -571,9 +578,9 @@ object MyBatisInvocationContractFactory {
                                 }
                         }
                         "bind" -> {
-                            node.getAttribute("name").trim()
+                            bindNameToAdd = node.getAttribute("name").trim()
                                 .takeIf(String::isNotEmpty)
-                                ?.let(scan.internalNames::add)
+                            bindNameToAdd?.let(scan.internalNames::add)
                             node.getAttribute("value").trim()
                                 .takeIf(String::isNotEmpty)
                                 ?.takeUnless(::isSelfContainedBindLiteral)
@@ -595,21 +602,39 @@ object MyBatisInvocationContractFactory {
                             node.tagName == "bind" &&
                             attribute.nodeName == "value" &&
                             isSelfContainedBindLiteral(value.trim())
-                        inspectText(value, variables, scan, source, collectBound = !literalBindValue)
+                        inspectText(value, variables, rawInternalNames, scan, source, collectBound = !literalBindValue)
+                    }
+                    bindNameToAdd?.let(rawInternalNames::add)
+
+                    val childRawInternalNames = when (node.tagName) {
+                        "if", "when", "choose", "otherwise" -> LinkedHashSet(rawInternalNames)
+                        "foreach" -> LinkedHashSet(rawInternalNames).apply { addAll(foreachScopedNames) }
+                        else -> rawInternalNames
                     }
                     node.childNodes.forEachNode { child ->
                         inspectNode(
-                            child, rootNamespace, selectorProperties, variables, fragments, fragmentStack, source, scan,
+                            child,
+                            rootNamespace,
+                            selectorProperties,
+                            variables,
+                            childRawInternalNames,
+                            fragments,
+                            fragmentStack,
+                            source,
+                            scan,
                         )
                     }
                 }
-                else -> inspectText(node.nodeValue.orEmpty(), variables, scan, source)
+                else -> if (node.nodeType == Node.TEXT_NODE || node.nodeType == Node.CDATA_SECTION_NODE) {
+                    inspectText(node.nodeValue.orEmpty(), variables, rawInternalNames, scan, source)
+                }
             }
         }
 
         private fun inspectText(
             text: String,
             variables: Map<String, String>,
+            rawInternalNames: Set<String>,
             scan: ScanState,
             source: SourceEvidence,
             collectBound: Boolean = true,
@@ -638,7 +663,7 @@ object MyBatisInvocationContractFactory {
                 if (
                     expression.isEmpty() ||
                     propertyKey in variables ||
-                    root in scan.internalNames
+                    root in rawInternalNames
                 ) {
                     return@forEach
                 }
@@ -654,142 +679,34 @@ object MyBatisInvocationContractFactory {
 
         private fun hasRawOpener(
             document: Document,
-            rootNamespace: String,
             selectorOnlyPropertyUseProven: Boolean,
-            fragments: Map<String, FragmentRef>,
         ): Boolean {
-            // Inspect decoded DOM text and attributes, not only serialized XML spellings.
-            // Keep the entire decoded text check, including escaped or incomplete openers.
-            if (StaticXmlInclude.hasProperty(document.documentElement.textContent.orEmpty())) return true
-            val elements = document.getElementsByTagName("*")
-            return (0 until elements.length).any { index ->
-                val element = elements.item(index) as Element
-                val attributes = element.attributes
-                (0 until attributes.length).any { attribute ->
-                    val value = attributes.item(attribute)
-                    val rawValue = value.nodeValue.orEmpty()
-                    StaticXmlInclude.hasProperty(rawValue) &&
-                        !isProvenSelectorOnlyProperty(
-                            element = element,
-                            attributeName = value.nodeName,
-                            rootNamespace = rootNamespace,
-                            selectorOnlyPropertyUseProven = selectorOnlyPropertyUseProven,
-                            fragments = fragments,
-                        )
-                }
-            }
-        }
-
-        private fun isProvenSelectorOnlyProperty(
-            element: Element,
-            attributeName: String,
-            rootNamespace: String,
-            selectorOnlyPropertyUseProven: Boolean,
-            fragments: Map<String, FragmentRef>,
-        ): Boolean {
-            if (!selectorOnlyPropertyUseProven) return false
-            if (element.tagName == "include" && attributeName == "refid") return true
-            val parentInclude = (element.parentNode as? Element)?.takeIf { it.tagName == "include" }
-                ?: return false
-            if (element.tagName != "property" || attributeName != "value") return false
-            val propName = element.getAttribute("name")
-            if (propName.isEmpty()) return false
-            val refidAttr = parentInclude.getAttribute("refid").trim()
-            if (refidAttr.isEmpty()) return false
-            if (StaticXmlInclude.hasProperty(refidAttr)) return true
-            val canonicalKey = StaticXmlInclude.qualify(rootNamespace, refidAttr)
-            val targetFragment = fragments[canonicalKey] ?: return false
-            val includeScope = directChildren(parentInclude)
-                .filter { it.tagName == "property" }
-                .associate { it.getAttribute("name") to it.getAttribute("value") }
-            return !fragmentReferencesProperty(
-                node = targetFragment.element,
-                rootNamespace = rootNamespace,
-                propName = propName,
-                scope = includeScope,
-                fragments = fragments,
-                visitedFragments = setOf(canonicalKey),
-            )
-        }
-
-        private fun fragmentReferencesProperty(
-            node: Node,
-            rootNamespace: String,
-            propName: String,
-            scope: Map<String, String>,
-            fragments: Map<String, FragmentRef>,
-            visitedFragments: Set<String>,
-        ): Boolean {
-            val token = "$" + "{$propName}"
-            if (node is Element && node.tagName == "include") {
-                val childProps = directChildren(node).filter { it.tagName == "property" }
-                val rawRefid = node.getAttribute("refid").trim()
-                val resolvedRefid = StaticXmlInclude.resolveRefid(rawRefid, scope) ?: rawRefid
-                val nestedKey = StaticXmlInclude.qualify(rootNamespace, resolvedRefid)
-                val childScope = scope + childProps.associate { it.getAttribute("name") to it.getAttribute("value") }
-                val reboundProp = childProps.firstOrNull { it.getAttribute("name") == propName }
-                if (reboundProp != null) {
-                    val reboundVal = reboundProp.getAttribute("value")
-                    if (!StaticXmlInclude.hasProperty(reboundVal)) return false
-                    if (nestedKey in visitedFragments) return false
-                    val nestedFrag = fragments[nestedKey] ?: return true
-                    val forwardedName = reboundVal.removePrefix("$" + "{").removeSuffix("}").takeIf {
-                        reboundVal.startsWith("$" + "{") && reboundVal.endsWith("}")
-                    } ?: return true
-                    return fragmentReferencesProperty(
-                        node = nestedFrag.element,
-                        rootNamespace = rootNamespace,
-                        propName = forwardedName,
-                        scope = childScope,
-                        fragments = fragments,
-                        visitedFragments = visitedFragments + nestedKey,
-                    )
-                }
-                val isForwardedSelector = childProps.any { prop ->
-                    val v = prop.getAttribute("value")
-                    v == token && nestedKey !in visitedFragments && fragments[nestedKey] != null
-                }
-                if (isForwardedSelector) {
-                    val nestedFrag = fragments[nestedKey]!!
-                    val forwardedName = rawRefid.removePrefix("$" + "{").removeSuffix("}").takeIf {
-                        rawRefid.startsWith("$" + "{") && rawRefid.endsWith("}")
+            // Inspect decoded DOM text/CDATA nodes individually (matching stock MyBatis
+            // node boundaries where comments are ignored but CDATA is not coalesced)
+            // and all attributes, including escaped or incomplete openers.
+            val nodes = ArrayDeque<Node>()
+            nodes.add(document.documentElement)
+            while (nodes.isNotEmpty()) {
+                val node = nodes.removeFirst()
+                when (node.nodeType) {
+                    Node.ELEMENT_NODE -> {
+                        val element = node as Element
+                        val attributes = element.attributes
+                        for (index in 0 until attributes.length) {
+                            val value = attributes.item(index)
+                            val rawValue = value.nodeValue.orEmpty()
+                            val selectorOnly = selectorOnlyPropertyUseProven &&
+                                XmlMapperPreparationProjection.isSelectionPropertyAttribute(element, value.nodeName)
+                            if (StaticXmlInclude.hasProperty(rawValue) && !selectorOnly) {
+                                return true
+                            }
+                        }
+                        val children = element.childNodes
+                        for (index in 0 until children.length) nodes.add(children.item(index))
                     }
-                    if (forwardedName != null) {
-                        return fragmentReferencesProperty(
-                            node = nestedFrag.element,
-                            rootNamespace = rootNamespace,
-                            propName = forwardedName,
-                            scope = childScope,
-                            fragments = fragments,
-                            visitedFragments = visitedFragments + nestedKey,
-                        )
+                    Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
+                        if (StaticXmlInclude.hasProperty(node.nodeValue.orEmpty())) return true
                     }
-                }
-            }
-            val text = node.nodeValue.orEmpty()
-            if (text.contains(token)) return true
-            if (node is Element) {
-                val isInclude = node.tagName == "include"
-                for (i in 0 until node.attributes.length) {
-                    val attr = node.attributes.item(i)
-                    if (isInclude && attr.nodeName == "refid") continue
-                    val attrVal = attr.nodeValue.orEmpty()
-                    if (attrVal.contains(token)) return true
-                }
-            }
-            val children = node.childNodes
-            for (i in 0 until children.length) {
-                if (
-                    fragmentReferencesProperty(
-                        node = children.item(i),
-                        rootNamespace = rootNamespace,
-                        propName = propName,
-                        scope = scope,
-                        fragments = fragments,
-                        visitedFragments = visitedFragments,
-                    )
-                ) {
-                    return true
                 }
             }
             return false

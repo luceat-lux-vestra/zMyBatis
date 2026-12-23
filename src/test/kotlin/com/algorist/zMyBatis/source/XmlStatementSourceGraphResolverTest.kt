@@ -505,8 +505,60 @@ class XmlStatementSourceGraphResolverTest {
                     </mapper>
                 """.trimIndent(),
             )
-            assertEquals(kind, failed(resolve(root, rootId(root, "root.Mapper", "find"))).javaClass)
+            val failure = failed(resolve(root, rootId(root, "root.Mapper", "find")))
+            assertEquals(kind, failure.javaClass)
+            if (failure is XmlStatementSourceGraphFailure.MissingFragment) {
+                assertEquals(selected, failure.refid)
+                assertEquals("root.Mapper.missing", failure.resolvedCanonicalName)
+            }
         }
+    }
+
+    @Test
+    fun staticallySelectedAmbiguousTargetReportsResolvedCanonicalName() {
+        val selected = "$" + "{selected}"
+        val root = document(
+            "root.xml",
+            """
+                <mapper namespace="a.Root">
+                  <sql id="forward"><include refid="$selected"/></sql>
+                  <select id="find">
+                    <include refid="forward"><property name="selected" value="shared.Common.base"/></include>
+                  </select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val first = document("first.xml", """<mapper namespace="shared.Common"><sql id="base">1</sql></mapper>""")
+        val second = document("second.xml", """<mapper namespace="shared.Common"><sql id="base">2</sql></mapper>""")
+        val failure = failed(resolve(rootId(root, "a.Root", "find"), root, first, second))
+            as XmlStatementSourceGraphFailure.AmbiguousFragment
+        assertEquals(selected, failure.refid)
+        assertEquals("shared.Common.base", failure.resolvedCanonicalName)
+    }
+
+    @Test
+    fun branchingDagWithUnusedInheritedPropertiesResolvesLinearly() {
+        val depth = 24
+        val fragments = buildString {
+            for (i in 0 until depth) {
+                appendLine(
+                    """<sql id="n$i"><include refid="n${i + 1}"><property name="p$i" value="a"/></include><include refid="n${i + 1}"><property name="p$i" value="b"/></include></sql>""",
+                )
+            }
+            appendLine("""<sql id="n$depth">1</sql>""")
+        }
+        val root = document(
+            "dag.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  $fragments
+                  <select id="find">SELECT <include refid="n0"/></select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val graph = resolved(resolve(root, rootId(root, "a.Mapper", "find")))
+        assertEquals(listOf(root.snapshot), graph.sourceSnapshots)
+        assertEquals(1 + depth * 2, graph.dependencies.size)
     }
 
     @Test
