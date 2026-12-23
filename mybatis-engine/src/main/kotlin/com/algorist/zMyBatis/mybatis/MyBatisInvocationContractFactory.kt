@@ -461,11 +461,14 @@ object MyBatisInvocationContractFactory {
             val rootDocument = documents.single { it.projected.rootStatementDocument }
             val rootStatement = directChildren(rootDocument.document.documentElement)
                 .single { it.tagName in setOf("select", "insert", "update", "delete") }
-            // A literal bind value is data, not SQL text. Only omit its bound-token
-            // evidence when the captured mapper documents have no property/raw opener:
-            // otherwise later SQL construction has not been proved independent of that value.
+            // A literal bind value is data, not SQL text. Omit its bound-token
+            // evidence only when no property/raw opener can affect SQL construction.
+            // Ignore selector metadata only with the existing projection's explicit proof;
+            // this does not authorize raw interpolation or change raw-use discovery.
             val scan = ScanState(
-                excludeLiteralBindBoundTokens = documents.none { hasRawOpener(it.document) },
+                excludeLiteralBindBoundTokens = documents.none {
+                    hasRawOpener(it.document, projection.selectorOnlyPropertyUseProven)
+                },
             )
             inspectNode(
                 node = rootStatement,
@@ -644,15 +647,19 @@ object MyBatisInvocationContractFactory {
             }
         }
 
-        private fun hasRawOpener(document: Document): Boolean {
+        private fun hasRawOpener(document: Document, selectorOnlyPropertyUseProven: Boolean): Boolean {
             // Inspect decoded DOM text and attributes, not only serialized XML spellings.
-            // Even an escaped or incomplete opener keeps the existing conservative scan.
+            // Keep the entire decoded text check, including escaped or incomplete openers.
             if (StaticXmlInclude.hasProperty(document.documentElement.textContent.orEmpty())) return true
             val elements = document.getElementsByTagName("*")
             return (0 until elements.length).any { index ->
-                val attributes = elements.item(index).attributes
+                val element = elements.item(index) as Element
+                val attributes = element.attributes
                 (0 until attributes.length).any { attribute ->
-                    StaticXmlInclude.hasProperty(attributes.item(attribute).nodeValue.orEmpty())
+                    val value = attributes.item(attribute)
+                    StaticXmlInclude.hasProperty(value.nodeValue.orEmpty()) &&
+                        !(selectorOnlyPropertyUseProven &&
+                            XmlMapperPreparationProjection.isSelectionPropertyAttribute(element, value.nodeName))
                 }
             }
         }

@@ -76,7 +76,12 @@ internal object XmlMapperPreparationProjection {
     )
 
     sealed interface Result {
-        data class Ready(val documents: List<ProjectedDocument>) : Result
+        data class Ready(
+            val documents: List<ProjectedDocument>,
+            // True only for a parameterized-refid projection admitted by the
+            // existing non-selection property rejection below.
+            val selectorOnlyPropertyUseProven: Boolean,
+        ) : Result
         data class Failed(val failure: PreparationFailure) : Result
     }
 
@@ -262,7 +267,10 @@ internal object XmlMapperPreparationProjection {
 
         val documents = fragmentDocuments + projectedRootDocument
         runtimeMappingFailure(documents)?.let { return Result.Failed(it) }
-        return Result.Ready(documents)
+        return Result.Ready(
+            documents = documents,
+            selectorOnlyPropertyUseProven = usesParameterizedRefid,
+        )
     }
 
     private fun hasNonSelectionProperty(root: Element): Boolean {
@@ -275,10 +283,7 @@ internal object XmlMapperPreparationProjection {
                 for (index in 0 until attributes.length) {
                     val attribute = attributes.item(index)
                     if (!StaticXmlInclude.hasProperty(attribute.nodeValue.orEmpty())) continue
-                    val selector = node.tagName == "include" && attribute.nodeName == "refid"
-                    val forwarding = node.tagName == "property" && attribute.nodeName == "value" &&
-                        (node.parentNode as? Element)?.tagName == "include"
-                    if (!selector && !forwarding) return true
+                    if (!isSelectionPropertyAttribute(node, attribute.nodeName)) return true
                 }
             } else if ((node.nodeType == Node.TEXT_NODE || node.nodeType == Node.CDATA_SECTION_NODE) &&
                 StaticXmlInclude.hasProperty(node.nodeValue.orEmpty())
@@ -290,6 +295,13 @@ internal object XmlMapperPreparationProjection {
         }
         return false
     }
+
+    // This identifies attribute roles only; it does not establish selection authority.
+    // Consumers must also have a Ready projection with selectorOnlyPropertyUseProven.
+    fun isSelectionPropertyAttribute(node: Element, attributeName: String): Boolean =
+        (node.tagName == "include" && attributeName == "refid") ||
+            (node.tagName == "property" && attributeName == "value" &&
+                (node.parentNode as? Element)?.tagName == "include")
 
     private fun runtimeMappingFailure(
         documents: List<ProjectedDocument>,
