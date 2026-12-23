@@ -659,7 +659,8 @@ object MyBatisInvocationContractFactory {
                     val value = attributes.item(attribute)
                     StaticXmlInclude.hasProperty(value.nodeValue.orEmpty()) &&
                         !(selectorOnlyPropertyUseProven &&
-                            XmlMapperPreparationProjection.isSelectionPropertyAttribute(element, value.nodeName))
+                            element.tagName == "include" &&
+                            value.nodeName == "refid")
                 }
             }
         }

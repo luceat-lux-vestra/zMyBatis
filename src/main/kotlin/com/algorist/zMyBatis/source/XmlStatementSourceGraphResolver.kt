@@ -69,6 +69,7 @@ sealed interface XmlStatementSourceGraphFailure {
         val ownerFileId: SourceFileId,
         val refid: String,
         val referenceRange: SourceRange,
+        val resolvedCanonicalName: String? = null,
     ) : XmlStatementSourceGraphFailure
 
     data class UnsupportedReference(
@@ -102,6 +103,7 @@ sealed interface XmlStatementSourceGraphFailure {
         val refid: String,
         val referenceRange: SourceRange,
         candidates: List<XmlResolvedFragmentId>,
+        val resolvedCanonicalName: String? = null,
     ) : XmlStatementSourceGraphFailure {
         private val candidateSnapshot = candidates.toList()
 
@@ -113,13 +115,15 @@ sealed interface XmlStatementSourceGraphFailure {
                 ownerFileId == other.ownerFileId &&
                 refid == other.refid &&
                 referenceRange == other.referenceRange &&
-                candidateSnapshot == other.candidateSnapshot
+                candidateSnapshot == other.candidateSnapshot &&
+                resolvedCanonicalName == other.resolvedCanonicalName
 
         override fun hashCode(): Int {
             var result = ownerFileId.hashCode()
             result = 31 * result + refid.hashCode()
             result = 31 * result + referenceRange.hashCode()
             result = 31 * result + candidateSnapshot.hashCode()
+            result = 31 * result + (resolvedCanonicalName?.hashCode() ?: 0)
             return result
         }
     }
@@ -414,6 +418,7 @@ object XmlStatementSourceGraphResolver {
                     ownerFileId = ownerDiscovery.sourceFileId,
                     refid = include.refid,
                     referenceRange = include.sourceRange,
+                    resolvedCanonicalName = canonicalName.takeIf { StaticXmlInclude.hasProperty(include.refid) },
                 ),
             )
             DatabaseIdVariantSelection.Ambiguous -> TargetResolution.Failed(
@@ -422,6 +427,7 @@ object XmlStatementSourceGraphResolver {
                     refid = include.refid,
                     referenceRange = include.sourceRange,
                     candidates = candidates.map { it.resolvedId },
+                    resolvedCanonicalName = canonicalName.takeIf { StaticXmlInclude.hasProperty(include.refid) },
                 ),
             )
             DatabaseIdVariantSelection.AuthorityUnavailable -> TargetResolution.Failed(
