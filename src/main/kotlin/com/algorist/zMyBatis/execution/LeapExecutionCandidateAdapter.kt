@@ -87,6 +87,20 @@ internal class LeapExecutionCandidateAdapter(
                     onResult(LeapExecutionCandidateResult.InvocationInvalidated)
                 }
             }
+
+            override fun onThrowable(error: Throwable) {
+                if (error !is Exception) {
+                    super.onThrowable(error)
+                    return
+                }
+                onResult(
+                    if (liveInvocation()) {
+                        LeapExecutionCandidateResult.TaskFailed(error.javaClass)
+                    } else {
+                        LeapExecutionCandidateResult.InvocationInvalidated
+                    },
+                )
+            }
         }.queue()
     }
 }

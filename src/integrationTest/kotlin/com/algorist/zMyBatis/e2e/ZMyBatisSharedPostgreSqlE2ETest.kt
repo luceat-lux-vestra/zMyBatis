@@ -5,6 +5,7 @@ import com.algorist.zMyBatis.e2e.IdeaStarterFixture.copySampleProject
 import com.algorist.zMyBatis.e2e.IdeaStarterFixture.starterContext
 import com.intellij.driver.client.Driver
 import com.intellij.driver.client.Remote
+import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.sdk.FileEditorManager
 import com.intellij.driver.sdk.WaitForException
 import com.intellij.driver.sdk.Project
@@ -102,6 +103,8 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
         check(customerData == null) { "customer journey fixture must not be provisioned twice" }
         return CustomerJourneyData.create().also { customerData = it }
     }
+
+    fun requireCustomerData(): CustomerJourneyData = customerData ?: createCustomerData()
 
     fun createSchemaData(): SchemaJourneyData {
         check(schemaData == null) { "schema journey fixture must not be provisioned twice" }
@@ -452,6 +455,12 @@ internal class SharedPostgreSqlFixture(private val scenario: String) {
     }
 }
 
+@Remote("javax.swing.JTree")
+private interface FixtureSwingTree {
+    fun getSelectionCount(): Int
+    fun getLeadSelectionRow(): Int
+}
+
 @Remote("com.intellij.ide.impl.ProjectUtil")
 private interface SharedProjectUtilRemote {
     fun openOrImport(path: String, projectToClose: Project?, forceOpenInNewFrame: Boolean): Project?
@@ -531,6 +540,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
     private lateinit var stockDefaultCloseProbe: PostgreSqlExecutionProbe
     private lateinit var stockCheckedCloseProbe: PostgreSqlExecutionProbe
     private var generatedMapperCount = 0
+    private var coldCustomerExecuted = false
 
     @BeforeAll
     fun startSharedFixture(@TempDir tempDir: Path) {
@@ -539,6 +549,8 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         largeBoundProbe = fixture.probe()
         generatedMapperCount = writeLargeCrossDocumentMapperProject(largeProjectDir, largeZeroProbe, largeBoundProbe)
         assertEquals(258, generatedMapperCount, "large-project regression fixture must keep its bounded mapper scale stable")
+        writeCustomerJourneyMapper(largeProjectDir)
+        writeNestedXmlInputJourneyMapper(largeProjectDir)
         fixture.start(tempDir, largeProjectDir) { projectDir ->
             writeDirectJavaProviderMapper(projectDir)
             writeCustomerJourneyMapper(projectDir)
@@ -1538,22 +1550,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
         val project = singleProject()
         val manager = service(FileEditorManager::class, project)
         val previouslyOpen = manager.getOpenFiles().map { it.getPath() }.toSet()
-        ideFrame { invokeAction("ActivateDatabaseToolWindow", now = false) }
-        val (tree, row) = waitFor(
-            message = "unique stock datasource tree row",
-            timeout = 30.seconds,
-            getter = {
-                ui.xx("//div[contains(@classhierarchy, 'javax.swing.JTree')]", JTreeUiComponent::class.java)
-                    .list().flatMap { tree ->
-                        tree.collectExpandedPaths().filter { it.path.lastOrNull()?.contains(dataSource) == true }
-                            .map { tree to it.row }
-                    }
-            },
-            checker = { it.size == 1 },
-        ).single()
-        tree.clickRow(row)
-        assertTrue(tree.collectSelectedPaths().single().path.last().contains(dataSource),
-            "selected tree row must be the unique stock datasource")
+        val tree = selectUniqueFixtureDataSource(dataSource)
         tree.keyboard { key(KeyEvent.VK_F4) }
         val selectedPath = waitFor(
             message = "stock query console opens a distinct blank editor",
@@ -1665,6 +1662,7 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 stockDefaultCloseProbe, stockCheckedCloseProbe), afterClose = {
                 largeZeroProbe.assertExecutedOnce()
                 largeBoundProbe.assertExecutedOnce()
+                assertTrue(coldCustomerExecuted, "cold customer execution must complete before shutdown")
                 // Detect late or retried execution after the locks are released.
                 projectCloseProbe.assertNotExecuted()
                 checkedCloseProbe.assertNotExecuted()
@@ -1678,6 +1676,11 @@ class ZMyBatisSharedPostgreSqlE2ETest {
             largeZeroProbe.assertNotExecuted()
             largeBoundProbe.assertNotExecuted()
             assertNoNativeGrid("large project must begin without native results from the previous project")
+            val coldCustomers = fixture.requireCustomerData()
+            coldCustomers.advanceNames()
+            executeColdCustomerJourney(largeProjectDir, coldCustomers)
+            coldCustomerExecuted = true
+            executeNestedXmlInputJourney(largeProjectDir)
             rejectStaleResult("7007")
             rejectStaleResult("42")
             openFile("LargeProjectMapper.xml")
@@ -1757,7 +1760,129 @@ class ZMyBatisSharedPostgreSqlE2ETest {
                 "large-project bound execution must remain on the native Database Tools result path",
             )
             ui.waitForNoOpenedDialogs()
+            assertColdCustomerInNativeQueryHistory()
         }
+    }
+
+    /**
+     * After all normal result/editor checks, consult Database Tools' history
+     * dialog for the only datasource in this fresh project. The warm journey
+     * used a different datasource UUID. Merely opening a blank query console
+     * here does not execute or paste SQL, so it cannot create the asserted row.
+     */
+    @Suppress("OPT_IN_USAGE")
+    private fun Driver.assertColdCustomerInNativeQueryHistory() {
+        val project = singleProject()
+        val source = utility(FixtureDbPsiFacadeUtility::class).getInstance(project).getDataSources().single()
+        assertEquals(POSTGRES_E2E_DATA_SOURCE_NAME, source.getName())
+        val delegate = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
+        assertEquals(readPostgreSqlDataSourceId(largeProjectDir), delegate.getUniqueId())
+        val manager = service(FileEditorManager::class, project)
+        val previouslyOpen = manager.getOpenFiles().map { it.getPath() }.toSet()
+        val tree = selectUniqueFixtureDataSource(POSTGRES_E2E_DATA_SOURCE_NAME)
+        invokeAction("Jdbc.OpenConsole.New", now = false, component = tree.component)
+        val selectedPath = waitFor(
+            message = "Database Tools opens a new blank console solely for reading history",
+            timeout = 30.seconds,
+            getter = { manager.getSelectedTextEditor() },
+            checker = {
+                it != null && it.getVirtualFile().getPath() !in previouslyOpen &&
+                    it.getDocument().getText().isBlank()
+            },
+        )!!.getVirtualFile().getPath()
+        val editor = waitFor(
+            message = "unique UI editor for the selected blank history console",
+            timeout = 30.seconds,
+            getter = {
+                ui.xx("//div[@class='EditorTabs']//div[@class='EditorComponentImpl']", JEditorUiComponent::class.java)
+                    .list().filter { it.editor.getVirtualFile().getPath() == selectedPath }
+            },
+            checker = { it.size == 1 },
+        ).single()
+        editor.click()
+        invokeAction("Console.Jdbc.BrowseHistory", now = false, component = editor.component)
+        val historyTitle = "$POSTGRES_E2E_DATA_SOURCE_NAME Query History"
+        waitFor("native history opens for the exact datasource", timeout = 15.seconds) {
+            ui.isDialogOpened("//div[@title='$historyTitle']")
+        }
+        ui.dialog(title = historyTitle) {
+            val history = list()
+            val count = history.items.size
+            // The chooser wraps the SQL in a private JList item and may
+            // truncate its rendered label. Only its read-only editor preview
+            // exposes the complete selected native entry. Bound the scan and give
+            // each selection time to update asynchronously on a busy IDE.
+            assertTrue(count in 1..12, "unexpected history size for the fresh fixture datasource")
+            val sql = "SELECT * FROM customers"
+            val found = (0 until count).any { index ->
+                history.selectItemAtIndex(index)
+                try {
+                    waitFor("whole SQL in the native history preview", timeout = 3.seconds) {
+                        val entry = xx("//div[@class='EditorComponentImpl']", JEditorUiComponent::class.java)
+                            .list().singleOrNull()?.text ?: return@waitFor false
+                        val lines = entry.trim().lines()
+                        val header = lines.first()
+                        val body = if (lines.size == 2 && header.startsWith(";-- ") && header.endsWith("--")) {
+                            lines.last()
+                        } else {
+                            entry
+                        }
+                        body.trim().removeSuffix(";").trimEnd() == sql
+                    }
+                    true
+                } catch (_: WaitForException) {
+                    false
+                }
+            }
+            assertTrue(found, "the exact cold statement must appear in Database Tools Query History")
+            button("Close").click()
+        }
+        ui.waitForNoOpenedDialogs()
+        val selectedConsole = waitFor(
+            message = "closing native history returns focus to the original console",
+            timeout = 15.seconds,
+            getter = { manager.getSelectedTextEditor() },
+            checker = { it?.getVirtualFile()?.getPath() == selectedPath },
+        )
+        assertTrue(checkNotNull(selectedConsole).getDocument().getText().isBlank(),
+            "reading history must not paste the selected statement into the console")
+        println("ZMYBATIS_573_COLD_CUSTOMER native_query_history_ui_verified=true")
+    }
+
+    private fun Driver.selectUniqueFixtureDataSource(dataSource: String): JTreeUiComponent {
+        ideFrame { invokeAction("ActivateDatabaseToolWindow", now = false) }
+        fun isFixtureRoot(path: List<String>): Boolean {
+            val label = path.singleOrNull() ?: return false
+            return label == dataSource || label.substringBefore("  ") == dataSource
+        }
+        val (tree, target) = waitFor(
+            message = "unique fixture datasource tree row for $dataSource",
+            timeout = 30.seconds,
+            getter = {
+                // Services also renders a datasource node for an open console.
+                // Only Database Tools' own explorer can open the fixture's query console here.
+                ui.xx(JTreeUiComponent::class.java) {
+                    byType("com.intellij.database.view.DatabaseViewTreeComponent")
+                }.list().filter { it.component.isShowing() }.flatMap { tree ->
+                    tree.collectExpandedPaths().filter { isFixtureRoot(it.path) }.map { tree to it }
+                }
+            },
+            checker = { it.size == 1 },
+        ).single()
+        tree.clickRow(target.row)
+        val swingTree = cast(tree.component, FixtureSwingTree::class)
+        // Driver renders expanded and selected paths with different root conventions.
+        // Instead, reconcile the sole Swing selection with the current row for the exact path.
+        waitFor("fixture datasource tree selects the exact path for $dataSource", timeout = 15.seconds) {
+            val currentTarget = tree.collectExpandedPaths()
+                .filter { isFixtureRoot(it.path) }
+                .singleOrNull()
+            currentTarget != null &&
+                withContext(OnDispatcher.EDT) {
+                    swingTree.getSelectionCount() == 1 && swingTree.getLeadSelectionRow() == currentTarget.row
+                }
+        }
+        return tree
     }
 
     @AfterAll

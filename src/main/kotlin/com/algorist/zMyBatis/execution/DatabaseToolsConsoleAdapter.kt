@@ -161,7 +161,17 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
 
             val consoleLeaseKey = consoleLeaseKey(console)
             if (!cache.beginReuseLease(consoleLeaseKey)) {
-                fail(DatabaseToolsConsoleAcquisitionFailure.ReuseBusy)
+                finishBusyConsoleAcquisition(
+                    releaseSourceLease = ::releaseSourceLease,
+                    reportOrdinary = { failure ->
+                        LOG.warn("zMyBatis: unclaimed console cleanup failed (type=${failure.javaClass.name})")
+                    },
+                    disposeUnclaimed = {
+                        if (createdByZMyBatis && console.isValid) Disposer.dispose(console)
+                    },
+                ) {
+                    if (!isProjectUnavailable()) onFailure(DatabaseToolsConsoleAcquisitionFailure.ReuseBusy)
+                }
                 return
             }
             val released = AtomicBoolean(false)
@@ -770,18 +780,22 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                     return NativeDispatchOutcome.Abandoned
                 }
                 if (!preExecutionCheck()) {
+                    LOG.warn("zMyBatis: native execution refused (stage=after-preflight)")
                     restoreAfterMutation()
                     return refuse(DatabaseToolsSqlExecutionFailure.InvocationInvalidated)
                 }
                 if (!console.isValid) {
+                    LOG.warn("zMyBatis: console unavailable after native preflight")
                     restoreAfterMutation()
                     return refuse(DatabaseToolsSqlExecutionFailure.ConsoleUnavailable)
                 }
                 if (consoleEditor.isDisposed) {
+                    LOG.warn("zMyBatis: console editor unavailable after native preflight")
                     restoreAfterMutation()
                     return refuse(DatabaseToolsSqlExecutionFailure.EditorUnavailable)
                 }
                 if (!surfaceStillIsolated()) {
+                    LOG.warn("zMyBatis: unsafe native console surface after native preflight")
                     restoreAfterMutation()
                     return refuse(DatabaseToolsSqlExecutionFailure.ConsoleSurfaceUnsafe)
                 }
@@ -789,6 +803,7 @@ internal class DatabaseToolsConsoleAdapter(private val project: Project) {
                     consoleDoc.modificationStamp != approvedRevision ||
                     !changeGuard.unchangedSince(generation) ||
                     approvedModel.statements().toList().map { it.rangeOffset() to it.range() } != approvedStatementRanges) {
+                    LOG.warn("zMyBatis: native script admission refused after native preflight")
                     restoreAfterMutation()
                     return refuse(DatabaseToolsSqlExecutionFailure.NativeScriptUnsupported)
                 }
@@ -962,6 +977,19 @@ internal fun preserveNativeRollbackFailure(
             reportOrdinary(cleanup as Exception)
         }
     }
+}
+
+/** Keep the same source lease through rollback; do not dispose a borrowed console. */
+internal fun finishBusyConsoleAcquisition(
+    releaseSourceLease: () -> Unit,
+    reportOrdinary: (Exception) -> Unit,
+    disposeUnclaimed: () -> Unit,
+    notifyBusy: () -> Unit,
+) {
+    withNativeExecutionCleanup(releaseSourceLease) {
+        preserveNativeRollbackFailure(null, reportOrdinary, disposeUnclaimed)
+    }
+    notifyBusy()
 }
 
 /** Shared by actual dispatch and the light IDE fixture; compare under the write lock. */

@@ -362,6 +362,42 @@ class PreparedPlanSqlMaterializerTest {
         )
     }
 
+    @Test
+    fun explicitBigintBigIntegerBridgeRejectsWrongWireMetadataAndOverflow() {
+        val stock = binding(
+            0,
+            InputValue.IntegerValue(BigInteger.valueOf(Long.MAX_VALUE)),
+            "java.math.BigInteger",
+            "BIGINT",
+            "org.apache.ibatis.type.BigIntegerTypeHandler",
+        )
+        val sql = "SELECT pg_typeof(?)::text"
+        val materialized = NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(stock)))
+        assertEquals(
+            "SELECT pg_typeof(CAST('${Long.MAX_VALUE}' AS numeric))::text",
+            (materialized as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql,
+        )
+        val unsupported = listOf(
+            stock.metadata.copy(jdbcTypeIdentity = null),
+            stock.metadata.copy(effectiveJdbcTypeIdentity = "DECIMAL"),
+            stock.metadata.copy(mappingJavaTypeIdentity = "java.lang.Object"),
+            stock.metadata.copy(typeHandlerIdentity = "org.apache.ibatis.type.ObjectTypeHandler"),
+        )
+        unsupported.forEach { metadata ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(stock.copy(metadata = metadata)))),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
+                "prepared-plan-sql-binding-metadata-unsupported",
+            )
+        }
+        val overflow = stock.copy(value = InputValue.IntegerValue(BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE)))
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(overflow))),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            "prepared-plan-sql-binding-value-unsupported",
+        )
+    }
+
     private fun plan(
         sql: String,
         bindings: List<PreparedBinding> = emptyList(),

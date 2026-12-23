@@ -91,4 +91,8 @@ internal sealed interface LeapExecutionCandidateResult {
     data class PlanFailed(
         val failure: PreparedExecutionPlanFailure,
     ) : LeapExecutionCandidateResult
+
+    data class TaskFailed(
+        val exceptionClass: Class<out Exception>,
+    ) : LeapExecutionCandidateResult
 }

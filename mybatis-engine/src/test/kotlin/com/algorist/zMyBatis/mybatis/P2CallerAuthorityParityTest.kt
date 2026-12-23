@@ -1,5 +1,15 @@
 package com.algorist.zMyBatis.mybatis
 
+import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
+import com.algorist.zMyBatis.core.execution.ExecutionTargetId
+import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
+import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
+import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
+import com.algorist.zMyBatis.core.execution.ResolvedExecutionTarget
+import com.algorist.zMyBatis.core.execution.StableDataSourceId
+import com.algorist.zMyBatis.core.materialization.NativeExecutionPlanMaterializer
+import com.algorist.zMyBatis.core.materialization.PreparedPlanSqlMaterializationResult
+import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
 import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
 import com.algorist.zMyBatis.core.input.InputEnvironment
 import com.algorist.zMyBatis.core.input.InputEnvironmentResult
@@ -12,6 +22,7 @@ import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.input.ParameterContract
 import com.algorist.zMyBatis.core.input.ProvidedInput
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
+import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationRequestResult
 import com.algorist.zMyBatis.core.preparation.PreparationResult
 import com.algorist.zMyBatis.core.preparation.PreparationSource
@@ -208,6 +219,126 @@ class P2CallerAuthorityParityTest {
         assertEquals(requirement.id, execution.rawInterpolations.single().requirementId)
         assertEquals(source.sourceGraph.rootStatement.id, execution.statementId)
         assertEquals(source.sourceRevisions, execution.sourceRevisions)
+    }
+
+    @Test
+    fun xmlOnlyNestedValuesWithExplicitBigintPreserveStockNumericBinding() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT #{test,jdbcType=BIGINT}::BIGINT AS result_value
+                    <if test="user.id == 1">, 1::BIGINT AS user_match</if>
+                    <if test="cust.name == 'test'">, 1::BIGINT AS customer_match</if>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val requirement = contract.requirements.single()
+        val databaseId = MyBatisDatabaseId("PostgreSQL")
+        val target = ResolvedExecutionTarget(
+            ExecutionTargetDescriptor(ExecutionTargetId(StableDataSourceId("fixture"), ExplicitSchemaIdentity("public")), null),
+            databaseId,
+        )
+        for (testValue in listOf(42L, 43L)) {
+            val matched = testValue == 42L
+            val input = InputValue.ObjectValue(
+                mapOf(
+                    "test" to integer(testValue),
+                    "user" to InputValue.ObjectValue(mapOf("id" to integer(if (matched) 1 else 2))),
+                    "cust" to InputValue.ObjectValue(mapOf("name" to InputValue.Text(if (matched) "test" else "different"))),
+                ),
+            )
+            val request = (MyBatisPreparationRequest.create(source, contract, environment(contract, listOf(requirement.id to input)), databaseId)
+                as PreparationRequestResult.Ready).request
+            val prepared = xmlSuccess(request)
+            val binding = prepared.orderedBindings.single()
+            assertEquals("java.math.BigInteger", binding.metadata.mappingJavaTypeIdentity)
+            assertEquals("org.apache.ibatis.type.BigIntegerTypeHandler", binding.metadata.typeHandlerIdentity)
+            assertEquals("BIGINT", binding.metadata.effectiveJdbcTypeIdentity)
+            val plan = (PreparedExecutionPlanner.freeze(prepared, target) as PreparedExecutionPlanResult.Ready).plan
+            val result = NativeExecutionPlanMaterializer.materialize(plan)
+            assertTrue("M18 native SQL expected; got $result", result is PreparedPlanSqlMaterializationResult.Ready)
+            val sql = normalizeSql((result as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql)
+            val addons = if (matched) " , 1::BIGINT AS user_match , 1::BIGINT AS customer_match" else ""
+            assertEquals("SELECT CAST('$testValue' AS numeric)::BIGINT AS result_value$addons", sql)
+        }
+    }
+
+    @Test
+    fun explicitBigIntegerHandlerRejectsGeneratedLongButInferredLongStillMaterializes() {
+        fun bindRequest(options: String): MyBatisPreparationRequest {
+            val source = xmlSource(
+                """
+                <select id="find">
+                    <bind name="amount" value="42L"/>
+                    SELECT #{amount,$options}
+                </select>
+                """.trimIndent(),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val databaseId = MyBatisDatabaseId("PostgreSQL")
+            return (MyBatisPreparationRequest.create(source, contract, environment(contract, emptyList()), databaseId)
+                as PreparationRequestResult.Ready).request
+        }
+
+        val rejected = XmlMapperPreparationEngine.prepare(bindRequest("javaType=java.math.BigInteger,jdbcType=BIGINT"))
+        assertTrue(rejected is PreparationResult.Failed)
+        val failure = (rejected as PreparationResult.Failed).failure
+        assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, failure.kind)
+        assertEquals("amount", failure.bindingProperty)
+        assertEquals("java.lang.Long", failure.diagnosticType)
+
+        val inferred = xmlSuccess(bindRequest("jdbcType=BIGINT"))
+        assertEquals("java.lang.Long", inferred.orderedBindings.single().metadata.mappingJavaTypeIdentity)
+        assertEquals("org.apache.ibatis.type.LongTypeHandler", inferred.orderedBindings.single().metadata.typeHandlerIdentity)
+        val target = ResolvedExecutionTarget(
+            ExecutionTargetDescriptor(ExecutionTargetId(StableDataSourceId("fixture"), ExplicitSchemaIdentity("public")), null),
+            MyBatisDatabaseId("PostgreSQL"),
+        )
+        val plan = (PreparedExecutionPlanner.freeze(inferred, target) as PreparedExecutionPlanResult.Ready).plan
+        val result = NativeExecutionPlanMaterializer.materialize(plan) as PreparedPlanSqlMaterializationResult.Ready
+        assertEquals("SELECT CAST('42' AS bigint)", normalizeSql(result.artifact.executionSql))
+    }
+
+    @Test
+    fun explicitBigIntegerHandlerRequiresBigIntegerRuntimeForBigint() {
+        val databaseId = MyBatisDatabaseId("PostgreSQL")
+        val target = ResolvedExecutionTarget(
+            ExecutionTargetDescriptor(ExecutionTargetId(StableDataSourceId("fixture"), ExplicitSchemaIdentity("public")), null),
+            databaseId,
+        )
+        fun prepare(runtimeType: String, options: String, value: Long = 42): PreparationResult {
+            val source = xmlSource(
+                body = """<select id="find">SELECT #{amount,$options} <if test="amount != null">AS value</if></select>""",
+                mapperParameters = listOf(parameter(0, "amount", runtimeType, null)),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val input = environment(contract, listOf(contract.requirements.single().id to integer(value)))
+            val request = (MyBatisPreparationRequest.create(source, contract, input, databaseId)
+                as PreparationRequestResult.Ready).request
+            return XmlMapperPreparationEngine.prepare(request)
+        }
+
+        val explicit = "javaType=java.math.BigInteger,jdbcType=BIGINT"
+        val rejectedTypes = listOf("java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long")
+        rejectedTypes.forEach { runtimeType ->
+            val rejected = prepare(runtimeType, explicit)
+            assertTrue("Expected $runtimeType to be incompatible with the stock BigInteger handler", rejected is PreparationResult.Failed)
+            val failure = (rejected as PreparationResult.Failed).failure
+            assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, failure.kind)
+            assertEquals("amount", failure.bindingProperty)
+            assertEquals(runtimeType, failure.diagnosticType)
+
+            val inferred = prepare(runtimeType, "jdbcType=BIGINT") as PreparationResult.Success
+            assertEquals(runtimeType, inferred.execution.orderedBindings.single().metadata.mappingJavaTypeIdentity)
+        }
+
+        listOf(Long.MIN_VALUE, Long.MAX_VALUE).forEach { boundary ->
+            val accepted = prepare("java.math.BigInteger", explicit, boundary) as PreparationResult.Success
+            val plan = (PreparedExecutionPlanner.freeze(accepted.execution, target) as PreparedExecutionPlanResult.Ready).plan
+            val result = NativeExecutionPlanMaterializer.materialize(plan) as PreparedPlanSqlMaterializationResult.Ready
+            assertEquals("SELECT CAST('$boundary' AS numeric) AS value", normalizeSql(result.artifact.executionSql))
+        }
     }
 
     @Test
