@@ -467,7 +467,7 @@ object MyBatisInvocationContractFactory {
             // this does not authorize raw interpolation or change raw-use discovery.
             val scan = ScanState(
                 excludeLiteralBindBoundTokens = documents.none {
-                    hasRawOpener(it.document, projection.selectorOnlyPropertyUseProven, fragments)
+                    hasRawOpener(it.document, it.namespace, projection.selectorOnlyPropertyUseProven, fragments)
                 },
             )
             inspectNode(
@@ -649,6 +649,7 @@ object MyBatisInvocationContractFactory {
 
         private fun hasRawOpener(
             document: Document,
+            namespace: String,
             selectorOnlyPropertyUseProven: Boolean,
             fragments: Map<String, FragmentRef>,
         ): Boolean {
@@ -666,7 +667,7 @@ object MyBatisInvocationContractFactory {
                         !isProvenSelectorOnlyProperty(
                             element = element,
                             attributeName = value.nodeName,
-                            rawValue = rawValue,
+                            namespace = namespace,
                             selectorOnlyPropertyUseProven = selectorOnlyPropertyUseProven,
                             fragments = fragments,
                         )
@@ -677,7 +678,7 @@ object MyBatisInvocationContractFactory {
         private fun isProvenSelectorOnlyProperty(
             element: Element,
             attributeName: String,
-            rawValue: String,
+            namespace: String,
             selectorOnlyPropertyUseProven: Boolean,
             fragments: Map<String, FragmentRef>,
         ): Boolean {
@@ -688,33 +689,76 @@ object MyBatisInvocationContractFactory {
             if (element.tagName != "property" || attributeName != "value") return false
             val propName = element.getAttribute("name")
             if (propName.isEmpty()) return false
-            val refidAttr = parentInclude.getAttribute("refid")
+            val refidAttr = parentInclude.getAttribute("refid").trim()
+            if (refidAttr.isEmpty()) return false
             if (StaticXmlInclude.hasProperty(refidAttr)) return true
-            val targetFragment = fragments.values.firstOrNull { ref ->
-                ref.element.getAttribute("id").trim() == refidAttr.trim()
-            } ?: return false
-            return !fragmentReferencesProperty(targetFragment.element, propName)
+            val canonicalKey = StaticXmlInclude.qualify(namespace, refidAttr)
+            val targetFragment = fragments[canonicalKey]
+                ?: fragments[refidAttr.takeIf { "." in it }]
+                ?: return false
+            return !fragmentReferencesProperty(
+                node = targetFragment.element,
+                namespace = targetFragment.document.namespace,
+                propName = propName,
+                fragments = fragments,
+                visitedFragments = setOf(canonicalKey),
+            )
         }
 
-        private fun fragmentReferencesProperty(node: Node, propName: String): Boolean {
+        private fun fragmentReferencesProperty(
+            node: Node,
+            namespace: String,
+            propName: String,
+            fragments: Map<String, FragmentRef>,
+            visitedFragments: Set<String>,
+        ): Boolean {
+            val token = "$" + "{$propName}"
             if (node is Element && node.tagName == "include") {
                 val childProps = directChildren(node).filter { it.tagName == "property" }
-                if (childProps.any { it.getAttribute("name") == propName }) return false
+                val reboundProp = childProps.firstOrNull { it.getAttribute("name") == propName }
+                if (reboundProp != null) {
+                    val reboundVal = reboundProp.getAttribute("value")
+                    if (!StaticXmlInclude.hasProperty(reboundVal)) return false
+                    val nestedRefid = node.getAttribute("refid").trim()
+                    val nestedKey = StaticXmlInclude.qualify(namespace, nestedRefid)
+                    if (nestedKey in visitedFragments) return false
+                    val nestedFrag = fragments[nestedKey] ?: return true
+                    val forwardedName = reboundVal.removePrefix("$" + "{").removeSuffix("}").takeIf {
+                        reboundVal.startsWith("$" + "{") && reboundVal.endsWith("}")
+                    } ?: return true
+                    return fragmentReferencesProperty(
+                        node = nestedFrag.element,
+                        namespace = nestedFrag.document.namespace,
+                        propName = forwardedName,
+                        fragments = fragments,
+                        visitedFragments = visitedFragments + nestedKey,
+                    )
+                }
             }
             val text = node.nodeValue.orEmpty()
-            if (text.contains("\${$propName}")) return true
+            if (text.contains(token)) return true
             if (node is Element) {
                 val isInclude = node.tagName == "include"
                 for (i in 0 until node.attributes.length) {
                     val attr = node.attributes.item(i)
                     if (isInclude && attr.nodeName == "refid") continue
                     val attrVal = attr.nodeValue.orEmpty()
-                    if (attrVal.contains("\${$propName}")) return true
+                    if (attrVal.contains(token)) return true
                 }
             }
             val children = node.childNodes
             for (i in 0 until children.length) {
-                if (fragmentReferencesProperty(children.item(i), propName)) return true
+                if (
+                    fragmentReferencesProperty(
+                        node = children.item(i),
+                        namespace = namespace,
+                        propName = propName,
+                        fragments = fragments,
+                        visitedFragments = visitedFragments,
+                    )
+                ) {
+                    return true
+                }
             }
             return false
         }
