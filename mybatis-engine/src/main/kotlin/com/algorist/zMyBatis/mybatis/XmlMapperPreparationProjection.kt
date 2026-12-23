@@ -290,10 +290,23 @@ internal object XmlMapperPreparationProjection {
             ) {
                 return true
             }
+            if (node is Element && hasSplitOpenerInDirectText(node)) return true
             val children = node.childNodes
             for (index in 0 until children.length) nodes.add(children.item(index))
         }
         return false
+    }
+
+    private fun hasSplitOpenerInDirectText(element: Element): Boolean {
+        val sb = StringBuilder()
+        val children = element.childNodes
+        for (i in 0 until children.length) {
+            val child = children.item(i)
+            if (child.nodeType == Node.TEXT_NODE || child.nodeType == Node.CDATA_SECTION_NODE) {
+                sb.append(child.nodeValue.orEmpty())
+            }
+        }
+        return StaticXmlInclude.hasProperty(sb.toString())
     }
 
     // This identifies attribute roles only; it does not establish selection authority.
