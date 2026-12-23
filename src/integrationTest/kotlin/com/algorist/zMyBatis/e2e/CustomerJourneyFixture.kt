@@ -7,9 +7,12 @@ import com.intellij.driver.model.OnDispatcher
 import com.intellij.driver.model.RemoteMouseButton
 import com.intellij.driver.sdk.Document
 import com.intellij.driver.sdk.FileEditorManager
+import com.intellij.driver.sdk.Project
+import com.intellij.driver.sdk.VirtualFile
 import com.intellij.driver.sdk.invokeAction
 import com.intellij.driver.sdk.openFile
 import com.intellij.driver.sdk.singleProject
+import com.intellij.driver.sdk.ui.components.UiComponent
 import com.intellij.driver.sdk.ui.components.common.codeEditorForFile
 import com.intellij.driver.sdk.ui.components.elements.button
 import com.intellij.driver.sdk.ui.components.elements.dialog
@@ -18,20 +21,45 @@ import com.intellij.driver.sdk.ui.components.elements.list
 import com.intellij.driver.sdk.ui.components.elements.popup
 import com.intellij.driver.sdk.ui.components.elements.popupMenu
 import com.intellij.driver.sdk.ui.components.elements.popups
+import com.intellij.driver.sdk.ui.components.elements.textField
 import com.intellij.driver.sdk.ui.components.elements.waitForNoOpenedDialogs
 import com.intellij.driver.sdk.ui.ui
 import com.intellij.driver.sdk.waitFor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 private const val CUSTOMER_MAPPER = "CustomerMapper.xml"
+private const val NESTED_XML_MAPPER = "XmlOnlyInputValidationMapper.xml"
 private const val CUSTOMER_SQL = "SELECT * FROM customers"
 private const val CUSTOMER_PREVIEW = "zMyBatis — SQL Preview"
+private const val JDBC_CONSOLE_CLASS = "com.intellij.database.console.JdbcConsole"
+
+@Remote("com.intellij.database.console.session.DatabaseSessionManager", plugin = "com.intellij.database/intellij.database.connectivity")
+private interface CustomerDatabaseSessionsRemote {
+    fun getSessions(project: Project, dataSource: FixtureLocalDataSource): List<CustomerDatabaseSessionRemote>
+}
+
+@Remote("com.intellij.database.console.session.DatabaseSession", plugin = "com.intellij.database/intellij.database.connectivity")
+private interface CustomerDatabaseSessionRemote {
+    fun getClients(): Array<CustomerDatabaseSessionClientRemote>
+}
+
+@Remote("com.intellij.database.console.client.DatabaseSessionClient", plugin = "com.intellij.database/intellij.database.connectivity")
+private interface CustomerDatabaseSessionClientRemote
+
+@Remote("com.intellij.database.console.JdbcConsoleCore", plugin = "com.intellij.database/intellij.database.core.impl")
+private interface CustomerJdbcConsoleCoreRemote {
+    fun isValid(): Boolean
+    fun getVirtualFile(): VirtualFile
+}
+
+private data class CustomerConsoleIdentity(val virtualFilePath: String, val jvmIdentity: Int)
 
 @Remote("com.intellij.openapi.fileEditor.FileDocumentManager")
 interface CustomerJourneyFileDocumentManager {
@@ -217,12 +245,190 @@ internal fun Driver.executeSavedCustomerJourney(projectDir: Path, data: Customer
     execute(changed, selectTarget = false)
 }
 
+private fun Driver.countValidCustomerJdbcConsoles(projectDir: Path): Int =
+    validCustomerJdbcConsoleIdentities(projectDir).size
+
+private fun Driver.validCustomerJdbcConsoleIdentities(projectDir: Path): Set<CustomerConsoleIdentity> = withContext(OnDispatcher.EDT) {
+    val project = singleProject()
+    val facade = utility(FixtureDbPsiFacadeUtility::class).getInstance(project)
+    val source = facade.getDataSources().single()
+    check(source.getName() == POSTGRES_E2E_DATA_SOURCE_NAME)
+    val local = cast(checkNotNull(source.getDelegateDataSource()), FixtureLocalDataSource::class)
+    check(local.getUniqueId() == readPostgreSqlDataSourceId(projectDir))
+    // Match production's session inventory and validity predicate. Ref.className
+    // is the concrete runtime type (JdbcConsole is final). Read validity through
+    // its core interface; the implementation class moves across IDE builds.
+    utility(CustomerDatabaseSessionsRemote::class).getSessions(project, local)
+        .flatMap { it.getClients().asList() }
+        .filter { (it as RefWrapper).getRef().className() == JDBC_CONSOLE_CLASS }
+        // Driver assigns a new transport handle on each read. Pair the stable
+        // virtual-file path with the actual console object's JVM identity instead.
+        .mapNotNullTo(mutableSetOf()) { client ->
+            val console = cast(client, CustomerJdbcConsoleCoreRemote::class)
+            if (!console.isValid()) null else CustomerConsoleIdentity(
+                cast(console.getVirtualFile(), VirtualFile::class).getPath(),
+                (client as RefWrapper).getRef().identityHashCode(),
+            )
+        }
+}
+
+/**
+ * Cold zero-console invocation on a freshly provisioned project datasource with sqlPreview=false.
+ * Verifies the exact reported resultMap-bearing zero-binding SELECT reaches the visible native
+ * result grid without any test-side tab click while preserving editor and disk state.
+ */
+internal fun Driver.executeColdCustomerJourney(
+    projectDir: Path,
+    data: CustomerJourneyData,
+) {
+    val expected = data.rows()
+    assertTrue(expected.isNotEmpty())
+    assertEquals(0, exactCustomerGridCount(expected), "stale visible grid cannot certify cold customer invocation")
+    openFile(CUSTOMER_MAPPER)
+    val editor = ui.codeEditorForFile(CUSTOMER_MAPPER)
+    val original = Files.readString(projectDir.resolve(CUSTOMER_MAPPER))
+
+    editor.clickOn(CUSTOMER_SQL)
+    editor.clickOn(CUSTOMER_SQL, RemoteMouseButton.RIGHT)
+    val item = ui.popupMenu().findMenuItemByText("Execute (zMyBatis)")
+    assertEquals("Execute (zMyBatis)", item.getText())
+    val before = savedCustomerEditorState(projectDir)
+    assertFalse(before.unsaved)
+    assertEquals(original, before.text)
+    assertEquals(original, before.diskText)
+    assertEquals(0, countValidCustomerJdbcConsoles(projectDir),
+        "the first mapper invocation must start without a valid native console")
+    item.click()
+    waitFor("cold customer mapper context menu closes", timeout = 10.seconds) {
+        ui.popups().list().none { it.hasText("Execute (zMyBatis)") }
+    }
+    waitFor("cold customer datasource chooser or explicit refusal", timeout = 30.seconds) {
+        customerFailureVisible() || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+    }
+    assertFalse(customerFailureVisible())
+    val list = ui.popup().list()
+    list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+    list.setFocus()
+    list.keyboard { right() }
+    waitFor("cold customer explicit public schema or refusal", timeout = 3.minutes) {
+        customerFailureVisible() || ui.popups().list().lastOrNull()?.hasText("public") == true
+    }
+    assertFalse(customerFailureVisible())
+    ui.popups().list().last().waitOneText("public").click()
+
+    waitFor("fresh visible cold customer result or refusal", timeout = 2.minutes) {
+        customerFailureVisible() || try {
+            exactCustomerGridCount(expected) == 1
+        } catch (_: com.intellij.driver.sdk.WaitForException) {
+            false
+        }
+    }
+    assertFalse(customerFailureVisible())
+    assertFalse(ui.isDialogOpened("//div[@title='$CUSTOMER_PREVIEW']"), "sqlPreview=false read-only SELECT must not open preview")
+    assertEquals(1, exactCustomerGridCount(expected))
+    assertEquals(1, countValidCustomerJdbcConsoles(projectDir),
+        "the cold result must be backed by one valid native console")
+    println("ZMYBATIS_573_COLD_CUSTOMER valid_console_count_before=0 valid_console_count_after=1")
+    ui.waitForNoOpenedDialogs()
+    assertEquals(
+        before,
+        savedCustomerEditorState(projectDir),
+        "cold customer execution must preserve source, revision, caret, selection, editor set and disk state",
+    )
+    println("ZMYBATIS_573_COLD_CUSTOMER native_grid_verified=true editor_preserved=true")
+}
+
+internal fun writeNestedXmlInputJourneyMapper(projectDir: Path) {
+    Files.writeString(projectDir.resolve(NESTED_XML_MAPPER), """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+        <mapper namespace="fixture.XmlOnlyInputValidationMapper">
+            <select id="findByIdJSON">
+                SELECT #{test,jdbcType=BIGINT}::BIGINT AS result_value
+                <if test="user.id == 1">, 1::BIGINT AS user_match</if>
+                <if test="cust.name == 'test'">, 1::BIGINT AS customer_match</if>
+            </select>
+        </mapper>
+    """.trimIndent())
+}
+
+internal fun Driver.executeNestedXmlInputJourney(projectDir: Path) {
+    val originalIdentities = validCustomerJdbcConsoleIdentities(projectDir)
+    assertEquals(1, originalIdentities.size, "the preceding cold mapper owns the only eligible console")
+    val mapperPath = projectDir.resolve(NESTED_XML_MAPPER)
+    val before = Files.readString(mapperPath)
+    openFile(NESTED_XML_MAPPER)
+    val editor = ui.codeEditorForFile(NESTED_XML_MAPPER)
+    val select = "SELECT #{test,jdbcType=BIGINT}"
+    fun execute(expected: List<String>, selectTarget: Boolean, fill: com.intellij.driver.sdk.ui.Finder.() -> Unit) {
+        assertEquals(0, exactCustomerGridCount(listOf(expected)), "a stale result cannot satisfy M18")
+        editor.clickOn(select)
+        editor.clickOn(select, RemoteMouseButton.RIGHT)
+        ui.popupMenu().findMenuItemByText("Execute (zMyBatis)").click()
+        if (selectTarget) {
+            waitFor("M18 datasource chooser or refusal", timeout = 30.seconds) {
+                customerFailureVisible() || ui.popups().list().any { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }
+            }
+            assertFalse(customerFailureVisible(), "M18 should reach the fixture datasource chooser")
+            val list = ui.popups().list().single { it.hasText(POSTGRES_E2E_DATA_SOURCE_NAME) }.list()
+            list.clickItem(POSTGRES_E2E_DATA_SOURCE_NAME, fullMatch = false)
+            list.setFocus()
+            list.keyboard { right() }
+            waitFor("M18 explicit public schema", timeout = 30.seconds) {
+                ui.popups().list().lastOrNull()?.hasText("public") == true
+            }
+            ui.popups().list().last().waitOneText("public").click()
+        }
+        ui.dialog(title = "Enter MyBatis Parameters") {
+            fill(this)
+            button("OK").click()
+        }
+        waitFor("M18 exact native result or refusal", timeout = 2.minutes) {
+            customerFailureVisible() || try {
+                exactCustomerGridCount(listOf(expected)) == 1
+            } catch (_: com.intellij.driver.sdk.WaitForException) {
+                false
+            }
+        }
+        assertFalse(customerFailureVisible(), "M18 needs a native result, not a refusal")
+        assertEquals(1, exactCustomerGridCount(listOf(expected)))
+        assertEquals(originalIdentities, validCustomerJdbcConsoleIdentities(projectDir), "M18 must reuse the live console")
+        val manager = service(FileEditorManager::class, singleProject())
+        val selected = checkNotNull(manager.getSelectedTextEditor())
+        assertEquals(mapperPath.toString(), selected.getVirtualFile().getPath())
+        assertEquals(before, selected.getDocument().getText())
+        assertEquals(before, Files.readString(mapperPath))
+    }
+    execute(listOf("42042", "1", "1"), selectTarget = true) {
+        for ((path, value) in listOf("test" to "42042", "user.id" to "1", "cust.name" to "test")) {
+            val field = textField { byType("javax.swing.JTextField") and byAccessibleName(path) }
+            field.click()
+            field.keyboard { typeText(value) }
+        }
+    }
+    execute(listOf("43043"), selectTarget = false) {
+        val tabs = x(UiComponent::class.java) { byType("javax.swing.JTabbedPane") }
+        tabs.setFocus()
+        tabs.keyboard { right() }
+        val json = textArea()
+        waitFor("real M18 JSON editor is selected", timeout = 10.seconds) { json.component.isShowing() }
+        val template = json.text
+        assertTrue(listOf("\"test\"", "\"user\"", "\"id\"", "\"cust\"", "\"name\"").all(template::contains))
+        json.click()
+        json.keyboard {
+            hotKey(KeyEvent.VK_CONTROL, KeyEvent.VK_A)
+            typeText("""{"user":{"id":2},"cust":{"name":"different"},"test":43043}""")
+        }
+    }
+    println("ZMYBATIS_M18 fields_native=true json_native=true same_console=true editor_preserved=true")
+}
+
 /**
  * Bounded oracle for the pinned fixture's observed UTF-8 .sql history.
  * A complete framed body must equal one of the known single-line statements.
  * This is not a general SQL parser or a maintained IDE storage contract.
  */
-internal fun framedNativeHistoryMatches(bytes: ByteArray, expected: Set<String>): Set<String> {
+internal fun framedNativeHistoryRecords(bytes: ByteArray, expected: Set<String>): List<String> {
     val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
     check('\u0000' !in text) { "native SQL history contains NUL" }
     val lines = text.lines()
@@ -238,14 +444,19 @@ internal fun framedNativeHistoryMatches(bytes: ByteArray, expected: Set<String>)
         val end = boundaries.getOrElse(index + 1) { lines.size }
         val body = lines.subList(start + 1, end).joinToString("\n").trim()
         expected.firstOrNull { body == "$it;" }
-    }.toSet()
+    }
 }
+
+internal fun framedNativeHistoryMatches(bytes: ByteArray, expected: Set<String>): Set<String> =
+    framedNativeHistoryRecords(bytes, expected).toSet()
 
 private fun verifyCustomerHistoryOracleControls(base: String, edited: String, cancelled: String) {
     val expected = setOf(base, edited, cancelled)
     val header = ";-- fixture metadata --"
+    fun records(text: String) = framedNativeHistoryRecords(text.toByteArray(Charsets.UTF_8), expected)
     fun matches(text: String) = framedNativeHistoryMatches(text.toByteArray(Charsets.UTF_8), expected)
     check(matches("$header\n$edited;") == setOf(edited))
+    check(records("$header\n$base;\n$header\n$edited;\n$header\n$base;") == listOf(base, edited, base))
     check(matches("$header\n$base;\n$header\n$edited;\n$header\n$base;") == setOf(base, edited))
     check(matches("$header\n$cancelled;") == setOf(cancelled))
     check(matches("$base;\n$edited;").isEmpty())
@@ -258,7 +469,10 @@ private fun verifyCustomerHistoryOracleControls(base: String, edited: String, ca
 }
 
 /** Run only after normal close of the disposable Starter application. */
-internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: String) {
+internal fun assertCustomerJourneyNativeHistory(
+    configDir: Path,
+    cancelledSql: String,
+) {
     val history = configDir.resolve("consoles/.history")
     assertTrue(Files.isDirectory(history), "native history must exist after normal IDE close")
     val editedSql = "$CUSTOMER_SQL WHERE id = 2"
@@ -270,7 +484,7 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
         paths.filter { Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).isRegularFile }
             .toList()
     }
-    val matches = mutableSetOf<String>()
+    val perFileMatches = mutableListOf<Set<String>>()
     var sqlFiles = 0
     for (file in files) {
         val bytes = Files.readAllBytes(file)
@@ -280,16 +494,20 @@ internal fun assertCustomerJourneyNativeHistory(configDir: Path, cancelledSql: S
             "cancelled SQL must not enter native history")
         if (file.fileName.toString().endsWith(".sql", ignoreCase = true)) {
             sqlFiles++
-            matches.addAll(framedNativeHistoryMatches(bytes, expected))
+            perFileMatches.add(framedNativeHistoryMatches(bytes, expected))
         }
     }
     assertTrue(sqlFiles > 0, "observed native SQL history representation must exist")
-    assertTrue(CUSTOMER_SQL in matches, "complete framed base SQL record must enter native history")
-    assertTrue(editedSql in matches, "complete framed edited SQL record must enter native history")
-    assertTrue(defaultSql in matches, "complete framed default-policy SQL record must enter native history")
-    assertFalse(cancelledSql in matches, "cancelled record must not enter native history")
+    assertFalse(perFileMatches.any { cancelledSql in it }, "cancelled record must not enter native history")
+    val savedRecords = setOf(CUSTOMER_SQL, editedSql, defaultSql)
+    // Require all three saved-journey statements in the same console history file so a
+    // separate datasource's cold execution of CUSTOMER_SQL cannot mask a missing saved record.
+    assertTrue(
+        perFileMatches.any { it.containsAll(savedRecords) },
+        "complete framed base, edited and default-policy records must appear together in the saved console history",
+    )
     println("ZMYBATIS_SAVE_PROBE history_framed_records=verified sql_files=$sqlFiles " +
-        "base=true edited=true default=true cancelled=false oracle_controls=verified")
+        "base=true edited=true default=true cancelled=false same_console_file=true oracle_controls=verified")
 }
 
 /**

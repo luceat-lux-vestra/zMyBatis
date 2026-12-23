@@ -119,6 +119,10 @@ internal class LeapExecutionDeliveryCoordinator(project: Project) {
                 onFailure(LeapExecutionDeliveryFailure.PlanFailed(candidate.failure))
                 return
             }
+            is LeapExecutionCandidateResult.TaskFailed -> {
+                onFailure(LeapExecutionDeliveryFailure.CandidatePreparationTaskFailed(candidate.exceptionClass))
+                return
+            }
         }
 
         if (!isInvocationActive()) {
@@ -335,6 +339,10 @@ internal fun planMatchesResolvedTarget(
 internal sealed interface LeapExecutionDeliveryFailure {
     data object InvocationInvalidated : LeapExecutionDeliveryFailure
     data object CandidatePreparationCancelled : LeapExecutionDeliveryFailure
+
+    data class CandidatePreparationTaskFailed(
+        val exceptionClass: Class<out Exception>,
+    ) : LeapExecutionDeliveryFailure
 
     data class SourceInvalid(
         val failure: SourceGraphRevalidationFailure,
