@@ -429,7 +429,7 @@ class P2CallerAuthorityParityTest {
         val input = contract.requirements.single()
         assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
         assertEquals(
-            listOf("picked", "picked"),
+            listOf("picked"),
             input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
         )
         val environment = environment(
