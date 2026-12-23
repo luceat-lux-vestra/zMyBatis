@@ -467,7 +467,7 @@ object MyBatisInvocationContractFactory {
             // this does not authorize raw interpolation or change raw-use discovery.
             val scan = ScanState(
                 excludeLiteralBindBoundTokens = documents.none {
-                    hasRawOpener(it.document, projection.selectorOnlyPropertyUseProven)
+                    hasRawOpener(it.document, projection.selectorOnlyPropertyUseProven, fragments)
                 },
             )
             inspectNode(
@@ -647,7 +647,11 @@ object MyBatisInvocationContractFactory {
             }
         }
 
-        private fun hasRawOpener(document: Document, selectorOnlyPropertyUseProven: Boolean): Boolean {
+        private fun hasRawOpener(
+            document: Document,
+            selectorOnlyPropertyUseProven: Boolean,
+            fragments: Map<String, FragmentRef>,
+        ): Boolean {
             // Inspect decoded DOM text and attributes, not only serialized XML spellings.
             // Keep the entire decoded text check, including escaped or incomplete openers.
             if (StaticXmlInclude.hasProperty(document.documentElement.textContent.orEmpty())) return true
@@ -657,11 +661,59 @@ object MyBatisInvocationContractFactory {
                 val attributes = element.attributes
                 (0 until attributes.length).any { attribute ->
                     val value = attributes.item(attribute)
-                    StaticXmlInclude.hasProperty(value.nodeValue.orEmpty()) &&
-                        !(selectorOnlyPropertyUseProven &&
-                            XmlMapperPreparationProjection.isSelectionPropertyAttribute(element, value.nodeName))
+                    val rawValue = value.nodeValue.orEmpty()
+                    StaticXmlInclude.hasProperty(rawValue) &&
+                        !isProvenSelectorOnlyProperty(
+                            element = element,
+                            attributeName = value.nodeName,
+                            rawValue = rawValue,
+                            selectorOnlyPropertyUseProven = selectorOnlyPropertyUseProven,
+                            fragments = fragments,
+                        )
                 }
             }
+        }
+
+        private fun isProvenSelectorOnlyProperty(
+            element: Element,
+            attributeName: String,
+            rawValue: String,
+            selectorOnlyPropertyUseProven: Boolean,
+            fragments: Map<String, FragmentRef>,
+        ): Boolean {
+            if (!selectorOnlyPropertyUseProven) return false
+            if (element.tagName == "include" && attributeName == "refid") return true
+            val parentInclude = (element.parentNode as? Element)?.takeIf { it.tagName == "include" }
+                ?: return false
+            if (element.tagName != "property" || attributeName != "value") return false
+            val propName = element.getAttribute("name")
+            if (propName.isEmpty()) return false
+            val refidAttr = parentInclude.getAttribute("refid")
+            if (StaticXmlInclude.hasProperty(refidAttr)) return true
+            val targetFragment = fragments.values.firstOrNull { ref ->
+                ref.fragment.getAttribute("id").trim() == refidAttr.trim()
+            } ?: return false
+            return !fragmentReferencesProperty(targetFragment.fragment, propName)
+        }
+
+        private fun fragmentReferencesProperty(node: Node, propName: String): Boolean {
+            if (node is Element && node.tagName == "include") {
+                val childProps = directChildren(node).filter { it.tagName == "property" }
+                if (childProps.any { it.getAttribute("name") == propName }) return false
+            }
+            val text = node.nodeValue.orEmpty()
+            if (text.contains("\${$propName}")) return true
+            if (node is Element) {
+                for (i in 0 until node.attributes.length) {
+                    val attrVal = node.attributes.item(i).nodeValue.orEmpty()
+                    if (attrVal.contains("\${$propName}")) return true
+                }
+            }
+            val children = node.childNodes
+            for (i in 0 until children.length) {
+                if (fragmentReferencesProperty(children.item(i), propName)) return true
+            }
+            return false
         }
 
         private fun isSelfContainedBindLiteral(expression: String): Boolean =
