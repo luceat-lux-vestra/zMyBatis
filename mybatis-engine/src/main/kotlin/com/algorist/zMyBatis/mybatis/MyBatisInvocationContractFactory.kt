@@ -461,7 +461,12 @@ object MyBatisInvocationContractFactory {
             val rootDocument = documents.single { it.projected.rootStatementDocument }
             val rootStatement = directChildren(rootDocument.document.documentElement)
                 .single { it.tagName in setOf("select", "insert", "update", "delete") }
-            val scan = ScanState()
+            // A literal bind value is data, not SQL text. Only omit its bound-token
+            // evidence when the captured mapper documents have no property/raw opener:
+            // otherwise later SQL construction has not been proved independent of that value.
+            val scan = ScanState(
+                excludeLiteralBindBoundTokens = documents.none { hasRawOpener(it.document) },
+            )
             inspectNode(
                 node = rootStatement,
                 rootNamespace = rootDocument.namespace,
@@ -577,7 +582,12 @@ object MyBatisInvocationContractFactory {
                     val attributes = node.attributes
                     for (index in 0 until attributes.length) {
                         val attribute = attributes.item(index)
-                        inspectText(attribute.nodeValue.orEmpty(), variables, scan, source)
+                        val value = attribute.nodeValue.orEmpty()
+                        val literalBindValue = scan.excludeLiteralBindBoundTokens &&
+                            node.tagName == "bind" &&
+                            attribute.nodeName == "value" &&
+                            isSelfContainedBindLiteral(value.trim())
+                        inspectText(value, variables, scan, source, collectBound = !literalBindValue)
                     }
                     node.childNodes.forEachNode { child ->
                         inspectNode(
@@ -594,22 +604,25 @@ object MyBatisInvocationContractFactory {
             variables: Map<String, String>,
             scan: ScanState,
             source: SourceEvidence,
+            collectBound: Boolean = true,
         ) {
-            // Use stock MyBatis token boundaries, including escaped openers and closers.
-            // The parser's rendered result is deliberately ignored; only bound evidence is collected.
-            GenericTokenParser("#{", "}") { content ->
-                val expression = content.substringBefore(',').trim()
-                val root = expression.substringBefore('.').substringBefore('[').trim()
-                if (expression.isNotEmpty() && root !in scan.internalNames) {
-                    scan.requiresCallerObject = true
-                    scan.objectEvidence += InputEvidence.Placeholder(
-                        kind = InputKind.BOUND,
-                        expression = expression,
-                        source = source,
-                    )
-                }
-                ""
-            }.parse(text)
+            if (collectBound) {
+                // Use stock MyBatis token boundaries, including escaped openers and closers.
+                // The parser's rendered result is deliberately ignored; only bound evidence is collected.
+                GenericTokenParser("#{", "}") { content ->
+                    val expression = content.substringBefore(',').trim()
+                    val root = expression.substringBefore('.').substringBefore('[').trim()
+                    if (expression.isNotEmpty() && root !in scan.internalNames) {
+                        scan.requiresCallerObject = true
+                        scan.objectEvidence += InputEvidence.Placeholder(
+                            kind = InputKind.BOUND,
+                            expression = expression,
+                            source = source,
+                        )
+                    }
+                    ""
+                }.parse(text)
+            }
             rawInterpolation.findAll(text).forEach { match ->
                 val propertyKey = match.groupValues[1]
                 val expression = propertyKey.trim()
@@ -628,6 +641,19 @@ object MyBatisInvocationContractFactory {
                     expression = expression,
                     source = source,
                 )
+            }
+        }
+
+        private fun hasRawOpener(document: Document): Boolean {
+            // Inspect decoded DOM text and attributes, not only serialized XML spellings.
+            // Even an escaped or incomplete opener keeps the existing conservative scan.
+            if (StaticXmlInclude.hasProperty(document.documentElement.textContent.orEmpty())) return true
+            val elements = document.getElementsByTagName("*")
+            return (0 until elements.length).any { index ->
+                val attributes = elements.item(index).attributes
+                (0 until attributes.length).any { attribute ->
+                    StaticXmlInclude.hasProperty(attributes.item(attribute).nodeValue.orEmpty())
+                }
             }
         }
 
@@ -696,7 +722,7 @@ object MyBatisInvocationContractFactory {
             val element: Element,
         )
 
-        private class ScanState {
+        private class ScanState(val excludeLiteralBindBoundTokens: Boolean) {
             var requiresCallerObject: Boolean = false
             val rawUses = mutableListOf<RawUse>()
             val objectEvidence = mutableListOf<InputEvidence>()

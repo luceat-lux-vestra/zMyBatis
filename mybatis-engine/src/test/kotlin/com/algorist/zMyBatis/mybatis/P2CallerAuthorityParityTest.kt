@@ -446,6 +446,66 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun fixedIncludeBindStringLiteralDoesNotManufactureCallerInput() {
+        val source = xmlSource(
+            body = """
+                <sql id="value">
+                    <bind name="literal" value="'#{picked}'"/>
+                    #{literal,jdbcType=VARCHAR}
+                </sql>
+                <select id="find">
+                    SELECT <include refid="value"><property name="picked" value="unused"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertTrue(contract.requirements.isEmpty())
+
+        val execution = xmlSuccess(request(source, contract, environment(contract, emptyList())))
+
+        assertMatchesStock(source, null, execution)
+        assertEquals("SELECT ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("literal"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(InputValue.Text("#{picked}")), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun fixedIncludeBindStringLiteralDoesNotHideRealSameNamedSqlBinding() {
+        val source = xmlSource(
+            body = """
+                <sql id="value">
+                    <bind name="literal" value="'#{picked}'"/>
+                    #{literal,jdbcType=VARCHAR}, #{picked,jdbcType=BIGINT}
+                </sql>
+                <select id="find">
+                    SELECT <include refid="value"><property name="picked" value="unused"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
+        assertEquals(
+            listOf("picked"),
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+        )
+        val environment = environment(
+            contract,
+            listOf(input.id to InputValue.ObjectValue(mapOf("picked" to integer(42)))),
+        )
+
+        val execution = xmlSuccess(request(source, contract, environment))
+
+        assertMatchesStock(source, mapOf("picked" to 42L), execution)
+        assertEquals(listOf("literal", "picked"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(InputValue.Text("#{picked}"), integer(42)), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.
