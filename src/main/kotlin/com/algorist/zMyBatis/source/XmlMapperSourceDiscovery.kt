@@ -6,6 +6,7 @@ import com.algorist.zMyBatis.core.source.SourceRevision
 import com.algorist.zMyBatis.core.source.SourceSnapshot
 import com.algorist.zMyBatis.core.source.StatementKind
 import java.io.StringReader
+import java.util.ArrayDeque
 import javax.xml.stream.XMLInputFactory
 import javax.xml.stream.XMLStreamConstants
 import javax.xml.stream.XMLStreamException
@@ -61,6 +62,7 @@ data class XmlMapperIncludeReference(
     val owner: XmlMapperDeclarationRef,
     val sourceRange: SourceRange,
     val properties: List<Pair<String, String>> = emptyList(),
+    val hasInvalidProperties: Boolean = false,
 )
 
 enum class XmlUnsupportedSemanticsKind {
@@ -149,7 +151,7 @@ object XmlMapperSourceDiscovery {
         var rootSeen = false
         var currentOwner: XmlMapperDeclarationRef? = null
         var currentOwnerDepth = -1
-        var pendingInclude: PendingInclude? = null
+        val pendingIncludes = ArrayDeque<PendingInclude>()
         var startTagIndex = 0
 
         while (reader.hasNext()) {
@@ -222,7 +224,7 @@ object XmlMapperSourceDiscovery {
                     }
 
                     if (localName == "include") {
-                        if (!isUnqualifiedElement(reader) || pendingInclude != null) {
+                        if (!isUnqualifiedElement(reader)) {
                             return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
                         }
                         val owner = currentOwner
@@ -231,21 +233,34 @@ object XmlMapperSourceDiscovery {
                         if (refid == null || refid.isBlank()) {
                             return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
                         }
-                        pendingInclude = PendingInclude(XmlMapperIncludeReference(refid, owner, sourceRange), depth)
-                    } else if (localName == "property" && pendingInclude?.depth == depth - 1) {
-                        if (!isUnqualifiedElement(reader)) return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
+                        val nested = pendingIncludes.isNotEmpty()
+                        if (nested) pendingIncludes.forEach { it.invalid = true }
+                        pendingIncludes.addLast(
+                            PendingInclude(
+                                reference = XmlMapperIncludeReference(refid, owner, sourceRange),
+                                depth = depth,
+                                invalid = nested,
+                            ),
+                        )
+                    } else if (localName == "property" && pendingIncludes.lastOrNull()?.depth == depth - 1) {
+                        val currentInclude = pendingIncludes.last()
                         val name = reader.getAttributeValue(null, "name")
-                            ?: return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
                         val value = reader.getAttributeValue(null, "value")
-                            ?: return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
-                        pendingInclude.properties += name to value
+                        if (!isUnqualifiedElement(reader) || name == null || value == null) {
+                            currentInclude.invalid = true
+                        } else {
+                            currentInclude.properties += name to value
+                        }
                     }
                 }
 
                 XMLStreamConstants.END_ELEMENT -> {
-                    pendingInclude?.takeIf { it.depth == depth }?.let { completed ->
-                        includes += completed.reference.copy(properties = completed.properties.toList())
-                        pendingInclude = null
+                    pendingIncludes.lastOrNull()?.takeIf { it.depth == depth }?.let { completed ->
+                        pendingIncludes.removeLast()
+                        includes += completed.reference.copy(
+                            properties = completed.properties.toList(),
+                            hasInvalidProperties = completed.invalid,
+                        )
                     }
                     if (currentOwner != null && depth == currentOwnerDepth) {
                         currentOwner = null
@@ -313,6 +328,7 @@ object XmlMapperSourceDiscovery {
         val reference: XmlMapperIncludeReference,
         val depth: Int,
         val properties: MutableList<Pair<String, String>> = mutableListOf(),
+        var invalid: Boolean = false,
     )
 
     private data class LexicalStartTag(

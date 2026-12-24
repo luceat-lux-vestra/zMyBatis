@@ -42,6 +42,7 @@ internal object XmlMapperPreparationProjection {
     private const val PROJECTION_INVARIANT = "xml-preparation-projection-invariant-failure"
     private const val UNSUPPORTED_REFERENCE = "xml-preparation-projection-include-unsupported"
     private const val CUSTOM_PROPERTY_PARSER = "xml-preparation-projection-include-custom-property-parser-unsupported"
+    private const val MAX_FRAGMENT_VISITS = 8_192
     private const val XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>"
     private const val MAPPER_DOCTYPE =
         "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\" \"https://mybatis.org/dtd/mybatis-3-mapper.dtd\">"
@@ -167,17 +168,50 @@ internal object XmlMapperPreparationProjection {
                 }
         }
 
+        fun fragmentIdentityOf(candidate: FragmentCandidate): FragmentIdentity = FragmentIdentity(
+            candidate.mapper.sourceFileId,
+            candidate.mapper.namespace,
+            candidate.element.getAttribute("id").trim(),
+            candidate.element.getAttribute("databaseId").trim().ifEmpty { null },
+        )
+        val reachesDynamic = linkedSetOf<FragmentIdentity>()
+        val reverseFixedEdges = mutableMapOf<FragmentIdentity, MutableList<FragmentIdentity>>()
+        val dynamicQueue = ArrayDeque<FragmentIdentity>()
         val referencedPropertyKeys = buildSet {
             fragmentsByCanonicalName.values.forEach { candidates ->
                 candidates.forEach { candidate ->
+                    val candidateId = fragmentIdentityOf(candidate)
+                    var hasDynamicRefid = false
                     descendantIncludes(candidate.element).forEach { include ->
-                        StaticXmlInclude.referencedPropertyKey(include.getAttribute("refid"))?.let(::add)
+                        val rawRefid = include.getAttribute("refid")
+                        if (StaticXmlInclude.hasProperty(rawRefid)) {
+                            hasDynamicRefid = true
+                            StaticXmlInclude.referencedPropertyKey(rawRefid)?.let(::add)
+                        } else if (rawRefid.isNotBlank()) {
+                            val targetCanonical = StaticXmlInclude.qualify(rootMapper.namespace, rawRefid)
+                            fragmentsByCanonicalName[targetCanonical].orEmpty().forEach { target ->
+                                reverseFixedEdges
+                                    .getOrPut(fragmentIdentityOf(target)) { mutableListOf() }
+                                    .add(candidateId)
+                            }
+                        }
                         directChildren(include)
                             .filter { it.tagName == "property" }
                             .forEach { prop ->
                                 StaticXmlInclude.referencedPropertyKey(prop.getAttribute("value"))?.let(::add)
                             }
                     }
+                    if (hasDynamicRefid && reachesDynamic.add(candidateId)) {
+                        dynamicQueue.addLast(candidateId)
+                    }
+                }
+            }
+        }
+        while (dynamicQueue.isNotEmpty()) {
+            val current = dynamicQueue.removeFirst()
+            reverseFixedEdges[current].orEmpty().forEach { caller ->
+                if (reachesDynamic.add(caller)) {
+                    dynamicQueue.addLast(caller)
                 }
             }
         }
@@ -187,6 +221,7 @@ internal object XmlMapperPreparationProjection {
         val visited = mutableSetOf<IncludeVisit>()
         val active = mutableSetOf<FragmentIdentity>()
         var usesParameterizedRefid = false
+        var visitCount = 0
         stack.addLast(IncludeFrame(descendantIncludes(projectedRoot).iterator(), emptyMap()))
 
         while (stack.isNotEmpty()) {
@@ -206,8 +241,12 @@ internal object XmlMapperPreparationProjection {
             }
             val refid = StaticXmlInclude.resolveRefid(rawRefid, frame.properties)
                 ?: return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
-            val declarations = directChildren(include).filter { it.tagName == "property" }
-            if (declarations.any { !it.hasAttribute("name") || !it.hasAttribute("value") }) {
+            val includeChildren = directChildren(include)
+            if (descendantIncludes(include).any() || includeChildren.any { it.tagName.endsWith(":property") }) {
+                return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+            }
+            val declarations = includeChildren.filter { it.tagName == "property" }
+            if (declarations.any { !it.hasAttribute("name") || !it.hasAttribute("value") || it.hasAttribute("xmlns") }) {
                 return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
             }
             val properties = StaticXmlInclude.childProperties(
@@ -219,19 +258,21 @@ internal object XmlMapperPreparationProjection {
             val candidates = fragmentsByCanonicalName[canonical].orEmpty()
             val selected = selectFragmentVariant(candidates, effectiveDatabaseId?.value)
                 ?: return failed(PreparationFailureKind.MYBATIS_PARSE, ROOT_STATEMENT_MISSING)
-            val id = FragmentIdentity(
-                selected.mapper.sourceFileId,
-                selected.mapper.namespace,
-                selected.element.getAttribute("id").trim(),
-                selected.element.getAttribute("databaseId").trim().ifEmpty { null },
-            )
+            val id = fragmentIdentityOf(selected)
             if (id in active) {
                 return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
             }
             selectedFragments.putIfAbsent(id, selected)
-            val relevantProperties = StaticXmlInclude.retainRelevant(properties, referencedPropertyKeys)
+            val relevantProperties = if (id in reachesDynamic) {
+                StaticXmlInclude.retainRelevant(properties, referencedPropertyKeys)
+            } else {
+                emptyMap()
+            }
             val visit = IncludeVisit(id, relevantProperties)
             if (visit !in visited) {
+                if (++visitCount > MAX_FRAGMENT_VISITS) {
+                    return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+                }
                 active += id
                 stack.addLast(IncludeFrame(descendantIncludes(selected.element).iterator(), relevantProperties, visit))
             }

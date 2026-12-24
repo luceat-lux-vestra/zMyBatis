@@ -488,6 +488,40 @@ class XmlMapperPreparationProjectionParityTest {
     }
 
     @Test
+    fun branchingDagWithReachableExponentialReferencedPropertiesFailsClosedAtVisitBudget() {
+        val expDepth = 15
+        val expFragments = buildString {
+            appendLine("""<sql id="a">1</sql>""")
+            appendLine("""<sql id="b">2</sql>""")
+            for (i in 0 until expDepth) {
+                appendLine(
+                    """<sql id="n$i"><include refid="n${i + 1}"><property name="p$i" value="a"/></include><include refid="n${i + 1}"><property name="p$i" value="b"/></include></sql>""",
+                )
+            }
+            append("<sql id=\"n$expDepth\">")
+            for (i in 0 until expDepth) {
+                append("""<include refid="${'$'}{p$i}"/>""")
+            }
+            appendLine("</sql>")
+        }
+        val fixture = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """
+                    $expFragments
+                    <select id="find">SELECT <include refid="n0"/></select>
+                """.trimIndent(),
+            ),
+        )
+        val result = XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+        assertTrue("expected budget refusal, got $result", result is XmlMapperPreparationProjection.Result.Failed)
+        assertEquals(
+            "xml-preparation-projection-include-unsupported",
+            (result as XmlMapperPreparationProjection.Result.Failed).failure.code,
+        )
+    }
+
+    @Test
     fun propertySelectedFragmentDoesNotAdmitAdditionalSqlInterpolation() {
         val selected = "$" + "{selected}"
         val text = "$" + "{displayValue}"

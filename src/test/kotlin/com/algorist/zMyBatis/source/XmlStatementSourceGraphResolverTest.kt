@@ -562,6 +562,110 @@ class XmlStatementSourceGraphResolverTest {
     }
 
     @Test
+    fun branchingDagWithUnreachableReferencedPropertiesResolvesLinearlyAndReachableExponentialDagHitsVisitBudget() {
+        val depth = 24
+        val fragments = buildString {
+            for (i in 0 until depth) {
+                appendLine(
+                    """<sql id="n$i"><include refid="n${i + 1}"><property name="p$i" value="a"/></include><include refid="n${i + 1}"><property name="p$i" value="b"/></include></sql>""",
+                )
+            }
+            appendLine("""<sql id="n$depth">1</sql>""")
+            append("<sql id=\"unreachable\">")
+            for (i in 0 until depth) {
+                append("""<include refid="${'$'}{p$i}"/>""")
+            }
+            appendLine("</sql>")
+        }
+        val unreachableRefRoot = document(
+            "dag-unreachable-ref.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  $fragments
+                  <select id="find">SELECT <include refid="n0"/></select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val graph = resolved(resolve(unreachableRefRoot, rootId(unreachableRefRoot, "a.Mapper", "find")))
+        assertEquals(listOf(unreachableRefRoot.snapshot), graph.sourceSnapshots)
+        assertEquals(1 + depth * 2, graph.dependencies.size)
+
+        val expDepth = 15
+        val expFragments = buildString {
+            appendLine("""<sql id="a">1</sql>""")
+            appendLine("""<sql id="b">2</sql>""")
+            for (i in 0 until expDepth) {
+                appendLine(
+                    """<sql id="n$i"><include refid="n${i + 1}"><property name="p$i" value="a"/></include><include refid="n${i + 1}"><property name="p$i" value="b"/></include></sql>""",
+                )
+            }
+            append("<sql id=\"n$expDepth\">")
+            for (i in 0 until expDepth) {
+                append("""<include refid="${'$'}{p$i}"/>""")
+            }
+            appendLine("</sql>")
+        }
+        val exponentialRoot = document(
+            "dag-exponential.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  $expFragments
+                  <select id="find">SELECT <include refid="n0"/></select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val failure = failed(resolve(exponentialRoot, rootId(exponentialRoot, "a.Mapper", "find")))
+            as XmlStatementSourceGraphFailure.UnsupportedReference
+        assertEquals(
+            XmlStatementSourceGraphFailure.UnsupportedReference.Reason.TRAVERSAL_BUDGET_EXCEEDED,
+            failure.reason,
+        )
+    }
+
+    @Test
+    fun unrelatedInvalidIncludePropertyPreservesDuplicateFragmentDetectionWhileTraversedInvalidIncludeFailsClosed() {
+        val root = document(
+            "root.xml",
+            """
+                <mapper namespace="a.Root">
+                  <select id="find"><include refid="shared.Common.base"/></select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val first = document("first.xml", """<mapper namespace="shared.Common"><sql id="base">1</sql></mapper>""")
+        for (invalidOther in listOf(
+            """<include refid="other"><property name="x"/></include>""",
+            """<include refid="other"><p:property xmlns:p="urn:x" name="x" value="1"/></include>""",
+            """<include refid="other"><include refid="nested"/></include>""",
+        )) {
+            val second = document(
+                "second.xml",
+                """
+                    <mapper namespace="shared.Common">
+                      <sql id="base">2</sql>
+                      <sql id="unused">$invalidOther</sql>
+                    </mapper>
+                """.trimIndent(),
+            )
+            val ambiguous = failed(resolve(rootId(root, "a.Root", "find"), root, first, second))
+            assertTrue("expected AmbiguousFragment for $invalidOther but got $ambiguous", ambiguous is XmlStatementSourceGraphFailure.AmbiguousFragment)
+
+            val traversed = document(
+                "traversed.xml",
+                """
+                    <mapper namespace="a.Root">
+                      <sql id="other">1</sql>
+                      <sql id="nested">2</sql>
+                      <select id="find">$invalidOther</select>
+                    </mapper>
+                """.trimIndent(),
+            )
+            val refused = failed(resolve(traversed, rootId(traversed, "a.Root", "find")))
+            assertTrue("expected UnsupportedReference for $invalidOther but got $refused", refused is XmlStatementSourceGraphFailure.UnsupportedReference)
+        }
+    }
+
+    @Test
     fun propertySelectedRefidReportsCustomPropertyParserInsteadOfChoosingAFragment() {
         val selected = "${'$'}{chosen}"
         val root = document(

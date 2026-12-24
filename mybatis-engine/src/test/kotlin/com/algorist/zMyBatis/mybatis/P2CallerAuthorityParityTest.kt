@@ -832,6 +832,84 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun resolvedFixedIncludePropertyDoesNotDisableBindLiteralSuppression() {
+        val source = xmlSource(
+            body = """
+                <sql id="value">
+                    <bind name="literal" value="'#{picked}'"/>
+                    ${rawOpen}alias}, #{literal,jdbcType=VARCHAR}
+                </sql>
+                <select id="find">
+                    SELECT <include refid="value">
+                        <property name="picked" value="unused"/>
+                        <property name="alias" value="42"/>
+                    </include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertTrue(contract.requirements.isEmpty())
+
+        val execution = xmlSuccess(request(source, contract, environment(contract, emptyList())))
+
+        assertMatchesStock(source, null, execution)
+        assertEquals("SELECT 42, ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("literal"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(InputValue.Text("#{picked}")), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun exhaustiveChooseBindDoesNotMisclassifySubsequentRawInterpolation() {
+        val exhaustiveXml = """
+            <select id="find">
+                <choose>
+                    <when test="flag"><bind name="sort" value="'name'"/></when>
+                    <otherwise><bind name="sort" value="'id'"/></otherwise>
+                </choose>
+                SELECT '${rawOpen}sort}', #{id,jdbcType=BIGINT}
+            </select>
+        """.trimIndent()
+        val multiParamSource = xmlSource(
+            body = exhaustiveXml,
+            mapperParameters = listOf(
+                parameter(0, "flag", "boolean", "flag"),
+                parameter(1, "id", "long", "id"),
+            ),
+        )
+        val multiContract = MyBatisInvocationContractFactory.build(multiParamSource)
+        assertFalse(multiContract.isPreparationBlocked)
+        assertTrue(multiContract.requirements.none { InputUsageKind.RAW_INTERPOLATION in it.usageKinds })
+        val multiEnv = environment(
+            multiContract,
+            listOf(
+                multiContract.requirements[0].id to InputValue.BooleanValue(true),
+                multiContract.requirements[1].id to integer(7),
+            ),
+        )
+        val multiExec = xmlSuccess(request(multiParamSource, multiContract, multiEnv))
+        assertMatchesStock(multiParamSource, mapOf("flag" to true, "id" to 7L), multiExec)
+        assertEquals("SELECT 'name', ?", normalizeSql(multiExec.sqlWithPlaceholders))
+        assertTrue(multiExec.rawInterpolations.isEmpty())
+
+        val partialSource = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        <when test="flag"><bind name="sort" value="'name'"/></when>
+                        <otherwise>/* unbound */</otherwise>
+                    </choose>
+                    SELECT '${rawOpen}sort}'
+                </select>
+            """.trimIndent(),
+        )
+        val partialContract = MyBatisInvocationContractFactory.build(partialSource)
+        val partialInput = partialContract.requirements.single()
+        assertTrue(InputUsageKind.RAW_INTERPOLATION in partialInput.usageKinds)
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.
