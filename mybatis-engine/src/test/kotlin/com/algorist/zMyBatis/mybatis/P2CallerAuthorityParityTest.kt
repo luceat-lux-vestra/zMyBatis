@@ -1936,6 +1936,49 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun foreachScopedNameConditionallyBoundBeforeLoopPreservesPostLoopBoundEvidence() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    <if test="flag"><bind name="item" value="'bound_x'"/></if>
+                    SELECT <foreach collection="ids" item="item" separator=",">#{item,jdbcType=BIGINT}</foreach>, #{item,jdbcType=VARCHAR}
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
+        val boundFields = input.provenance.evidence
+            .filterIsInstance<InputEvidence.Placeholder>()
+            .filter { it.kind == InputKind.BOUND }
+            .map { it.expression }
+        assertEquals(listOf("item"), boundFields)
+
+        val falseExec = xmlSuccess(
+            request(
+                source,
+                contract,
+                environment(
+                    contract,
+                    listOf(
+                        input.id to InputValue.ObjectValue(
+                            mapOf(
+                                "flag" to InputValue.BooleanValue(false),
+                                "ids" to InputValue.ListValue(listOf(integer(1))),
+                                "item" to InputValue.Text("caller"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertMatchesStock(source, mapOf("flag" to false, "ids" to listOf(1L), "item" to "caller"), falseExec)
+        assertEquals("SELECT ? , ?", normalizeSql(falseExec.sqlWithPlaceholders))
+        assertEquals(listOf(integer(1), InputValue.Text("caller")), falseExec.orderedBindings.map { it.value })
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.
