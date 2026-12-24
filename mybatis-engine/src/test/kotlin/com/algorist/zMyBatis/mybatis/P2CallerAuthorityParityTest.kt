@@ -1788,6 +1788,111 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun widenedEmptyStringAlternativeFailsClosedInBoundPlaceholderAndCorrelatedBranchInternalBindStaysHidden() {
+        // 1. Widened empty-string alternative ('' vs 'billing') across >32 states fails closed in #{${prefix}Id}
+        val unrelatedIfs = (1..5).joinToString("\n") { i ->
+            """<if test="f$i"><bind name="k$i" value="'v$i'"/></if>"""
+        }
+        val widenedPrefixBound = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        <when test="flag"><bind name="prefix" value="''"/></when>
+                        <otherwise><bind name="prefix" value="'billing'"/></otherwise>
+                    </choose>
+                    $unrelatedIfs
+                    SELECT #{${rawOpen}prefix}Id,jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+        )
+        val widenedBoundContract = MyBatisInvocationContractFactory.build(widenedPrefixBound)
+        assertTrue(widenedBoundContract.isPreparationBlocked)
+        assertEquals(
+            listOf("xml-preparation-projection-include-unsupported"),
+            widenedBoundContract.blockingProblems.map { it.code },
+        )
+
+        // Same widened empty-string alternative in harmless SQL text remains non-raw & unblocked
+        val widenedPrefixHarmless = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        <when test="flag"><bind name="prefix" value="''"/></when>
+                        <otherwise><bind name="prefix" value="'billing'"/></otherwise>
+                    </choose>
+                    $unrelatedIfs
+                    SELECT 1 AS ${rawOpen}prefix}col
+                </select>
+            """.trimIndent(),
+        )
+        val widenedHarmlessContract = MyBatisInvocationContractFactory.build(widenedPrefixHarmless)
+        assertFalse(widenedHarmlessContract.isPreparationBlocked)
+        assertEquals(
+            setOf(InputUsageKind.BOUND_PLACEHOLDER),
+            widenedHarmlessContract.requirements.single().usageKinds,
+        )
+
+        // 2. Branch-local internal bind selected by the same choose branch is NOT exposed as a caller field
+        val correlatedInternalSource = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        <when test="flag">
+                            <bind name="localId" value="42"/>
+                            <bind name="field" value="'localId'"/>
+                        </when>
+                        <otherwise>
+                            <bind name="field" value="'fallbackId'"/>
+                        </otherwise>
+                    </choose>
+                    SELECT #{${rawOpen}field},jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+        )
+        val correlatedContract = MyBatisInvocationContractFactory.build(correlatedInternalSource)
+        assertFalse(correlatedContract.isPreparationBlocked)
+        val correlatedInput = correlatedContract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), correlatedInput.usageKinds)
+        val boundFields = correlatedInput.provenance.evidence
+            .filterIsInstance<InputEvidence.Placeholder>()
+            .filter { it.kind == InputKind.BOUND }
+            .map { it.expression }
+        assertEquals(listOf("fallbackId"), boundFields)
+
+        val localBranchExec = xmlSuccess(
+            request(
+                correlatedInternalSource,
+                correlatedContract,
+                environment(
+                    correlatedContract,
+                    listOf(correlatedInput.id to InputValue.ObjectValue(mapOf("flag" to InputValue.BooleanValue(true)))),
+                ),
+            ),
+        )
+        assertMatchesStock(correlatedInternalSource, mapOf("flag" to true), localBranchExec)
+        assertEquals("SELECT ?", normalizeSql(localBranchExec.sqlWithPlaceholders))
+        assertEquals(listOf(integer(42)), localBranchExec.orderedBindings.map { it.value })
+
+        val fallbackBranchExec = xmlSuccess(
+            request(
+                correlatedInternalSource,
+                correlatedContract,
+                environment(
+                    correlatedContract,
+                    listOf(
+                        correlatedInput.id to InputValue.ObjectValue(
+                            mapOf("flag" to InputValue.BooleanValue(false), "fallbackId" to integer(99)),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertMatchesStock(correlatedInternalSource, mapOf("flag" to false, "fallbackId" to 99L), fallbackBranchExec)
+        assertEquals("SELECT ?", normalizeSql(fallbackBranchExec.sqlWithPlaceholders))
+        assertEquals(listOf(integer(99)), fallbackBranchExec.orderedBindings.map { it.value })
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.
