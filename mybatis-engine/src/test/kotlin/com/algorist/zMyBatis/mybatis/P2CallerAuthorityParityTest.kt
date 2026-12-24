@@ -1674,6 +1674,120 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun correlatedReusedAndOverBudgetConstantBindBranchesMaintainExactOrFailClosedContracts() {
+        // 1. Same 2-valued bind reused 5 times in one SQL text node keeps both fields (no 2^5 blow-up)
+        val reusedSource = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        <when test="flag"><bind name="field" value="'primaryId'"/></when>
+                        <otherwise><bind name="field" value="'fallbackId'"/></otherwise>
+                    </choose>
+                    SELECT #{${rawOpen}field},jdbcType=BIGINT},
+                           #{${rawOpen}field},jdbcType=BIGINT},
+                           #{${rawOpen}field},jdbcType=BIGINT},
+                           #{${rawOpen}field},jdbcType=BIGINT},
+                           #{${rawOpen}field},jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+        )
+        val reusedContract = MyBatisInvocationContractFactory.build(reusedSource)
+        assertFalse(reusedContract.isPreparationBlocked)
+        val reusedFields = reusedContract.requirements.single().provenance.evidence
+            .filterIsInstance<InputEvidence.Placeholder>()
+            .filter { it.kind == InputKind.BOUND }
+            .map { it.expression }
+            .toSet()
+        assertEquals(setOf("primaryId", "fallbackId"), reusedFields)
+
+        // 2. Correlated parent + field binds from the same choose branch emit zero cross-pairs
+        val correlatedSource = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        <when test="flag">
+                            <bind name="parent" value="'customer'"/>
+                            <bind name="field" value="'customerId'"/>
+                        </when>
+                        <otherwise>
+                            <bind name="parent" value="'order'"/>
+                            <bind name="field" value="'orderId'"/>
+                        </otherwise>
+                    </choose>
+                    SELECT #{${rawOpen}parent}.${rawOpen}field},jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+        )
+        val correlatedContract = MyBatisInvocationContractFactory.build(correlatedSource)
+        assertFalse(correlatedContract.isPreparationBlocked)
+        val correlatedFields = correlatedContract.requirements.single().provenance.evidence
+            .filterIsInstance<InputEvidence.Placeholder>()
+            .filter { it.kind == InputKind.BOUND }
+            .map { it.expression }
+        assertEquals(listOf("customer.customerId", "order.orderId"), correlatedFields)
+
+        // 3. Exhaustive 9-branch choose preserves all 9 selectable bound fields
+        val nineBranches = (1..8).joinToString("\n") { i ->
+            """<when test="branch == $i"><bind name="field" value="'id$i'"/></when>"""
+        } + """\n<otherwise><bind name="field" value="'id9'"/></otherwise>"""
+        val nineSource = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        $nineBranches
+                    </choose>
+                    SELECT #{${rawOpen}field},jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+        )
+        val nineContract = MyBatisInvocationContractFactory.build(nineSource)
+        assertFalse(nineContract.isPreparationBlocked)
+        val nineFields = nineContract.requirements.single().provenance.evidence
+            .filterIsInstance<InputEvidence.Placeholder>()
+            .filter { it.kind == InputKind.BOUND }
+            .map { it.expression }
+        assertEquals((1..9).map { "id$it" }, nineFields)
+
+        // 4. Over-budget (>32) choose branches fail closed when entering #{...}, while staying caller-free outside #{...}
+        val manyBranches = (1..34).joinToString("\n") { i ->
+            """<when test="branch == $i"><bind name="field" value="'id$i'"/></when>"""
+        } + """\n<otherwise><bind name="field" value="'id35'"/></otherwise>"""
+        val overBudgetBoundSource = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        $manyBranches
+                    </choose>
+                    SELECT #{${rawOpen}field},jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+        )
+        val overBudgetBoundContract = MyBatisInvocationContractFactory.build(overBudgetBoundSource)
+        assertTrue(overBudgetBoundContract.isPreparationBlocked)
+        assertEquals(
+            listOf("xml-preparation-projection-include-unsupported"),
+            overBudgetBoundContract.blockingProblems.map { it.code },
+        )
+
+        val overBudgetOrderSource = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        $manyBranches
+                    </choose>
+                    SELECT 1 AS ${rawOpen}field}
+                </select>
+            """.trimIndent(),
+        )
+        val overBudgetOrderContract = MyBatisInvocationContractFactory.build(overBudgetOrderSource)
+        assertFalse(overBudgetOrderContract.isPreparationBlocked)
+        assertEquals(
+            setOf(InputUsageKind.BOUND_PLACEHOLDER),
+            overBudgetOrderContract.requirements.single().usageKinds,
+        )
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.
