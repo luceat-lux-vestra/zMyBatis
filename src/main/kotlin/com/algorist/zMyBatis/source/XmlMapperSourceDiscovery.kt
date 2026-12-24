@@ -228,7 +228,7 @@ object XmlMapperSourceDiscovery {
                             ?: return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
                         val refid = reader.getAttributeValue(null, "refid")
                         if (pendingIncludes.isNotEmpty()) {
-                            pendingIncludes.last().invalid = true
+                            pendingIncludes.last.invalid = true
                             pendingIncludes.addLast(
                                 PendingInclude(
                                     reference = XmlMapperIncludeReference(refid.orEmpty(), owner, sourceRange),
@@ -248,8 +248,8 @@ object XmlMapperSourceDiscovery {
                                 ),
                             )
                         }
-                    } else if (localName == "property" && pendingIncludes.lastOrNull()?.depth == depth - 1) {
-                        val currentInclude = pendingIncludes.last()
+                    } else if (localName == "property" && pendingIncludes.peekLast()?.depth == depth - 1) {
+                        val currentInclude = pendingIncludes.last
                         val name = reader.getAttributeValue(null, "name")
                         val value = reader.getAttributeValue(null, "value")
                         if (!isUnqualifiedElement(reader) || name == null || value == null) {
@@ -261,7 +261,7 @@ object XmlMapperSourceDiscovery {
                 }
 
                 XMLStreamConstants.END_ELEMENT -> {
-                    pendingIncludes.lastOrNull()?.takeIf { it.depth == depth }?.let { completed ->
+                    pendingIncludes.peekLast()?.takeIf { it.depth == depth }?.let { completed ->
                         pendingIncludes.removeLast()
                         includes += completed.reference.copy(
                             properties = completed.properties.toList(),

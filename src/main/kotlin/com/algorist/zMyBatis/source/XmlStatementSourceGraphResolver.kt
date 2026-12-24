@@ -292,11 +292,12 @@ object XmlStatementSourceGraphResolver {
                 }
             }
         }
-        val reachesDynamic = linkedSetOf<XmlResolvedFragmentId>()
-        val reverseFixedEdges = mutableMapOf<XmlResolvedFragmentId, MutableList<XmlResolvedFragmentId>>()
-        val dynamicQueue = ArrayDeque<XmlResolvedFragmentId>()
+        val reachesDynamicCanonical = linkedSetOf<String>()
+        val reverseFixedEdgesByCanonical = mutableMapOf<String, MutableSet<String>>()
+        val dynamicQueue = ArrayDeque<String>()
         val referencedPropertyKeys = buildSet {
             includesByFragment.forEach { (fragmentId, fragmentIncludes) ->
+                val callerCanonical = "${fragmentId.namespace}.${fragmentId.fragmentId}"
                 var hasDynamicRefid = false
                 fragmentIncludes.forEach { include ->
                     if (StaticXmlInclude.hasProperty(include.refid)) {
@@ -304,24 +305,24 @@ object XmlStatementSourceGraphResolver {
                         StaticXmlInclude.referencedPropertyKey(include.refid)?.let(::add)
                     } else {
                         val targetCanonical = StaticXmlInclude.qualify(rootDiscovery.namespace, include.refid)
-                        candidatesByCanonicalName[targetCanonical].orEmpty().forEach { target ->
-                            reverseFixedEdges.getOrPut(target.resolvedId) { mutableListOf() }.add(fragmentId)
-                        }
+                        reverseFixedEdgesByCanonical
+                            .getOrPut(targetCanonical) { linkedSetOf() }
+                            .add(callerCanonical)
                     }
                     include.properties.forEach { (_, value) ->
                         StaticXmlInclude.referencedPropertyKey(value)?.let(::add)
                     }
                 }
-                if (hasDynamicRefid && reachesDynamic.add(fragmentId)) {
-                    dynamicQueue.addLast(fragmentId)
+                if (hasDynamicRefid && reachesDynamicCanonical.add(callerCanonical)) {
+                    dynamicQueue.addLast(callerCanonical)
                 }
             }
         }
         while (dynamicQueue.isNotEmpty()) {
-            val current = dynamicQueue.removeFirst()
-            reverseFixedEdges[current].orEmpty().forEach { caller ->
-                if (reachesDynamic.add(caller)) {
-                    dynamicQueue.addLast(caller)
+            val currentCanonical = dynamicQueue.removeFirst()
+            reverseFixedEdgesByCanonical[currentCanonical].orEmpty().forEach { callerCanonical ->
+                if (reachesDynamicCanonical.add(callerCanonical)) {
+                    dynamicQueue.addLast(callerCanonical)
                 }
             }
         }
@@ -366,7 +367,7 @@ object XmlStatementSourceGraphResolver {
                         rootNamespace = rootDiscovery.namespace,
                         include = include,
                         inherited = frame.properties,
-                        reachesDynamic = reachesDynamic,
+                        reachesDynamicCanonical = reachesDynamicCanonical,
                         referencedPropertyKeys = referencedPropertyKeys,
                         candidatesByCanonicalName = candidatesByCanonicalName,
                         effectiveDatabaseId = effectiveDatabaseId,
@@ -424,7 +425,7 @@ object XmlStatementSourceGraphResolver {
                     rootNamespace = rootDiscovery.namespace,
                     include = include,
                     inherited = emptyMap(),
-                    reachesDynamic = reachesDynamic,
+                    reachesDynamicCanonical = reachesDynamicCanonical,
                     referencedPropertyKeys = referencedPropertyKeys,
                     candidatesByCanonicalName = candidatesByCanonicalName,
                     effectiveDatabaseId = effectiveDatabaseId,
@@ -465,7 +466,7 @@ object XmlStatementSourceGraphResolver {
         rootNamespace: String,
         include: XmlMapperIncludeReference,
         inherited: Map<String, String>,
-        reachesDynamic: Set<XmlResolvedFragmentId>,
+        reachesDynamicCanonical: Set<String>,
         referencedPropertyKeys: Set<String>,
         candidatesByCanonicalName: Map<String, List<FragmentCandidate>>,
         effectiveDatabaseId: MyBatisDatabaseId?,
@@ -507,7 +508,7 @@ object XmlStatementSourceGraphResolver {
             ) { it.declaration.databaseId }
         ) {
             is DatabaseIdVariantSelection.Selected -> {
-                val relevantProperties = if (selection.variant.resolvedId in reachesDynamic) {
+                val relevantProperties = if (selection.variant.canonicalName in reachesDynamicCanonical) {
                     StaticXmlInclude.retainRelevant(properties, referencedPropertyKeys)
                 } else {
                     emptyMap()

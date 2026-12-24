@@ -174,14 +174,13 @@ internal object XmlMapperPreparationProjection {
             candidate.element.getAttribute("id").trim(),
             candidate.element.getAttribute("databaseId").trim().ifEmpty { null },
         )
-        val reachesDynamic = linkedSetOf<FragmentIdentity>()
-        val reverseFixedEdges = mutableMapOf<FragmentIdentity, MutableList<FragmentIdentity>>()
-        val dynamicQueue = ArrayDeque<FragmentIdentity>()
+        val reachesDynamicCanonical = linkedSetOf<String>()
+        val reverseFixedEdgesByCanonical = mutableMapOf<String, MutableSet<String>>()
+        val dynamicQueue = ArrayDeque<String>()
         val referencedPropertyKeys = buildSet {
-            fragmentsByCanonicalName.values.forEach { candidates ->
+            fragmentsByCanonicalName.forEach { (callerCanonical, candidates) ->
+                var hasDynamicRefid = false
                 candidates.forEach { candidate ->
-                    val candidateId = fragmentIdentityOf(candidate)
-                    var hasDynamicRefid = false
                     descendantIncludes(candidate.element).forEach { include ->
                         val rawRefid = include.getAttribute("refid")
                         if (StaticXmlInclude.hasProperty(rawRefid)) {
@@ -189,11 +188,9 @@ internal object XmlMapperPreparationProjection {
                             StaticXmlInclude.referencedPropertyKey(rawRefid)?.let(::add)
                         } else if (rawRefid.isNotBlank()) {
                             val targetCanonical = StaticXmlInclude.qualify(rootMapper.namespace, rawRefid)
-                            fragmentsByCanonicalName[targetCanonical].orEmpty().forEach { target ->
-                                reverseFixedEdges
-                                    .getOrPut(fragmentIdentityOf(target)) { mutableListOf() }
-                                    .add(candidateId)
-                            }
+                            reverseFixedEdgesByCanonical
+                                .getOrPut(targetCanonical) { linkedSetOf() }
+                                .add(callerCanonical)
                         }
                         directChildren(include)
                             .filter { it.tagName == "property" }
@@ -201,17 +198,17 @@ internal object XmlMapperPreparationProjection {
                                 StaticXmlInclude.referencedPropertyKey(prop.getAttribute("value"))?.let(::add)
                             }
                     }
-                    if (hasDynamicRefid && reachesDynamic.add(candidateId)) {
-                        dynamicQueue.addLast(candidateId)
-                    }
+                }
+                if (hasDynamicRefid && reachesDynamicCanonical.add(callerCanonical)) {
+                    dynamicQueue.addLast(callerCanonical)
                 }
             }
         }
         while (dynamicQueue.isNotEmpty()) {
-            val current = dynamicQueue.removeFirst()
-            reverseFixedEdges[current].orEmpty().forEach { caller ->
-                if (reachesDynamic.add(caller)) {
-                    dynamicQueue.addLast(caller)
+            val currentCanonical = dynamicQueue.removeFirst()
+            reverseFixedEdgesByCanonical[currentCanonical].orEmpty().forEach { callerCanonical ->
+                if (reachesDynamicCanonical.add(callerCanonical)) {
+                    dynamicQueue.addLast(callerCanonical)
                 }
             }
         }
@@ -225,7 +222,7 @@ internal object XmlMapperPreparationProjection {
         stack.addLast(IncludeFrame(descendantIncludes(projectedRoot).iterator(), emptyMap()))
 
         while (stack.isNotEmpty()) {
-            val frame = stack.last()
+            val frame = stack.last
             if (!frame.includes.hasNext()) {
                 frame.visit?.let {
                     active.remove(it.id)
@@ -263,7 +260,7 @@ internal object XmlMapperPreparationProjection {
                 return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
             }
             selectedFragments.putIfAbsent(id, selected)
-            val relevantProperties = if (id in reachesDynamic) {
+            val relevantProperties = if (canonical in reachesDynamicCanonical) {
                 StaticXmlInclude.retainRelevant(properties, referencedPropertyKeys)
             } else {
                 emptyMap()
