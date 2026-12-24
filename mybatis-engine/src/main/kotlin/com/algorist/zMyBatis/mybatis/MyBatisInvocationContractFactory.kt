@@ -647,10 +647,14 @@ object MyBatisInvocationContractFactory {
                                 )
                             }
                         }
-                        if (hasOtherwise && branchRawOutcomes.isNotEmpty()) {
-                            rawInternalNames.addAll(
-                                branchRawOutcomes.reduce { acc, names -> acc.intersect(names) },
-                            )
+                        if (branchRawOutcomes.isNotEmpty()) {
+                            val intersectedRaw = branchRawOutcomes.reduce { acc, names -> acc.intersect(names) }
+                            rawInternalNames.retainAll(intersectedRaw)
+                            if (hasOtherwise) {
+                                rawInternalNames.addAll(intersectedRaw)
+                            }
+                        }
+                        if (hasOtherwise && branchConstantOutcomes.isNotEmpty()) {
                             val intersectedConstants = branchConstantOutcomes.reduce { acc, names ->
                                 acc.intersect(names)
                             }
@@ -769,6 +773,7 @@ object MyBatisInvocationContractFactory {
                         )
                     }
                     if (isConditionalBranch || isForeach) {
+                        rawInternalNames.retainAll(childRawInternalNames)
                         constantLiteralBindNames.retainAll(childConstantLiteralBindNames)
                     }
                 }
@@ -883,11 +888,13 @@ object MyBatisInvocationContractFactory {
         ): Boolean {
             if (!StaticXmlInclude.hasProperty(effectiveText)) return false
             val matches = rawInterpolation.findAll(effectiveText).toList()
-            if (matches.isEmpty()) return true
+            if (matches.isEmpty()) return false
             var cursor = 0
             for (match in matches) {
-                if ("$" + "{" in effectiveText.substring(cursor, match.range.first)) return true
+                val prefix = effectiveText.substring(cursor, match.range.first)
+                if (hasUnescapedOpener(prefix)) return true
                 cursor = match.range.last + 1
+                if (isEscapedOpener(effectiveText, match.range.first)) continue
                 val key = match.groupValues[1].trim()
                 val isConstantBindWithoutBoundToken =
                     simpleRoot.matches(key) &&
@@ -895,7 +902,26 @@ object MyBatisInvocationContractFactory {
                         key in constantLiteralBindNames
                 if (!isConstantBindWithoutBoundToken) return true
             }
-            return "$" + "{" in effectiveText.substring(cursor)
+            return hasUnescapedOpener(effectiveText.substring(cursor))
+        }
+
+        private fun hasUnescapedOpener(text: String): Boolean {
+            var idx = text.indexOf("$" + "{")
+            while (idx >= 0) {
+                if (!isEscapedOpener(text, idx)) return true
+                idx = text.indexOf("$" + "{", idx + 2)
+            }
+            return false
+        }
+
+        private fun isEscapedOpener(text: String, openerIndex: Int): Boolean {
+            var backslashes = 0
+            var i = openerIndex - 1
+            while (i >= 0 && text[i] == '\\') {
+                backslashes++
+                i--
+            }
+            return backslashes % 2 == 1
         }
 
         private fun isSelfContainedBindLiteral(expression: String): Boolean =

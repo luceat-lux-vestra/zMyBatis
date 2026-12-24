@@ -1208,8 +1208,10 @@ class P2CallerAuthorityParityTest {
         val contract = MyBatisInvocationContractFactory.build(source)
         assertFalse(contract.isPreparationBlocked)
         val input = contract.requirements.single()
-        val evidence = input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression }
-        assertTrue("expected picked evidence when foreach runs zero times, got $evidence", "picked" in evidence)
+        val boundEvidence = input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+            .filter { it.kind == InputKind.BOUND }
+            .map { it.expression }
+        assertEquals(listOf("picked"), boundEvidence)
 
         val emptyLoopExec = xmlSuccess(
             request(
@@ -1231,6 +1233,57 @@ class P2CallerAuthorityParityTest {
         assertMatchesStock(source, mapOf("ids" to emptyList<Long>(), "picked" to 42L), emptyLoopExec)
         assertEquals("SELECT ?", normalizeSql(emptyLoopExec.sqlWithPlaceholders))
         assertEquals(listOf(integer(42)), emptyLoopExec.orderedBindings.map { it.value })
+
+        val rebindSource = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="v" value="'id'"/>
+                    <foreach collection="ids" item="item">
+                        <bind name="v" value="callerValue"/>
+                    </foreach>
+                    SELECT ${rawOpen}v}
+                </select>
+            """.trimIndent(),
+        )
+        val rebindContract = MyBatisInvocationContractFactory.build(rebindSource)
+        val rebindInput = rebindContract.requirements.single()
+        assertEquals(
+            setOf(InputUsageKind.BOUND_PLACEHOLDER, InputUsageKind.RAW_INTERPOLATION),
+            rebindInput.usageKinds,
+        )
+        assertTrue(
+            rebindInput.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .any { it.kind == InputKind.RAW_INTERPOLATION && it.expression == "v" },
+        )
+    }
+
+    @Test
+    fun conditionalBindOverrideInvalidatesConstantRawSuppression() {
+        val source = xmlSource(
+            body = """
+                <sql id="frag">
+                    <bind name="${rawOpen}alias}" value="'id'"/>
+                    <if test="flag"><bind name="${rawOpen}alias}" value="column"/></if>
+                    SELECT ${rawOpen}v}
+                </sql>
+                <select id="find">
+                    <include refid="frag">
+                        <property name="alias" value="v"/>
+                    </include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        assertEquals(
+            setOf(InputUsageKind.BOUND_PLACEHOLDER, InputUsageKind.RAW_INTERPOLATION),
+            input.usageKinds,
+        )
+        assertTrue(
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .any { it.kind == InputKind.RAW_INTERPOLATION && it.expression == "v" },
+        )
     }
 
     @Test
