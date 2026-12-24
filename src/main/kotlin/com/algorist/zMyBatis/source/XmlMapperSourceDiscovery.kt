@@ -224,24 +224,30 @@ object XmlMapperSourceDiscovery {
                     }
 
                     if (localName == "include") {
-                        if (!isUnqualifiedElement(reader)) {
-                            return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
-                        }
                         val owner = currentOwner
                             ?: return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
                         val refid = reader.getAttributeValue(null, "refid")
-                        if (refid == null || refid.isBlank()) {
-                            return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
+                        if (pendingIncludes.isNotEmpty()) {
+                            pendingIncludes.forEach { it.invalid = true }
+                            pendingIncludes.addLast(
+                                PendingInclude(
+                                    reference = XmlMapperIncludeReference(refid.orEmpty(), owner, sourceRange),
+                                    depth = depth,
+                                    invalid = true,
+                                ),
+                            )
+                        } else {
+                            if (!isUnqualifiedElement(reader) || refid == null || refid.isBlank()) {
+                                return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
+                            }
+                            pendingIncludes.addLast(
+                                PendingInclude(
+                                    reference = XmlMapperIncludeReference(refid, owner, sourceRange),
+                                    depth = depth,
+                                    invalid = false,
+                                ),
+                            )
                         }
-                        val nested = pendingIncludes.isNotEmpty()
-                        if (nested) pendingIncludes.forEach { it.invalid = true }
-                        pendingIncludes.addLast(
-                            PendingInclude(
-                                reference = XmlMapperIncludeReference(refid, owner, sourceRange),
-                                depth = depth,
-                                invalid = nested,
-                            ),
-                        )
                     } else if (localName == "property" && pendingIncludes.lastOrNull()?.depth == depth - 1) {
                         val currentInclude = pendingIncludes.last()
                         val name = reader.getAttributeValue(null, "name")

@@ -130,6 +130,14 @@ object XmlMapperPreparationEngine {
         }
 
         val usage = MyBatisInvocationContractFactory.XmlInvocationUsageScanner.scan(projection)
+        if (usage.expansionBudgetExceeded) {
+            return PreparationResult.Failed(
+                PreparationFailure(
+                    PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                    "xml-preparation-projection-include-unsupported",
+                ),
+            )
+        }
         rawSourceFailureP2(usage.rawUses, request)?.let {
             return PreparationResult.Failed(it)
         }

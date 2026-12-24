@@ -910,6 +910,127 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun fixedIncludePropertyIntroducingBoundPlaceholderCapturesOnlyUsedCallerInput() {
+        val source = xmlSource(
+            body = """
+                <sql id="value">
+                    <bind name="literal" value="'#{picked}'"/>
+                    ${rawOpen}column}, #{literal,jdbcType=VARCHAR}
+                </sql>
+                <select id="find">
+                    SELECT <include refid="value">
+                        <property name="column" value="#{picked,jdbcType=BIGINT}"/>
+                        <property name="unused" value="#{ghost,jdbcType=BIGINT}"/>
+                    </include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
+        assertEquals(
+            listOf("picked"),
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+        )
+        val execution = xmlSuccess(
+            request(
+                source,
+                contract,
+                environment(contract, listOf(input.id to InputValue.ObjectValue(mapOf("picked" to integer(42))))),
+            ),
+        )
+        assertMatchesStock(source, mapOf("picked" to 42L), execution)
+        assertEquals("SELECT ?, ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("picked", "literal"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(integer(42), InputValue.Text("#{picked}")), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun unresolvedRawOpenerInsideBindValueDoesNotRequireCallerInputWhileSqlInterpolationStillDoes() {
+        val bindOnlySource = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="other" value="'${rawOpen}lit}'"/>
+                    <bind name="literal" value="'#{picked}'"/>
+                    SELECT #{other,jdbcType=VARCHAR}, #{literal,jdbcType=VARCHAR}
+                </select>
+            """.trimIndent(),
+        )
+        val bindOnlyContract = MyBatisInvocationContractFactory.build(bindOnlySource)
+        assertFalse(bindOnlyContract.isPreparationBlocked)
+        assertTrue(bindOnlyContract.requirements.isEmpty())
+        val bindOnlyExec = xmlSuccess(
+            request(bindOnlySource, bindOnlyContract, environment(bindOnlyContract, emptyList())),
+        )
+        assertMatchesStock(bindOnlySource, null, bindOnlyExec)
+        assertEquals("SELECT ?, ?", normalizeSql(bindOnlyExec.sqlWithPlaceholders))
+        assertEquals(
+            listOf(InputValue.Text("${rawOpen}lit}"), InputValue.Text("#{picked}")),
+            bindOnlyExec.orderedBindings.map { it.value },
+        )
+        assertTrue(bindOnlyExec.rawInterpolations.isEmpty())
+
+        val sqlInterpSource = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="literal" value="'#{picked,jdbcType=BIGINT}'"/>
+                    SELECT ${rawOpen}literal}
+                </select>
+            """.trimIndent(),
+        )
+        val sqlInterpContract = MyBatisInvocationContractFactory.build(sqlInterpSource)
+        assertFalse(sqlInterpContract.isPreparationBlocked)
+        val input = sqlInterpContract.requirements.single()
+        assertEquals(
+            listOf("picked"),
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+        )
+        val sqlInterpExec = xmlSuccess(
+            request(
+                sqlInterpSource,
+                sqlInterpContract,
+                environment(
+                    sqlInterpContract,
+                    listOf(input.id to InputValue.ObjectValue(mapOf("picked" to integer(42)))),
+                ),
+            ),
+        )
+        assertMatchesStock(sqlInterpSource, mapOf("picked" to 42L), sqlInterpExec)
+        assertEquals("SELECT ?", normalizeSql(sqlInterpExec.sqlWithPlaceholders))
+        assertEquals(listOf(integer(42)), sqlInterpExec.orderedBindings.map { it.value })
+    }
+
+    @Test
+    fun exponentialBinaryIncludeDagBlocksContractWithinOccurrenceBudget() {
+        val depth = 24
+        val fragments = buildString {
+            for (i in 0 until depth) {
+                appendLine(
+                    """<sql id="n$i"><include refid="n${i + 1}"/><include refid="n${i + 1}"/></sql>""",
+                )
+            }
+            appendLine("""<sql id="n$depth">#{answer,jdbcType=BIGINT}</sql>""")
+            appendLine("""<sql id="entry"><include refid="${rawOpen}target}"/></sql>""")
+        }
+        val source = xmlSource(
+            body = """
+                $fragments
+                <select id="find">
+                    SELECT <include refid="entry"><property name="target" value="n0"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertTrue("expected blocked contract on exponential binary DAG", contract.isPreparationBlocked)
+        assertEquals(
+            listOf("xml-preparation-projection-include-unsupported"),
+            contract.blockingProblems.map { it.code },
+        )
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.

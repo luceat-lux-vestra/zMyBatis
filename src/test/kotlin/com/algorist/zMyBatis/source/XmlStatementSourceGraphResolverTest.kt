@@ -637,6 +637,8 @@ class XmlStatementSourceGraphResolverTest {
             """<include refid="other"><property name="x"/></include>""",
             """<include refid="other"><p:property xmlns:p="urn:x" name="x" value="1"/></include>""",
             """<include refid="other"><include refid="nested"/></include>""",
+            """<include refid="other"><include/></include>""",
+            """<include refid="other"><p:include xmlns:p="urn:x" refid="nested"/></include>""",
         )) {
             val second = document(
                 "second.xml",

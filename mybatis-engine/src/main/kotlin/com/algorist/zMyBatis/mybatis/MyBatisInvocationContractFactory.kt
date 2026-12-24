@@ -29,9 +29,11 @@ import com.algorist.zMyBatis.core.source.XmlStatementId
 import java.io.ByteArrayInputStream
 import java.io.StringReader
 import java.nio.charset.StandardCharsets
+import java.util.Properties
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.apache.ibatis.parsing.GenericTokenParser
+import org.apache.ibatis.parsing.PropertyParser
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
@@ -46,6 +48,7 @@ import org.xml.sax.InputSource
 object MyBatisInvocationContractFactory {
     private const val XML_PARAMETER_OBJECT_ID = "xml-parameter-object"
     private const val CONTRACT_PROJECTION_FAILED = "invocation-contract-projection-failed"
+    private const val INCLUDE_EXPANSION_UNSUPPORTED = "xml-preparation-projection-include-unsupported"
     private const val SPECIAL_ROW_BOUNDS = "org.apache.ibatis.session.RowBounds"
     private const val SPECIAL_RESULT_HANDLER = "org.apache.ibatis.session.ResultHandler"
     private const val GENERIC_ALIAS_RULE = "mybatis-param-name-resolver-generic"
@@ -107,6 +110,13 @@ object MyBatisInvocationContractFactory {
                 )
         }
         val scan = XmlInvocationUsageScanner.scan(projection)
+        if (scan.expansionBudgetExceeded) {
+            return blocked(
+                statementId,
+                source.sourceRevisions,
+                INCLUDE_EXPANSION_UNSUPPORTED,
+            )
+        }
         val mapperMethod = source.mapperMethod
         if (mapperMethod != null) {
             return methodContract(
@@ -434,6 +444,7 @@ object MyBatisInvocationContractFactory {
     )
 
     internal object XmlInvocationUsageScanner {
+        private const val MAX_EXPANDED_INCLUDE_OCCURRENCES = 8_192
         private val bindLiteral = Regex(
             """null|true|false|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[lLfFdD]?|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"""",
         )
@@ -442,6 +453,7 @@ object MyBatisInvocationContractFactory {
             val requiresCallerObject: Boolean,
             val rawUses: List<RawUse>,
             val objectEvidence: List<InputEvidence>,
+            val expansionBudgetExceeded: Boolean = false,
         )
 
         fun scan(projection: XmlMapperPreparationProjection.Result.Ready): Result {
@@ -484,6 +496,7 @@ object MyBatisInvocationContractFactory {
                 requiresCallerObject = scan.requiresCallerObject,
                 rawUses = scan.rawUses.toList(),
                 objectEvidence = scan.objectEvidence.toList(),
+                expansionBudgetExceeded = scan.expansionBudgetExceeded,
             )
         }
 
@@ -498,10 +511,15 @@ object MyBatisInvocationContractFactory {
             source: SourceEvidence,
             scan: ScanState,
         ) {
+            if (scan.expansionBudgetExceeded) return
             when (node) {
                 is Element -> {
                     if (node.tagName == "property") return
                     if (node.tagName == "include") {
+                        if (++scan.expandedIncludeOccurrences > MAX_EXPANDED_INCLUDE_OCCURRENCES) {
+                            scan.expansionBudgetExceeded = true
+                            return
+                        }
                         val refid = StaticXmlInclude.resolveRefid(
                             node.getAttribute("refid"),
                             selectorProperties,
@@ -646,7 +664,7 @@ object MyBatisInvocationContractFactory {
                             bindNameToAdd = node.getAttribute("name").trim()
                                 .takeIf(String::isNotEmpty)
                             bindNameToAdd?.let(scan.internalNames::add)
-                            node.getAttribute("value").trim()
+                            substitute(node.getAttribute("value"), variables).trim()
                                 .takeIf(String::isNotEmpty)
                                 ?.takeUnless(::isSelfContainedBindLiteral)
                                 ?.let { expression ->
@@ -698,9 +716,9 @@ object MyBatisInvocationContractFactory {
             for (index in 0 until attributes.length) {
                 val attribute = attributes.item(index)
                 val value = attribute.nodeValue.orEmpty()
-                val literalBindValue = element.tagName == "bind" &&
-                    attribute.nodeName == "value" &&
-                    isSelfContainedBindLiteral(value.trim())
+                val isBindValue = element.tagName == "bind" && attribute.nodeName == "value"
+                val literalBindValue = isBindValue &&
+                    isSelfContainedBindLiteral(substitute(value, variables).trim())
                 inspectText(
                     text = value,
                     variables = variables,
@@ -708,6 +726,7 @@ object MyBatisInvocationContractFactory {
                     scan = scan,
                     source = source,
                     deferredLiteralBindBound = literalBindValue,
+                    isBindValue = isBindValue,
                 )
             }
         }
@@ -719,11 +738,14 @@ object MyBatisInvocationContractFactory {
             scan: ScanState,
             source: SourceEvidence,
             deferredLiteralBindBound: Boolean = false,
+            isBindValue: Boolean = false,
         ) {
-            if (hasUnresolvedRawOpener(text, variables)) {
+            val effectiveText = substitute(text, variables)
+            // Stock MyBatis evaluates <bind value> as OGNL, not runtime TextSqlNode ${} interpolation.
+            if (!isBindValue && StaticXmlInclude.hasProperty(effectiveText)) {
                 scan.hasUnresolvedRawOpener = true
             }
-            // Use stock MyBatis token boundaries, including escaped openers and closers.
+            // Use stock MyBatis token boundaries on load-time substituted SQL, including escaped openers/closers.
             // The parser's rendered result is deliberately ignored; only bound evidence is collected.
             GenericTokenParser("#{", "}") { content ->
                 val expression = content.substringBefore(',').trim()
@@ -742,14 +764,14 @@ object MyBatisInvocationContractFactory {
                     }
                 }
                 ""
-            }.parse(text)
-            rawInterpolation.findAll(text).forEach { match ->
+            }.parse(effectiveText)
+            if (isBindValue) return
+            rawInterpolation.findAll(effectiveText).forEach { match ->
                 val propertyKey = match.groupValues[1]
                 val expression = propertyKey.trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
                 if (
                     expression.isEmpty() ||
-                    propertyKey in variables ||
                     root in rawInternalNames
                 ) {
                     return@forEach
@@ -762,18 +784,6 @@ object MyBatisInvocationContractFactory {
                     source = source,
                 )
             }
-        }
-
-        private fun hasUnresolvedRawOpener(
-            text: String,
-            variables: Map<String, String>,
-        ): Boolean {
-            if (!StaticXmlInclude.hasProperty(text)) return false
-            // Escaped openers (\${...}) become literal ${...} after load-time PropertyParser,
-            // and custom PropertyParser controls can alter substitution semantics.
-            if ("\\" + "$" + "{" in text) return true
-            if (StaticXmlInclude.usesCustomPropertyParser(text, variables)) return true
-            return StaticXmlInclude.hasProperty(substitute(text, variables))
         }
 
         private fun isSelfContainedBindLiteral(expression: String): Boolean =
@@ -808,8 +818,10 @@ object MyBatisInvocationContractFactory {
         private fun substitute(
             value: String,
             variables: Map<String, String>,
-        ): String = rawInterpolation.replace(value) { match ->
-            variables[match.groupValues[1]] ?: match.value
+        ): String {
+            if (variables.isEmpty() || !StaticXmlInclude.hasProperty(value)) return value
+            val properties = Properties().apply { putAll(variables) }
+            return PropertyParser.parse(value, properties)
         }
 
         private fun directChildren(parent: Element): List<Element> = buildList {
@@ -844,6 +856,8 @@ object MyBatisInvocationContractFactory {
         private class ScanState {
             var requiresCallerObject: Boolean = false
             var hasUnresolvedRawOpener: Boolean = false
+            var expandedIncludeOccurrences: Int = 0
+            var expansionBudgetExceeded: Boolean = false
             val rawUses = mutableListOf<RawUse>()
             val objectEvidence = mutableListOf<InputEvidence>()
             val literalBindBoundEvidence = mutableListOf<InputEvidence>()
