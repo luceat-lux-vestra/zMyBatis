@@ -447,6 +447,8 @@ object MyBatisInvocationContractFactory {
         private const val MAX_EXPANDED_INCLUDE_OCCURRENCES = 8_192
         private const val MAX_INCLUDE_DEPTH = 256
         private const val MAX_CONSTANT_BIND_VALUE_LENGTH = 256
+        private const val MAX_CONSTANT_BIND_VARIANTS = 8
+        private const val MAX_EXPANDED_TEXT_VARIANTS = 16
         private val bindLiteral = Regex(
             """null|true|false|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[lLfFdD]?|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"""",
         )
@@ -705,15 +707,7 @@ object MyBatisInvocationContractFactory {
                                 .takeIf(String::isNotEmpty)
                             bindNameToAdd?.let(boundInternalNames::add)
                             val effectiveValue = substitute(node.getAttribute("value"), variables).trim()
-                            bindConstantValue = evaluatedConstantBindString(effectiveValue)
-                                ?.let { value ->
-                                    val exact = ConstantBindValue.Exact(value)
-                                    when {
-                                        value.length <= MAX_CONSTANT_BIND_VALUE_LENGTH -> exact
-                                        exact.isSafePlaceholderFree() -> ConstantBindValue.SafePlaceholderFree
-                                        else -> null
-                                    }
-                                }
+                            bindConstantValue = evaluatedConstantBindValue(effectiveValue)
                             effectiveValue
                                 .takeIf(String::isNotEmpty)
                                 ?.takeUnless(::isSelfContainedBindLiteral)
@@ -837,61 +831,130 @@ object MyBatisInvocationContractFactory {
             boundScanOverride: String? = null,
         ) {
             val effectiveText = substitute(text, variables)
-            val sqlForBoundScan = if (isBindValue) {
-                boundScanOverride ?: effectiveText
+            val expandedVariants = if (isBindValue) {
+                listOf(boundScanOverride ?: effectiveText)
             } else if (StaticXmlInclude.hasProperty(effectiveText)) {
-                // Fail closed on unclosed '${' openers or escaped '\${' left after PropertyParser.
-                val stripped = GenericTokenParser("$" + "{", "}") { "" }.parse(effectiveText)
-                if (StaticXmlInclude.hasProperty(stripped)) {
-                    scan.hasUnresolvedRawOpener = true
-                }
-                // Match stock TextSqlNode single-pass ${...} interpolation: expand proven constant
-                // binds so bound placeholders formed by or inside constants are discovered directly,
-                // while treating any non-constant/expression interpolation as a raw use.
-                GenericTokenParser("$" + "{", "}") { content ->
-                    val expression = content.trim()
-                    val constant = expression.takeIf(simpleRoot::matches)?.let(constantBindValues::get)
-                    when (constant) {
-                        is ConstantBindValue.Exact -> constant.value
-                        ConstantBindValue.SafePlaceholderFree -> " "
-                        null -> {
-                            scan.hasUnresolvedRawOpener = true
-                            if (expression.isNotEmpty()) {
-                                scan.requiresCallerObject = true
-                                scan.rawUses += RawUse(expression, source)
-                                scan.objectEvidence += InputEvidence.Placeholder(
-                                    kind = InputKind.RAW_INTERPOLATION,
-                                    expression = expression,
-                                    source = source,
-                                )
-                            }
-                            " "
-                        }
-                    }
-                }.parse(effectiveText)
+                expandConstantBindInterpolations(effectiveText, constantBindValues, scan, source)
             } else {
-                effectiveText
+                listOf(effectiveText)
             }
             // Use stock MyBatis token boundaries on load-time substituted + constant-expanded SQL
             // (or decoded OGNL literal), including escaped openers/closers.
+            val evidenceToAdd = if (expandedVariants.size == 1) {
+                collectBoundEvidence(expandedVariants.single(), boundInternalNames, source)
+            } else {
+                val maxCounts = linkedMapOf<InputEvidence.Placeholder, Int>()
+                expandedVariants.forEach { variant ->
+                    val counts = linkedMapOf<InputEvidence.Placeholder, Int>()
+                    collectBoundEvidence(variant, boundInternalNames, source).forEach { evidence ->
+                        counts[evidence] = (counts[evidence] ?: 0) + 1
+                    }
+                    counts.forEach { (evidence, count) ->
+                        val prev = maxCounts[evidence] ?: 0
+                        if (count > prev) maxCounts[evidence] = count
+                    }
+                }
+                buildList {
+                    maxCounts.forEach { (evidence, count) ->
+                        repeat(count) { add(evidence) }
+                    }
+                }
+            }
+            evidenceToAdd.forEach { evidence ->
+                if (deferredLiteralBindBound) {
+                    scan.literalBindBoundEvidence += evidence
+                } else {
+                    scan.requiresCallerObject = true
+                    scan.objectEvidence += evidence
+                }
+            }
+        }
+
+        private fun expandConstantBindInterpolations(
+            effectiveText: String,
+            constantBindValues: Map<String, ConstantBindValue>,
+            scan: ScanState,
+            source: SourceEvidence,
+        ): List<String> {
+            // Fail closed on unclosed '${' openers or escaped '\${' left after PropertyParser.
+            val stripped = GenericTokenParser("$" + "{", "}") { "" }.parse(effectiveText)
+            if (StaticXmlInclude.hasProperty(stripped)) {
+                scan.hasUnresolvedRawOpener = true
+            }
+            // Match stock TextSqlNode single-pass ${...} interpolation: expand proven constant
+            // binds (including bounded branch sets) so bound placeholders formed by or inside
+            // constants are discovered directly, while treating non-constants as raw uses.
+            val tokenChoices = mutableListOf<List<String>>()
+            val firstPass = GenericTokenParser("$" + "{", "}") { content ->
+                val expression = content.trim()
+                val constant = expression.takeIf(simpleRoot::matches)?.let(constantBindValues::get)
+                when (constant) {
+                    is ConstantBindValue.Exact -> {
+                        val choices = constant.values.toList()
+                        tokenChoices += choices
+                        choices.first()
+                    }
+                    ConstantBindValue.SafePlaceholderFree -> {
+                        tokenChoices += listOf(" ")
+                        " "
+                    }
+                    null -> {
+                        scan.hasUnresolvedRawOpener = true
+                        if (expression.isNotEmpty()) {
+                            scan.requiresCallerObject = true
+                            scan.rawUses += RawUse(expression, source)
+                            scan.objectEvidence += InputEvidence.Placeholder(
+                                kind = InputKind.RAW_INTERPOLATION,
+                                expression = expression,
+                                source = source,
+                            )
+                        }
+                        tokenChoices += listOf(" ")
+                        " "
+                    }
+                }
+            }.parse(effectiveText)
+
+            if (tokenChoices.all { it.size == 1 }) {
+                return listOf(firstPass)
+            }
+            var totalCombinations = 1L
+            for (choices in tokenChoices) {
+                totalCombinations *= choices.size
+                if (totalCombinations > MAX_EXPANDED_TEXT_VARIANTS) {
+                    scan.hasUnresolvedRawOpener = true
+                    return listOf(firstPass)
+                }
+            }
+            var combinations = listOf(emptyList<String>())
+            for (choices in tokenChoices) {
+                combinations = combinations.flatMap { prefix -> choices.map { choice -> prefix + choice } }
+            }
+            return combinations.map { combo ->
+                var index = 0
+                GenericTokenParser("$" + "{", "}") { combo[index++] }.parse(effectiveText)
+            }
+        }
+
+        private fun collectBoundEvidence(
+            sqlText: String,
+            boundInternalNames: Set<String>,
+            source: SourceEvidence,
+        ): List<InputEvidence.Placeholder> {
+            val collected = mutableListOf<InputEvidence.Placeholder>()
             GenericTokenParser("#{", "}") { content ->
                 val expression = content.substringBefore(',').trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
                 if (expression.isNotEmpty() && root !in boundInternalNames) {
-                    val evidence = InputEvidence.Placeholder(
+                    collected += InputEvidence.Placeholder(
                         kind = InputKind.BOUND,
                         expression = expression,
                         source = source,
                     )
-                    if (deferredLiteralBindBound) {
-                        scan.literalBindBoundEvidence += evidence
-                    } else {
-                        scan.requiresCallerObject = true
-                        scan.objectEvidence += evidence
-                    }
                 }
                 ""
-            }.parse(sqlForBoundScan)
+            }.parse(sqlText)
+            return collected
         }
 
         private fun meetConstantBindValues(
@@ -900,6 +963,18 @@ object MyBatisInvocationContractFactory {
         ): ConstantBindValue? = when {
             left == null || right == null -> null
             left == right -> left
+            left is ConstantBindValue.Exact && right is ConstantBindValue.Exact -> {
+                val union = linkedSetOf<String>().apply {
+                    addAll(left.values)
+                    addAll(right.values)
+                }
+                when {
+                    union.size <= MAX_CONSTANT_BIND_VARIANTS -> ConstantBindValue.Exact(union)
+                    left.isSafePlaceholderFree() && right.isSafePlaceholderFree() ->
+                        ConstantBindValue.SafePlaceholderFree
+                    else -> null
+                }
+            }
             left.isSafePlaceholderFree() && right.isSafePlaceholderFree() -> ConstantBindValue.SafePlaceholderFree
             else -> null
         }
@@ -916,12 +991,21 @@ object MyBatisInvocationContractFactory {
             }
         }
 
-        private fun evaluatedConstantBindString(expression: String): String? = when {
-            expression == "null" -> ""
-            expression == "true" || expression == "false" -> expression
-            decimalIntegerLiteral.matches(expression) -> expression.trimEnd('l', 'L').removePrefix("+")
+        private fun evaluatedConstantBindValue(expression: String): ConstantBindValue? = when {
+            expression == "null" -> ConstantBindValue.Exact(setOf(""))
+            expression == "true" || expression == "false" -> ConstantBindValue.Exact(setOf(expression))
+            decimalIntegerLiteral.matches(expression) ->
+                ConstantBindValue.Exact(setOf(expression.trimEnd('l', 'L').removePrefix("+")))
             expression.length >= 2 && (expression.first() == '\'' || expression.first() == '"') ->
-                decodedSelfContainedBindLiteral(expression)
+                decodedSelfContainedBindLiteral(expression)?.let { value ->
+                    val exact = ConstantBindValue.Exact(setOf(value))
+                    when {
+                        value.length <= MAX_CONSTANT_BIND_VALUE_LENGTH -> exact
+                        exact.isSafePlaceholderFree() -> ConstantBindValue.SafePlaceholderFree
+                        else -> null
+                    }
+                }
+            isSelfContainedBindLiteral(expression) -> ConstantBindValue.SafePlaceholderFree
             else -> null
         }
 
@@ -1067,16 +1151,18 @@ object MyBatisInvocationContractFactory {
         )
 
         private sealed interface ConstantBindValue {
-            data class Exact(val value: String) : ConstantBindValue
+            data class Exact(val values: Set<String>) : ConstantBindValue
             data object SafePlaceholderFree : ConstantBindValue
 
             fun isSafePlaceholderFree(): Boolean = when (this) {
                 SafePlaceholderFree -> true
-                is Exact -> value.isNotEmpty() &&
-                    '#' !in value &&
-                    '$' !in value &&
-                    '{' !in value &&
-                    '\\' !in value
+                is Exact -> values.all { value ->
+                    value.isNotEmpty() &&
+                        '#' !in value &&
+                        '$' !in value &&
+                        '{' !in value &&
+                        '\\' !in value
+                }
             }
         }
 

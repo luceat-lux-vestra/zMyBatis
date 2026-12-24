@@ -1587,6 +1587,93 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun decimalAndScientificBindLiteralsRemainCallerFreeForZeroArgAndXmlOnlyStatements() {
+        for (literal in listOf("1.5", "1e3", "2.5f", "0.25d")) {
+            val zeroArgSource = xmlSource(
+                body = """
+                    <select id="find">
+                        <bind name="rate" value="$literal"/>
+                        SELECT ${rawOpen}rate}
+                    </select>
+                """.trimIndent(),
+                mapperParameters = emptyList(),
+            )
+            val zeroArgContract = MyBatisInvocationContractFactory.build(zeroArgSource)
+            assertFalse(zeroArgContract.isPreparationBlocked)
+            assertTrue(zeroArgContract.requirements.isEmpty())
+            val zeroArgExec = xmlSuccess(
+                request(zeroArgSource, zeroArgContract, environment(zeroArgContract, emptyList())),
+            )
+            assertMatchesStock(zeroArgSource, null, zeroArgExec)
+            assertTrue(zeroArgExec.rawInterpolations.isEmpty())
+
+            val xmlOnlySource = xmlSource(
+                body = """
+                    <select id="find">
+                        <bind name="rate" value="$literal"/>
+                        SELECT ${rawOpen}rate}
+                    </select>
+                """.trimIndent(),
+            )
+            val xmlOnlyContract = MyBatisInvocationContractFactory.build(xmlOnlySource)
+            assertFalse(xmlOnlyContract.isPreparationBlocked)
+            assertTrue(xmlOnlyContract.requirements.isEmpty())
+            val xmlOnlyExec = xmlSuccess(
+                request(xmlOnlySource, xmlOnlyContract, environment(xmlOnlyContract, emptyList())),
+            )
+            assertMatchesStock(xmlOnlySource, null, xmlOnlyExec)
+            assertTrue(xmlOnlyExec.rawInterpolations.isEmpty())
+        }
+    }
+
+    @Test
+    fun exhaustiveChooseConstantBindPreservesAllSelectedBoundFieldNames() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    <choose>
+                        <when test="flag"><bind name="field" value="'primaryId'"/></when>
+                        <otherwise><bind name="field" value="'fallbackId'"/></otherwise>
+                    </choose>
+                    SELECT #{${rawOpen}field},jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
+        assertEquals(
+            listOf("primaryId", "fallbackId"),
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .filter { it.kind == InputKind.BOUND }
+                .map { it.expression },
+        )
+
+        val trueExec = xmlSuccess(
+            request(
+                source,
+                contract,
+                environment(
+                    contract,
+                    listOf(
+                        input.id to InputValue.ObjectValue(
+                            mapOf(
+                                "flag" to InputValue.BooleanValue(true),
+                                "primaryId" to integer(10),
+                                "fallbackId" to integer(20),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertMatchesStock(source, mapOf("flag" to true, "primaryId" to 10L, "fallbackId" to 20L), trueExec)
+        assertEquals(listOf(integer(10)), trueExec.orderedBindings.map { it.value })
+        assertTrue(trueExec.rawInterpolations.isEmpty())
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.
