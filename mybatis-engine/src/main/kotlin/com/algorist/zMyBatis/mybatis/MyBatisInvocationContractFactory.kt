@@ -730,8 +730,9 @@ object MyBatisInvocationContractFactory {
                         )
                     }
                     if (isForeach && foreachScopedNames.isNotEmpty()) {
+                        val preForeachBound = intersectedBoundInternalNames(branchStates)
                         foreachScopedNames.forEach { loopName ->
-                            if (branchStates.none { loopName in it.boundInternalNames }) {
+                            if (loopName !in preForeachBound) {
                                 childBranchStates.forEach { it.boundInternalNames.remove(loopName) }
                             }
                         }
@@ -895,7 +896,10 @@ object MyBatisInvocationContractFactory {
             // Record each non-constant ${...} token at most once regardless of branch count.
             tokenExpressions.forEach { expression ->
                 val key = expression.takeIf(simpleRoot::matches)
-                val isAlwaysConstant = key != null && projectedStates.all { key in it.constantBinds }
+                val isAlwaysConstant =
+                    key != null && projectedStates.all { state ->
+                        state.constantBinds[key]?.isAlwaysConstant == true
+                    }
                 if (!isAlwaysConstant) {
                     scan.hasUnresolvedRawOpener = true
                     if (expression.isNotEmpty()) {
@@ -912,14 +916,20 @@ object MyBatisInvocationContractFactory {
 
             if (
                 projectedStates.any { state ->
-                    state.constantBinds.values.any { it === ConstantBindValue.WidenedComplexConstant }
+                    state.constantBinds.values.any {
+                        it === ConstantBindValue.WidenedComplexConstant ||
+                            it === ConstantBindValue.WidenedOptionalComplex
+                    }
                 }
             ) {
                 scan.expansionBudgetExceeded = true
             }
 
             val usesEmptyCapableSentinel = projectedStates.any { state ->
-                state.constantBinds.values.any { it === ConstantBindValue.EmptyOrSafePlaceholderFree }
+                state.constantBinds.values.any {
+                    it === ConstantBindValue.EmptyOrSafePlaceholderFree ||
+                        it === ConstantBindValue.WidenedOptionalPlaceholderFree
+                }
             }
             val usesWidenedSentinel = usesEmptyCapableSentinel || projectedStates.any { state ->
                 state.constantBinds.values.any { it === ConstantBindValue.SafePlaceholderFree }
@@ -948,8 +958,10 @@ object MyBatisInvocationContractFactory {
                         is ConstantBindValue.Exact -> constant.value
                         ConstantBindValue.SafePlaceholderFree,
                         ConstantBindValue.EmptyOrSafePlaceholderFree,
+                        ConstantBindValue.WidenedOptionalPlaceholderFree,
                         -> widenedSentinel!!
                         ConstantBindValue.WidenedComplexConstant,
+                        ConstantBindValue.WidenedOptionalComplex,
                         null,
                         -> " "
                     }
@@ -1046,23 +1058,29 @@ object MyBatisInvocationContractFactory {
                     widenedBound.retainAll(deduped[idx].boundInternalNames)
                 }
                 val widenedConstants = linkedMapOf<String, ConstantBindValue>()
-                val firstConstants = deduped.first().constantBinds
-                for ((key, firstValue) in firstConstants) {
-                    var merged: ConstantBindValue? = firstValue
-                    for (idx in 1 until deduped.size) {
-                        val otherValue = deduped[idx].constantBinds[key]
-                        merged = when {
-                            merged == null || otherValue == null -> null
-                            merged == otherValue -> merged
-                            merged.isSafeNonEmpty() && otherValue.isSafeNonEmpty() ->
-                                ConstantBindValue.SafePlaceholderFree
-                            merged.isPlaceholderCharFree() && otherValue.isPlaceholderCharFree() ->
+                val allKeys = deduped.flatMapTo(linkedSetOf()) { it.constantBinds.keys }
+                for (key in allKeys) {
+                    val values = deduped.map { it.constantBinds[key] }
+                    val nonNull = values.filterNotNull()
+                    if (nonNull.isEmpty()) continue
+                    val alwaysConstant =
+                        nonNull.size == values.size && nonNull.all { it.isAlwaysConstant }
+                    widenedConstants[key] = if (alwaysConstant) {
+                        val firstValue = nonNull.first()
+                        when {
+                            nonNull.all { it == firstValue } -> firstValue
+                            nonNull.all { it.isSafeNonEmpty() } -> ConstantBindValue.SafePlaceholderFree
+                            nonNull.all { it.isPlaceholderCharFree() } ->
                                 ConstantBindValue.EmptyOrSafePlaceholderFree
                             else -> ConstantBindValue.WidenedComplexConstant
                         }
-                        if (merged == null) break
+                    } else {
+                        if (nonNull.all { it.isPlaceholderCharFree() }) {
+                            ConstantBindValue.WidenedOptionalPlaceholderFree
+                        } else {
+                            ConstantBindValue.WidenedOptionalComplex
+                        }
                     }
-                    if (merged != null) widenedConstants[key] = merged
                 }
                 mutableListOf(BranchState(widenedBound, widenedConstants))
             }
@@ -1255,10 +1273,29 @@ object MyBatisInvocationContractFactory {
             data object SafePlaceholderFree : ConstantBindValue
             data object EmptyOrSafePlaceholderFree : ConstantBindValue
             data object WidenedComplexConstant : ConstantBindValue
+            data object WidenedOptionalPlaceholderFree : ConstantBindValue
+            data object WidenedOptionalComplex : ConstantBindValue
+
+            val isAlwaysConstant: Boolean
+                get() = when (this) {
+                    is Exact,
+                    SafePlaceholderFree,
+                    EmptyOrSafePlaceholderFree,
+                    WidenedComplexConstant,
+                    -> true
+                    WidenedOptionalPlaceholderFree,
+                    WidenedOptionalComplex,
+                    -> false
+                }
 
             fun isPlaceholderCharFree(): Boolean = when (this) {
-                SafePlaceholderFree, EmptyOrSafePlaceholderFree -> true
-                WidenedComplexConstant -> false
+                SafePlaceholderFree,
+                EmptyOrSafePlaceholderFree,
+                WidenedOptionalPlaceholderFree,
+                -> true
+                WidenedComplexConstant,
+                WidenedOptionalComplex,
+                -> false
                 is Exact -> '#' !in value &&
                     '$' !in value &&
                     '{' !in value &&
@@ -1268,7 +1305,11 @@ object MyBatisInvocationContractFactory {
 
             fun isSafeNonEmpty(): Boolean = when (this) {
                 SafePlaceholderFree -> true
-                EmptyOrSafePlaceholderFree, WidenedComplexConstant -> false
+                EmptyOrSafePlaceholderFree,
+                WidenedComplexConstant,
+                WidenedOptionalPlaceholderFree,
+                WidenedOptionalComplex,
+                -> false
                 is Exact -> value.isNotEmpty() && isPlaceholderCharFree()
             }
         }

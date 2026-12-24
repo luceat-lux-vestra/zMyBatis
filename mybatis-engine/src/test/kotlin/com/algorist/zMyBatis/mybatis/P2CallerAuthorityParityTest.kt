@@ -1893,6 +1893,49 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun widenedOptionalConstantBindFailsClosedInBoundPlaceholderWhilePreservingRawUseOutside() {
+        val unrelatedNonConstantIfs = (1..5).joinToString("\n") { i ->
+            """<if test="f$i"><bind name="k$i" value="value$i"/></if>"""
+        }
+        val optionalBoundSource = xmlSource(
+            body = """
+                <select id="find">
+                    <if test="flag"><bind name="prefix" value="'billing'"/></if>
+                    $unrelatedNonConstantIfs
+                    SELECT #{${rawOpen}prefix}Id,jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+        )
+        val optionalBoundContract = MyBatisInvocationContractFactory.build(optionalBoundSource)
+        assertTrue(optionalBoundContract.isPreparationBlocked)
+        assertEquals(
+            listOf("xml-preparation-projection-include-unsupported"),
+            optionalBoundContract.blockingProblems.map { it.code },
+        )
+
+        val optionalRawSource = xmlSource(
+            body = """
+                <select id="find">
+                    <if test="flag"><bind name="prefix" value="'billing'"/></if>
+                    $unrelatedNonConstantIfs
+                    SELECT 1 AS ${rawOpen}prefix}col
+                </select>
+            """.trimIndent(),
+        )
+        val optionalRawContract = MyBatisInvocationContractFactory.build(optionalRawSource)
+        assertFalse(optionalRawContract.isPreparationBlocked)
+        val input = optionalRawContract.requirements.single()
+        assertEquals(
+            setOf(InputUsageKind.BOUND_PLACEHOLDER, InputUsageKind.RAW_INTERPOLATION),
+            input.usageKinds,
+        )
+        assertTrue(
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .any { it.kind == InputKind.RAW_INTERPOLATION && it.expression == "prefix" },
+        )
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.
