@@ -394,16 +394,32 @@ object XmlMapperPreparationEngine {
         val expected = rawUses
             .groupingBy { it.source.sourceFileId to it.expression.trim() }
             .eachCount()
-        val proven = request.parameterContract.requirements
-            .asSequence()
-            .filter { it.usesRawInterpolation }
-            .flatMap { it.provenance.evidence.asSequence() }
-            .filterIsInstance<InputEvidence.Placeholder>()
-            .filter { it.kind == InputKind.RAW_INTERPOLATION }
-            .map { it.source.sourceFileId to it.expression.trim() }
-            .groupingBy { it }
-            .eachCount()
-        return if (expected == proven) null else rawInputUnsupported()
+        val requirements = request.parameterContract.requirements
+        val rawRequirements = requirements.filter { it.usesRawInterpolation }
+        val perRequirementCounts = rawRequirements.map { requirement ->
+            requirement.provenance.evidence
+                .asSequence()
+                .filterIsInstance<InputEvidence.Placeholder>()
+                .filter { it.kind == InputKind.RAW_INTERPOLATION }
+                .map { it.source.sourceFileId to it.expression.trim() }
+                .groupingBy { it }
+                .eachCount()
+        }
+        val provenKeys = perRequirementCounts.flatMapTo(linkedSetOf()) { it.keys }
+        if (provenKeys != expected.keys) return rawInputUnsupported()
+
+        for ((key, expectedCount) in expected) {
+            val counts = perRequirementCounts.map { it[key] ?: 0 }
+            val matchedTotal = counts.sum() == expectedCount
+            val fannedOutToAllParameters =
+                requirements.size > 1 &&
+                    rawRequirements.size == requirements.size &&
+                    counts.all { it == expectedCount }
+            if (!matchedTotal && !fannedOutToAllParameters) {
+                return rawInputUnsupported()
+            }
+        }
+        return null
     }
 
     /**

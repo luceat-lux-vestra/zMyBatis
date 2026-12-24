@@ -330,14 +330,134 @@ object XmlStatementSourceGraphResolver {
         val reachableFileIds = linkedSetOf(rootSnapshot.fileId)
         val dependencyEdges = linkedSetOf<SourceDependencyEdge>()
         val visited = mutableSetOf<FragmentVisit>()
+        val propertyContextIds = mutableMapOf<Map<String, String>, Int>(emptyMap<String, String>() to 0)
         var visitCount = 0
+        var propertyWork = 0
+
+        fun resolveTargetInScope(
+            ownerDiscovery: XmlMapperDocumentDiscovery,
+            include: XmlMapperIncludeReference,
+            inherited: Map<String, String>,
+            inheritedContextId: Int,
+        ): TargetResolution {
+            if (include.hasInvalidProperties) {
+                return TargetResolution.Failed(
+                    XmlStatementSourceGraphFailure.UnsupportedReference(
+                        ownerFileId = ownerDiscovery.sourceFileId,
+                        refid = include.refid,
+                        referenceRange = include.sourceRange,
+                        reason = XmlStatementSourceGraphFailure.UnsupportedReference.Reason.UNPROVEN_REFID_OR_PROPERTIES,
+                    ),
+                )
+            }
+            val refid = StaticXmlInclude.resolveRefid(include.refid, inherited)
+            if (refid == null) {
+                val reason = if (StaticXmlInclude.usesCustomPropertyParser(include.refid, inherited)) {
+                    XmlStatementSourceGraphFailure.UnsupportedReference.Reason.CUSTOM_PROPERTY_PARSER
+                } else {
+                    XmlStatementSourceGraphFailure.UnsupportedReference.Reason.UNPROVEN_REFID_OR_PROPERTIES
+                }
+                return TargetResolution.Failed(
+                    XmlStatementSourceGraphFailure.UnsupportedReference(
+                        ownerFileId = ownerDiscovery.sourceFileId,
+                        refid = include.refid,
+                        referenceRange = include.sourceRange,
+                        reason = reason,
+                    ),
+                )
+            }
+
+            val properties: Map<String, String>?
+            val propertiesAlreadyRelevant: Boolean
+            if (include.properties.isEmpty()) {
+                properties = inherited
+                propertiesAlreadyRelevant = true
+            } else {
+                propertyWork += inherited.size + include.properties.size
+                if (propertyWork > MAX_PROPERTY_WORK) {
+                    return TargetResolution.Failed(
+                        XmlStatementSourceGraphFailure.UnsupportedReference(
+                            ownerFileId = ownerDiscovery.sourceFileId,
+                            refid = include.refid,
+                            referenceRange = include.sourceRange,
+                            reason = XmlStatementSourceGraphFailure.UnsupportedReference.Reason.TRAVERSAL_BUDGET_EXCEEDED,
+                        ),
+                    )
+                }
+                properties = StaticXmlInclude.childProperties(inherited, include.properties)
+                propertiesAlreadyRelevant = false
+            }
+            if (properties == null) {
+                return TargetResolution.Failed(
+                    XmlStatementSourceGraphFailure.UnsupportedReference(
+                        ownerFileId = ownerDiscovery.sourceFileId,
+                        refid = include.refid,
+                        referenceRange = include.sourceRange,
+                        reason = XmlStatementSourceGraphFailure.UnsupportedReference.Reason.UNPROVEN_REFID_OR_PROPERTIES,
+                    ),
+                )
+            }
+
+            val canonicalName = StaticXmlInclude.qualify(rootDiscovery.namespace, refid)
+            val candidates = candidatesByCanonicalName[canonicalName].orEmpty()
+            return when (
+                val selection = selectDatabaseIdVariant(
+                    candidates,
+                    effectiveDatabaseId,
+                ) { it.declaration.databaseId }
+            ) {
+                is DatabaseIdVariantSelection.Selected -> {
+                    if (selection.variant.canonicalName !in reachesDynamicCanonical) {
+                        TargetResolution.Resolved(selection.variant, emptyMap(), 0)
+                    } else if (propertiesAlreadyRelevant) {
+                        TargetResolution.Resolved(selection.variant, properties, inheritedContextId)
+                    } else {
+                        val relevantProperties = StaticXmlInclude.retainRelevant(properties, referencedPropertyKeys)
+                        val contextId = propertyContextIds.getOrPut(relevantProperties) {
+                            propertyContextIds.size
+                        }
+                        TargetResolution.Resolved(selection.variant, relevantProperties, contextId)
+                    }
+                }
+                DatabaseIdVariantSelection.Missing -> TargetResolution.Failed(
+                    XmlStatementSourceGraphFailure.MissingFragment(
+                        ownerFileId = ownerDiscovery.sourceFileId,
+                        refid = include.refid,
+                        referenceRange = include.sourceRange,
+                        resolvedCanonicalName = canonicalName.takeIf { StaticXmlInclude.hasProperty(include.refid) },
+                    ),
+                )
+                DatabaseIdVariantSelection.Ambiguous -> TargetResolution.Failed(
+                    XmlStatementSourceGraphFailure.AmbiguousFragment(
+                        ownerFileId = ownerDiscovery.sourceFileId,
+                        refid = include.refid,
+                        referenceRange = include.sourceRange,
+                        candidates = candidates.map { it.resolvedId },
+                        resolvedCanonicalName = canonicalName.takeIf { StaticXmlInclude.hasProperty(include.refid) },
+                    ),
+                )
+                DatabaseIdVariantSelection.AuthorityUnavailable -> TargetResolution.Failed(
+                    XmlStatementSourceGraphFailure.DatabaseIdAuthorityUnavailable(
+                        ownerDiscovery.sourceFileId,
+                        canonicalName,
+                    ),
+                )
+                is DatabaseIdVariantSelection.MappingUnproven -> TargetResolution.Failed(
+                    XmlStatementSourceGraphFailure.DatabaseIdMappingUnproven(
+                        ownerDiscovery.sourceFileId,
+                        canonicalName,
+                        selection.declaredDatabaseIds,
+                    ),
+                )
+            }
+        }
 
         fun traverseFrom(
             start: TargetResolution.Resolved,
             triggerOwnerFileId: SourceFileId,
             triggerInclude: XmlMapperIncludeReference,
         ): XmlStatementSourceGraphFailure? {
-            if (FragmentVisit(start.candidate.resolvedId, start.properties) in visited) return null
+            if (FragmentVisit(start.candidate.resolvedId, start.propertyContextId) in visited) return null
             if (++visitCount > MAX_FRAGMENT_VISITS) {
                 return XmlStatementSourceGraphFailure.UnsupportedReference(
                     ownerFileId = triggerOwnerFileId,
@@ -354,7 +474,7 @@ object XmlStatementSourceGraphResolver {
             while (frames.isNotEmpty()) {
                 val frame = frames.last()
                 if (frame.nextIncludeIndex >= frame.includes.size) {
-                    visited += FragmentVisit(frame.candidate.resolvedId, frame.properties)
+                    visited += FragmentVisit(frame.candidate.resolvedId, frame.propertyContextId)
                     active.remove(frame.candidate.resolvedId)
                     frames.removeAt(frames.lastIndex)
                     continue
@@ -362,15 +482,11 @@ object XmlStatementSourceGraphResolver {
 
                 val include = frame.includes[frame.nextIncludeIndex++]
                 when (
-                    val targetResolution = resolveTarget(
+                    val targetResolution = resolveTargetInScope(
                         ownerDiscovery = frame.candidate.discovery,
-                        rootNamespace = rootDiscovery.namespace,
                         include = include,
                         inherited = frame.properties,
-                        reachesDynamicCanonical = reachesDynamicCanonical,
-                        referencedPropertyKeys = referencedPropertyKeys,
-                        candidatesByCanonicalName = candidatesByCanonicalName,
-                        effectiveDatabaseId = effectiveDatabaseId,
+                        inheritedContextId = frame.propertyContextId,
                     )
                 ) {
                     is TargetResolution.Failed -> return targetResolution.failure
@@ -389,7 +505,7 @@ object XmlStatementSourceGraphResolver {
                                 activePath.drop(activePath.indexOf(target.resolvedId)) + target.resolvedId,
                             )
                         }
-                        if (FragmentVisit(target.resolvedId, targetResolution.properties) !in visited) {
+                        if (FragmentVisit(target.resolvedId, targetResolution.propertyContextId) !in visited) {
                             if (++visitCount > MAX_FRAGMENT_VISITS) {
                                 return XmlStatementSourceGraphFailure.UnsupportedReference(
                                     ownerFileId = frame.candidate.discovery.sourceFileId,
@@ -420,15 +536,11 @@ object XmlStatementSourceGraphResolver {
 
         for (include in rootIncludes) {
             when (
-                val targetResolution = resolveTarget(
+                val targetResolution = resolveTargetInScope(
                     ownerDiscovery = rootDiscovery,
-                    rootNamespace = rootDiscovery.namespace,
                     include = include,
                     inherited = emptyMap(),
-                    reachesDynamicCanonical = reachesDynamicCanonical,
-                    referencedPropertyKeys = referencedPropertyKeys,
-                    candidatesByCanonicalName = candidatesByCanonicalName,
-                    effectiveDatabaseId = effectiveDatabaseId,
+                    inheritedContextId = 0,
                 )
             ) {
                 is TargetResolution.Failed -> {
@@ -459,93 +571,6 @@ object XmlStatementSourceGraphResolver {
             dependencies = dependencyEdges.toList(),
         )
         return XmlStatementSourceGraphResult.Resolved(graph, effectiveDatabaseId)
-    }
-
-    private fun resolveTarget(
-        ownerDiscovery: XmlMapperDocumentDiscovery,
-        rootNamespace: String,
-        include: XmlMapperIncludeReference,
-        inherited: Map<String, String>,
-        reachesDynamicCanonical: Set<String>,
-        referencedPropertyKeys: Set<String>,
-        candidatesByCanonicalName: Map<String, List<FragmentCandidate>>,
-        effectiveDatabaseId: MyBatisDatabaseId?,
-    ): TargetResolution {
-        if (include.hasInvalidProperties) {
-            return TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.UnsupportedReference(
-                    ownerFileId = ownerDiscovery.sourceFileId,
-                    refid = include.refid,
-                    referenceRange = include.sourceRange,
-                    reason = XmlStatementSourceGraphFailure.UnsupportedReference.Reason.UNPROVEN_REFID_OR_PROPERTIES,
-                ),
-            )
-        }
-        val refid = StaticXmlInclude.resolveRefid(include.refid, inherited)
-        val properties = StaticXmlInclude.childProperties(inherited, include.properties)
-        if (refid == null || properties == null) {
-            val reason = if (StaticXmlInclude.usesCustomPropertyParser(include.refid, inherited)) {
-                XmlStatementSourceGraphFailure.UnsupportedReference.Reason.CUSTOM_PROPERTY_PARSER
-            } else {
-                XmlStatementSourceGraphFailure.UnsupportedReference.Reason.UNPROVEN_REFID_OR_PROPERTIES
-            }
-            return TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.UnsupportedReference(
-                    ownerFileId = ownerDiscovery.sourceFileId,
-                    refid = include.refid,
-                    referenceRange = include.sourceRange,
-                    reason = reason,
-                ),
-            )
-        }
-
-        val canonicalName = StaticXmlInclude.qualify(rootNamespace, refid)
-        val candidates = candidatesByCanonicalName[canonicalName].orEmpty()
-        return when (
-            val selection = selectDatabaseIdVariant(
-                candidates,
-                effectiveDatabaseId,
-            ) { it.declaration.databaseId }
-        ) {
-            is DatabaseIdVariantSelection.Selected -> {
-                val relevantProperties = if (selection.variant.canonicalName in reachesDynamicCanonical) {
-                    StaticXmlInclude.retainRelevant(properties, referencedPropertyKeys)
-                } else {
-                    emptyMap()
-                }
-                TargetResolution.Resolved(selection.variant, relevantProperties)
-            }
-            DatabaseIdVariantSelection.Missing -> TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.MissingFragment(
-                    ownerFileId = ownerDiscovery.sourceFileId,
-                    refid = include.refid,
-                    referenceRange = include.sourceRange,
-                    resolvedCanonicalName = canonicalName.takeIf { StaticXmlInclude.hasProperty(include.refid) },
-                ),
-            )
-            DatabaseIdVariantSelection.Ambiguous -> TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.AmbiguousFragment(
-                    ownerFileId = ownerDiscovery.sourceFileId,
-                    refid = include.refid,
-                    referenceRange = include.sourceRange,
-                    candidates = candidates.map { it.resolvedId },
-                    resolvedCanonicalName = canonicalName.takeIf { StaticXmlInclude.hasProperty(include.refid) },
-                ),
-            )
-            DatabaseIdVariantSelection.AuthorityUnavailable -> TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.DatabaseIdAuthorityUnavailable(
-                    ownerDiscovery.sourceFileId,
-                    canonicalName,
-                ),
-            )
-            is DatabaseIdVariantSelection.MappingUnproven -> TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.DatabaseIdMappingUnproven(
-                    ownerDiscovery.sourceFileId,
-                    canonicalName,
-                    selection.declaredDatabaseIds,
-                ),
-            )
-        }
     }
 
     private fun firstDocumentFailure(
@@ -655,6 +680,7 @@ object XmlStatementSourceGraphResolver {
     }
 
     private const val MAX_FRAGMENT_VISITS = 8_192
+    private const val MAX_PROPERTY_WORK = 65_536
 
     private fun frameFor(
         resolution: TargetResolution.Resolved,
@@ -663,6 +689,7 @@ object XmlStatementSourceGraphResolver {
         FragmentFrame(
             candidate = resolution.candidate,
             properties = resolution.properties,
+            propertyContextId = resolution.propertyContextId,
             includes = includesByFragment[resolution.candidate.resolvedId].orEmpty(),
         )
 
@@ -711,6 +738,7 @@ object XmlStatementSourceGraphResolver {
     private data class FragmentFrame(
         val candidate: FragmentCandidate,
         val properties: Map<String, String>,
+        val propertyContextId: Int,
         val includes: List<XmlMapperIncludeReference>,
         var nextIncludeIndex: Int = 0,
     )
@@ -719,13 +747,14 @@ object XmlStatementSourceGraphResolver {
         data class Resolved(
             val candidate: FragmentCandidate,
             val properties: Map<String, String>,
+            val propertyContextId: Int,
         ) : TargetResolution
         data class Failed(val failure: XmlStatementSourceGraphFailure) : TargetResolution
     }
 
     private data class FragmentVisit(
         val id: XmlResolvedFragmentId,
-        val properties: Map<String, String>,
+        val propertyContextId: Int,
     )
 
     private val fragmentCandidateComparator =

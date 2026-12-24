@@ -43,6 +43,7 @@ internal object XmlMapperPreparationProjection {
     private const val UNSUPPORTED_REFERENCE = "xml-preparation-projection-include-unsupported"
     private const val CUSTOM_PROPERTY_PARSER = "xml-preparation-projection-include-custom-property-parser-unsupported"
     private const val MAX_FRAGMENT_VISITS = 8_192
+    private const val MAX_PROPERTY_WORK = 65_536
     private const val XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>"
     private const val MAPPER_DOCTYPE =
         "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\" \"https://mybatis.org/dtd/mybatis-3-mapper.dtd\">"
@@ -217,9 +218,11 @@ internal object XmlMapperPreparationProjection {
         val stack = ArrayDeque<IncludeFrame>()
         val visited = mutableSetOf<IncludeVisit>()
         val active = mutableSetOf<FragmentIdentity>()
+        val propertyContextIds = mutableMapOf<Map<String, String>, Int>(emptyMap<String, String>() to 0)
         var usesParameterizedRefid = false
         var visitCount = 0
-        stack.addLast(IncludeFrame(descendantIncludes(projectedRoot).iterator(), emptyMap()))
+        var propertyWork = 0
+        stack.addLast(IncludeFrame(descendantIncludes(projectedRoot).iterator(), emptyMap(), 0))
 
         while (stack.isNotEmpty()) {
             val frame = stack.last
@@ -246,10 +249,22 @@ internal object XmlMapperPreparationProjection {
             if (declarations.any { !it.hasAttribute("name") || !it.hasAttribute("value") || it.hasAttribute("xmlns") }) {
                 return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
             }
-            val properties = StaticXmlInclude.childProperties(
-                frame.properties,
-                declarations.map { it.getAttribute("name") to it.getAttribute("value") },
-            ) ?: return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+            val properties: Map<String, String>
+            val propertiesAlreadyRelevant: Boolean
+            if (declarations.isEmpty()) {
+                properties = frame.properties
+                propertiesAlreadyRelevant = true
+            } else {
+                propertyWork += frame.properties.size + declarations.size
+                if (propertyWork > MAX_PROPERTY_WORK) {
+                    return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+                }
+                properties = StaticXmlInclude.childProperties(
+                    frame.properties,
+                    declarations.map { it.getAttribute("name") to it.getAttribute("value") },
+                ) ?: return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+                propertiesAlreadyRelevant = false
+            }
             usesParameterizedRefid = usesParameterizedRefid || StaticXmlInclude.hasProperty(rawRefid)
             val canonical = StaticXmlInclude.qualify(rootMapper.namespace, refid)
             val candidates = fragmentsByCanonicalName[canonical].orEmpty()
@@ -260,18 +275,34 @@ internal object XmlMapperPreparationProjection {
                 return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
             }
             selectedFragments.putIfAbsent(id, selected)
-            val relevantProperties = if (canonical in reachesDynamicCanonical) {
-                StaticXmlInclude.retainRelevant(properties, referencedPropertyKeys)
+            val relevantProperties: Map<String, String>
+            val relevantContextId: Int
+            if (canonical !in reachesDynamicCanonical) {
+                relevantProperties = emptyMap()
+                relevantContextId = 0
+            } else if (propertiesAlreadyRelevant) {
+                relevantProperties = properties
+                relevantContextId = frame.propertyContextId
             } else {
-                emptyMap()
+                relevantProperties = StaticXmlInclude.retainRelevant(properties, referencedPropertyKeys)
+                relevantContextId = propertyContextIds.getOrPut(relevantProperties) {
+                    propertyContextIds.size
+                }
             }
-            val visit = IncludeVisit(id, relevantProperties)
+            val visit = IncludeVisit(id, relevantContextId)
             if (visit !in visited) {
                 if (++visitCount > MAX_FRAGMENT_VISITS) {
                     return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
                 }
                 active += id
-                stack.addLast(IncludeFrame(descendantIncludes(selected.element).iterator(), relevantProperties, visit))
+                stack.addLast(
+                    IncludeFrame(
+                        descendantIncludes(selected.element).iterator(),
+                        relevantProperties,
+                        relevantContextId,
+                        visit,
+                    ),
+                )
             }
         }
 
@@ -567,11 +598,12 @@ internal object XmlMapperPreparationProjection {
     private data class IncludeFrame(
         val includes: Iterator<Element>,
         val properties: Map<String, String>,
+        val propertyContextId: Int,
         val visit: IncludeVisit? = null,
     )
 
     private data class IncludeVisit(
         val id: FragmentIdentity,
-        val properties: Map<String, String>,
+        val propertyContextId: Int,
     )
 }

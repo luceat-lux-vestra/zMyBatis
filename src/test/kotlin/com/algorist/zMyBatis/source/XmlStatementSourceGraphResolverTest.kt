@@ -668,6 +668,71 @@ class XmlStatementSourceGraphResolverTest {
     }
 
     @Test
+    fun repeatedIncludesWithLargeInheritedPropertiesReuseContextOrHitPropertyWorkBudget() {
+        val propCount = 400
+        val callCount = 250
+        val inheritedProps = buildString {
+            appendLine("""<property name="selected" value="leaf"/>""")
+            for (i in 0 until propCount) {
+                appendLine("""<property name="p$i" value="v$i"/>""")
+            }
+        }
+        val unreachableRefs = buildString {
+            for (i in 0 until propCount) {
+                append("""<include refid="${'$'}{p$i}"/>""")
+            }
+        }
+        val repeatedPlainCalls = buildString {
+            for (i in 0 until callCount) {
+                appendLine("""<include refid="target"/>""")
+            }
+        }
+        val plainRoot = document(
+            "prop-reuse.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  <sql id="leaf">1</sql>
+                  <sql id="target"><include refid="${'$'}{selected}"/></sql>
+                  <sql id="unreachable">$unreachableRefs</sql>
+                  <sql id="wrapper">$repeatedPlainCalls</sql>
+                  <select id="find">
+                    SELECT <include refid="wrapper">$inheritedProps</include>
+                  </select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val graph = resolved(resolve(plainRoot, rootId(plainRoot, "a.Mapper", "find")))
+        assertEquals(listOf(plainRoot.snapshot), graph.sourceSnapshots)
+        assertEquals(1 + callCount + 1, graph.dependencies.size)
+
+        val repeatedDeclaredCalls = buildString {
+            for (i in 0 until callCount) {
+                appendLine("""<include refid="target"><property name="dummy" value="x$i"/></include>""")
+            }
+        }
+        val heavyRoot = document(
+            "prop-budget.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  <sql id="leaf">1</sql>
+                  <sql id="target"><include refid="${'$'}{selected}"/></sql>
+                  <sql id="unreachable">$unreachableRefs</sql>
+                  <sql id="wrapper">$repeatedDeclaredCalls</sql>
+                  <select id="find">
+                    SELECT <include refid="wrapper">$inheritedProps</include>
+                  </select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val failure = failed(resolve(heavyRoot, rootId(heavyRoot, "a.Mapper", "find")))
+            as XmlStatementSourceGraphFailure.UnsupportedReference
+        assertEquals(
+            XmlStatementSourceGraphFailure.UnsupportedReference.Reason.TRAVERSAL_BUDGET_EXCEEDED,
+            failure.reason,
+        )
+    }
+
+    @Test
     fun propertySelectedRefidReportsCustomPropertyParserInsteadOfChoosingAFragment() {
         val selected = "${'$'}{chosen}"
         val root = document(
