@@ -985,7 +985,9 @@ class P2CallerAuthorityParityTest {
         val input = sqlInterpContract.requirements.single()
         assertEquals(
             listOf("picked"),
-            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .filter { it.kind == InputKind.BOUND }
+                .map { it.expression },
         )
         val sqlInterpExec = xmlSuccess(
             request(
@@ -1141,7 +1143,9 @@ class P2CallerAuthorityParityTest {
         val input = boundContract.requirements.single()
         assertEquals(
             listOf("picked"),
-            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .filter { it.kind == InputKind.BOUND }
+                .map { it.expression },
         )
         val boundExec = xmlSuccess(
             request(
@@ -1156,13 +1160,91 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
-    fun unicodeEscapedBoundOpenerInBindLiteralActivatesDeferredBindEvidence() {
+    fun escapedBoundOpenerInBindLiteralDiscoversDeferredBindEvidenceWithoutSecondBind() {
+        for (escapedOpener in listOf("""\u0023""", """\043""")) {
+            val source = xmlSource(
+                body = """
+                    <select id="find">
+                        <bind name="sort" value="'$escapedOpener{picked,jdbcType=BIGINT}'"/>
+                        SELECT ${rawOpen}sort}
+                    </select>
+                """.trimIndent(),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            assertFalse(contract.isPreparationBlocked)
+            val input = contract.requirements.single()
+            assertEquals(
+                listOf("picked"),
+                input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                    .filter { it.kind == InputKind.BOUND }
+                    .map { it.expression },
+            )
+            val execution = xmlSuccess(
+                request(
+                    source,
+                    contract,
+                    environment(contract, listOf(input.id to InputValue.ObjectValue(mapOf("picked" to integer(42))))),
+                ),
+            )
+            assertMatchesStock(source, mapOf("picked" to 42L), execution)
+            assertEquals("SELECT ?", normalizeSql(execution.sqlWithPlaceholders))
+            assertEquals(listOf(integer(42)), execution.orderedBindings.map { it.value })
+        }
+    }
+
+    @Test
+    fun foreachBodyBindDoesNotLeakConstantClassificationIntoOuterScope() {
         val source = xmlSource(
             body = """
                 <select id="find">
-                    <bind name="literal" value="'#{picked}'"/>
-                    <bind name="sort" value="'\u0023{picked,jdbcType=BIGINT}'"/>
-                    SELECT ${rawOpen}sort}, #{literal,jdbcType=VARCHAR}
+                    <bind name="sort" value="'#{picked,jdbcType=BIGINT}'"/>
+                    <foreach collection="ids" item="item">
+                        <bind name="sort" value="'id'"/>
+                    </foreach>
+                    SELECT ${rawOpen}sort}
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        val input = contract.requirements.single()
+        val evidence = input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression }
+        assertTrue("expected picked evidence when foreach runs zero times, got $evidence", "picked" in evidence)
+
+        val emptyLoopExec = xmlSuccess(
+            request(
+                source,
+                contract,
+                environment(
+                    contract,
+                    listOf(
+                        input.id to InputValue.ObjectValue(
+                            mapOf(
+                                "ids" to InputValue.ListValue(emptyList()),
+                                "picked" to integer(42),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertMatchesStock(source, mapOf("ids" to emptyList<Long>(), "picked" to 42L), emptyLoopExec)
+        assertEquals("SELECT ?", normalizeSql(emptyLoopExec.sqlWithPlaceholders))
+        assertEquals(listOf(integer(42)), emptyLoopExec.orderedBindings.map { it.value })
+    }
+
+    @Test
+    fun propertyNamedBindWithCallerDerivedValuePreservesRawInterpolationEvidence() {
+        val source = xmlSource(
+            body = """
+                <sql id="frag">
+                    <bind name="${rawOpen}alias}" value="column"/>
+                    SELECT ${rawOpen}v}
+                </sql>
+                <select id="find">
+                    <include refid="frag">
+                        <property name="alias" value="v"/>
+                    </include>
                 </select>
             """.trimIndent(),
         )
@@ -1170,19 +1252,32 @@ class P2CallerAuthorityParityTest {
         assertFalse(contract.isPreparationBlocked)
         val input = contract.requirements.single()
         assertEquals(
-            listOf("picked"),
-            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+            setOf(InputUsageKind.BOUND_PLACEHOLDER, InputUsageKind.RAW_INTERPOLATION),
+            input.usageKinds,
+        )
+        assertEquals(
+            listOf("v"),
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .filter { it.kind == InputKind.RAW_INTERPOLATION }
+                .map { it.expression },
         )
         val execution = xmlSuccess(
             request(
                 source,
                 contract,
-                environment(contract, listOf(input.id to InputValue.ObjectValue(mapOf("picked" to integer(42))))),
+                environment(
+                    contract,
+                    listOf(
+                        input.id to InputValue.ObjectValue(
+                            mapOf("column" to InputValue.Text("caller_col")),
+                        ),
+                    ),
+                ),
             ),
         )
-        assertMatchesStock(source, mapOf("picked" to 42L), execution)
-        assertEquals("SELECT ?, ?", normalizeSql(execution.sqlWithPlaceholders))
-        assertEquals(listOf(integer(42), InputValue.Text("#{picked}")), execution.orderedBindings.map { it.value })
+        assertMatchesStock(source, mapOf("column" to "caller_col"), execution)
+        assertEquals("SELECT caller_col", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf(input.id), execution.rawInterpolations.map { it.requirementId })
     }
 
     @Test
@@ -1218,7 +1313,9 @@ class P2CallerAuthorityParityTest {
         assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), input.usageKinds)
         assertEquals(
             listOf("picked"),
-            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+            input.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .filter { it.kind == InputKind.BOUND }
+                .map { it.expression },
         )
         val environment = environment(
             contract,

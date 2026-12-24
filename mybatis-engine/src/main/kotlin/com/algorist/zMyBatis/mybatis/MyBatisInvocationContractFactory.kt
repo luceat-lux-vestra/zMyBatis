@@ -703,12 +703,9 @@ object MyBatisInvocationContractFactory {
                                 .takeIf(String::isNotEmpty)
                             bindNameToAdd?.let(scan.internalNames::add)
                             val effectiveValue = substitute(node.getAttribute("value"), variables).trim()
-                            // OGNL string escapes (e.g., Unicode or octal escapes) can decode to '#' at runtime;
-                            // only unescaped self-contained literals without '#{' are proven bound-free.
+                            val decodedLiteral = decodedSelfContainedBindLiteral(effectiveValue)
                             bindIsPlainConstantWithoutBound =
-                                isSelfContainedBindLiteral(effectiveValue) &&
-                                    '\\' !in effectiveValue &&
-                                    "#{" !in effectiveValue
+                                decodedLiteral != null && "#{" !in decodedLiteral
                             effectiveValue
                                 .takeIf(String::isNotEmpty)
                                 ?.takeUnless(::isSelfContainedBindLiteral)
@@ -731,26 +728,30 @@ object MyBatisInvocationContractFactory {
                         source,
                     )
                     if (bindNameToAdd != null) {
-                        rawInternalNames.add(bindNameToAdd)
                         if (bindIsPlainConstantWithoutBound) {
+                            rawInternalNames.add(bindNameToAdd)
                             constantLiteralBindNames.add(bindNameToAdd)
                         } else {
+                            rawInternalNames.remove(bindNameToAdd)
                             constantLiteralBindNames.remove(bindNameToAdd)
                         }
                     }
 
                     val isConditionalBranch = node.tagName == "if" || node.tagName == "when" || node.tagName == "otherwise"
+                    val isForeach = node.tagName == "foreach"
                     val childRawInternalNames = when {
                         isConditionalBranch -> LinkedHashSet(rawInternalNames)
-                        node.tagName == "foreach" -> LinkedHashSet(rawInternalNames).apply {
+                        isForeach -> LinkedHashSet(rawInternalNames).apply {
                             addAll(foreachScopedNames)
                         }
                         else -> rawInternalNames
                     }
-                    val childConstantLiteralBindNames = if (isConditionalBranch) {
-                        LinkedHashSet(constantLiteralBindNames)
-                    } else {
-                        constantLiteralBindNames
+                    val childConstantLiteralBindNames = when {
+                        isConditionalBranch -> LinkedHashSet(constantLiteralBindNames)
+                        isForeach -> LinkedHashSet(constantLiteralBindNames).apply {
+                            removeAll(foreachScopedNames)
+                        }
+                        else -> constantLiteralBindNames
                     }
                     node.childNodes.forEachNode { child ->
                         inspectNode(
@@ -767,7 +768,7 @@ object MyBatisInvocationContractFactory {
                             includeDepth,
                         )
                     }
-                    if (isConditionalBranch) {
+                    if (isConditionalBranch || isForeach) {
                         constantLiteralBindNames.retainAll(childConstantLiteralBindNames)
                     }
                 }
@@ -797,8 +798,13 @@ object MyBatisInvocationContractFactory {
                 val attribute = attributes.item(index)
                 val value = attribute.nodeValue.orEmpty()
                 val isBindValue = element.tagName == "bind" && attribute.nodeName == "value"
-                val literalBindValue = isBindValue &&
-                    isSelfContainedBindLiteral(substitute(value, variables).trim())
+                val effectiveBindValue = if (isBindValue) substitute(value, variables).trim() else null
+                val literalBindValue = effectiveBindValue != null && isSelfContainedBindLiteral(effectiveBindValue)
+                val decodedBindLiteral = if (literalBindValue) {
+                    decodedSelfContainedBindLiteral(effectiveBindValue!!)
+                } else {
+                    null
+                }
                 inspectText(
                     text = value,
                     variables = variables,
@@ -808,6 +814,7 @@ object MyBatisInvocationContractFactory {
                     source = source,
                     deferredLiteralBindBound = literalBindValue,
                     isBindValue = isBindValue,
+                    boundScanOverride = decodedBindLiteral,
                 )
             }
         }
@@ -821,14 +828,15 @@ object MyBatisInvocationContractFactory {
             source: SourceEvidence,
             deferredLiteralBindBound: Boolean = false,
             isBindValue: Boolean = false,
+            boundScanOverride: String? = null,
         ) {
             val effectiveText = substitute(text, variables)
             // Stock MyBatis evaluates <bind value> as OGNL, not runtime TextSqlNode ${} interpolation.
             if (!isBindValue && hasSubstitutedRawOpener(effectiveText, rawInternalNames, constantLiteralBindNames)) {
                 scan.hasUnresolvedRawOpener = true
             }
-            // Use stock MyBatis token boundaries on load-time substituted SQL, including escaped openers/closers.
-            // The parser's rendered result is deliberately ignored; only bound evidence is collected.
+            // Use stock MyBatis token boundaries on load-time substituted SQL (or decoded OGNL literal),
+            // including escaped openers/closers. Only bound evidence is collected.
             GenericTokenParser("#{", "}") { content ->
                 val expression = content.substringBefore(',').trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
@@ -846,7 +854,7 @@ object MyBatisInvocationContractFactory {
                     }
                 }
                 ""
-            }.parse(effectiveText)
+            }.parse(boundScanOverride ?: effectiveText)
             if (isBindValue) return
             rawInterpolation.findAll(effectiveText).forEach { match ->
                 val propertyKey = match.groupValues[1]
@@ -892,6 +900,80 @@ object MyBatisInvocationContractFactory {
 
         private fun isSelfContainedBindLiteral(expression: String): Boolean =
             bindLiteral.matches(expression)
+
+        private fun decodedSelfContainedBindLiteral(expression: String): String? {
+            if (!isSelfContainedBindLiteral(expression)) return null
+            if (expression.length < 2) return expression
+            val quote = expression.first()
+            if (quote != '\'' && quote != '"') return expression
+            val body = expression.substring(1, expression.length - 1)
+            if ('\\' !in body) return body
+            val out = StringBuilder(body.length)
+            var index = 0
+            while (index < body.length) {
+                val ch = body[index]
+                if (ch != '\\') {
+                    out.append(ch)
+                    index++
+                    continue
+                }
+                if (index + 1 >= body.length) return null
+                when (val esc = body[index + 1]) {
+                    'b' -> {
+                        out.append('\b')
+                        index += 2
+                    }
+                    't' -> {
+                        out.append('\t')
+                        index += 2
+                    }
+                    'n' -> {
+                        out.append('\n')
+                        index += 2
+                    }
+                    'f' -> {
+                        out.append('\u000C')
+                        index += 2
+                    }
+                    'r' -> {
+                        out.append('\r')
+                        index += 2
+                    }
+                    '"' -> {
+                        out.append('"')
+                        index += 2
+                    }
+                    '\'' -> {
+                        out.append('\'')
+                        index += 2
+                    }
+                    '\\' -> {
+                        out.append('\\')
+                        index += 2
+                    }
+                    'u' -> {
+                        var hexStart = index + 2
+                        while (hexStart < body.length && body[hexStart] == 'u') hexStart++
+                        if (hexStart + 4 > body.length) return null
+                        val code = body.substring(hexStart, hexStart + 4).toIntOrNull(16) ?: return null
+                        out.append(code.toChar())
+                        index = hexStart + 4
+                    }
+                    in '0'..'7' -> {
+                        val maxDigits = if (esc <= '3') 3 else 2
+                        var end = index + 2
+                        while (end < body.length && end - (index + 1) < maxDigits && body[end] in '0'..'7') {
+                            end++
+                        }
+                        val code = body.substring(index + 1, end).toInt(8)
+                        out.append(code.toChar())
+                        index = end
+                    }
+                    else -> return null
+                }
+            }
+            return out.toString()
+        }
 
         private fun parseDocument(
             projected: XmlMapperPreparationProjection.ProjectedDocument,
