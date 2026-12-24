@@ -1497,6 +1497,12 @@ class P2CallerAuthorityParityTest {
         val hashContract = MyBatisInvocationContractFactory.build(hashBoundarySource)
         assertFalse(hashContract.isPreparationBlocked)
         val hashInput = hashContract.requirements.single()
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), hashInput.usageKinds)
+        assertEquals(
+            listOf(InputKind.BOUND to "picked"),
+            hashInput.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .map { it.kind to it.expression },
+        )
         val hashExec = xmlSuccess(
             request(
                 hashBoundarySource,
@@ -1545,6 +1551,39 @@ class P2CallerAuthorityParityTest {
         assertMatchesStock(methodCallSource, mapOf("column" to "_caller", "id" to 42L), methodExec)
         assertEquals("SELECT id_caller, ?", normalizeSql(methodExec.sqlWithPlaceholders))
         assertEquals(listOf(methodInput.id), methodExec.rawInterpolations.map { it.requirementId })
+    }
+
+    @Test
+    fun harmlessConstantBindLiteralsKeepZeroArgumentAndXmlOnlyExecutionCallerFree() {
+        val zeroArgEmptySuffix = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="suffix" value="''"/>
+                    SELECT 1 ${rawOpen}suffix}
+                </select>
+            """.trimIndent(),
+            mapperParameters = emptyList(),
+        )
+        val zeroArgContract = MyBatisInvocationContractFactory.build(zeroArgEmptySuffix)
+        assertFalse(zeroArgContract.isPreparationBlocked)
+        assertTrue(zeroArgContract.requirements.isEmpty())
+        val zeroArgExec = xmlSuccess(
+            request(zeroArgEmptySuffix, zeroArgContract, environment(zeroArgContract, emptyList())),
+        )
+        assertMatchesStock(zeroArgEmptySuffix, null, zeroArgExec)
+        assertEquals("SELECT 1", normalizeSql(zeroArgExec.sqlWithPlaceholders))
+        assertTrue(zeroArgExec.rawInterpolations.isEmpty())
+
+        assertZeroInputMatchesStock(
+            """
+                <select id="find">
+                    <bind name="suffix" value="''"/>
+                    <bind name="hash" value="'#'"/>
+                    SELECT 1 ${rawOpen}suffix}, '${rawOpen}hash}'
+                </select>
+            """.trimIndent(),
+            "SELECT 1 , '#'",
+        )
     }
 
     @Test
