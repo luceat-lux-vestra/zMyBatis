@@ -228,7 +228,7 @@ object XmlMapperSourceDiscovery {
                             ?: return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
                         val refid = reader.getAttributeValue(null, "refid")
                         if (pendingIncludes.isNotEmpty()) {
-                            pendingIncludes.forEach { it.invalid = true }
+                            pendingIncludes.last().invalid = true
                             pendingIncludes.addLast(
                                 PendingInclude(
                                     reference = XmlMapperIncludeReference(refid.orEmpty(), owner, sourceRange),

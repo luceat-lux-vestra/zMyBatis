@@ -271,6 +271,11 @@ object XmlStatementSourceGraphResolver {
             .groupBy { it.canonicalName }
             .mapValues { (_, candidates) -> candidates.sortedWith(fragmentCandidateComparator) }
 
+        val includesByDiscoveryAndOwner = discoveriesByFileId.values.associate { discovery ->
+            discovery.sourceFileId to discovery.includes
+                .groupBy { it.owner }
+                .mapValues { (_, list) -> list.sortedWith(includeComparator) }
+        }
         val includesByFragment = buildMap<XmlResolvedFragmentId, List<XmlMapperIncludeReference>> {
             candidatesByCanonicalName.values.forEach { candidates ->
                 candidates.forEach { candidate ->
@@ -280,9 +285,9 @@ object XmlStatementSourceGraphResolver {
                     )
                     put(
                         candidate.resolvedId,
-                        candidate.discovery.includes
-                            .filter { it.owner == owner }
-                            .sortedWith(includeComparator),
+                        includesByDiscoveryAndOwner[candidate.discovery.sourceFileId]
+                            ?.get(owner)
+                            .orEmpty(),
                     )
                 }
             }

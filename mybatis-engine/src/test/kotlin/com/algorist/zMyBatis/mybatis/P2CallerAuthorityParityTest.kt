@@ -1031,6 +1031,83 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun fixedIncludeSubstitutingBindNameSuppressesSubstitutedInternalPlaceholder() {
+        val source = xmlSource(
+            body = """
+                <sql id="value">
+                    <bind name="${rawOpen}alias}" value="'fixed'"/>
+                    ${rawOpen}column}
+                </sql>
+                <select id="find">
+                    SELECT <include refid="value">
+                        <property name="alias" value="v"/>
+                        <property name="column" value="#{v,jdbcType=VARCHAR}"/>
+                    </include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertTrue(contract.requirements.isEmpty())
+
+        val execution = xmlSuccess(request(source, contract, environment(contract, emptyList())))
+        assertMatchesStock(source, null, execution)
+        assertEquals("SELECT ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("v"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(InputValue.Text("fixed")), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun constantLiteralBindInterpolationDoesNotActivateUnrelatedBindLiteralCallerInput() {
+        val source = xmlSource(
+            body = """
+                <sql id="value">
+                    <bind name="literal" value="'#{picked}'"/>
+                    <bind name="sort" value="'id'"/>
+                    '${rawOpen}sort}', #{literal,jdbcType=VARCHAR}
+                </sql>
+                <select id="find">
+                    SELECT <include refid="value"><property name="picked" value="unused"/></include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertTrue(contract.requirements.isEmpty())
+
+        val execution = xmlSuccess(request(source, contract, environment(contract, emptyList())))
+        assertMatchesStock(source, null, execution)
+        assertEquals("SELECT 'id', ?", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(listOf("literal"), execution.orderedBindings.map { it.property })
+        assertEquals(listOf(InputValue.Text("#{picked}")), execution.orderedBindings.map { it.value })
+        assertTrue(execution.rawInterpolations.isEmpty())
+    }
+
+    @Test
+    fun deepIncludeChainBlocksContractWithinRecursionDepthBudget() {
+        val depth = 300
+        val fragments = buildString {
+            for (i in 0 until depth) {
+                appendLine("""<sql id="f$i"><include refid="f${i + 1}"/></sql>""")
+            }
+            appendLine("""<sql id="f$depth">1</sql>""")
+        }
+        val source = xmlSource(
+            body = """
+                $fragments
+                <select id="find">SELECT <include refid="f0"/></select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertTrue("expected blocked contract on deep include chain", contract.isPreparationBlocked)
+        assertEquals(
+            listOf("xml-preparation-projection-include-unsupported"),
+            contract.blockingProblems.map { it.code },
+        )
+    }
+
+    @Test
     fun escapedBoundTokensInFixedIncludesDoNotManufactureCallerInput() {
         // Stock GenericTokenParser treats the backslash immediately before the opener
         // as an escape even when another backslash precedes it.

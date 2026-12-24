@@ -445,6 +445,7 @@ object MyBatisInvocationContractFactory {
 
     internal object XmlInvocationUsageScanner {
         private const val MAX_EXPANDED_INCLUDE_OCCURRENCES = 8_192
+        private const val MAX_INCLUDE_DEPTH = 256
         private val bindLiteral = Regex(
             """null|true|false|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[lLfFdD]?|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"""",
         )
@@ -510,13 +511,17 @@ object MyBatisInvocationContractFactory {
             fragmentStack: MutableSet<String>,
             source: SourceEvidence,
             scan: ScanState,
+            includeDepth: Int = 0,
         ) {
             if (scan.expansionBudgetExceeded) return
             when (node) {
                 is Element -> {
                     if (node.tagName == "property") return
                     if (node.tagName == "include") {
-                        if (++scan.expandedIncludeOccurrences > MAX_EXPANDED_INCLUDE_OCCURRENCES) {
+                        if (
+                            includeDepth >= MAX_INCLUDE_DEPTH ||
+                            ++scan.expandedIncludeOccurrences > MAX_EXPANDED_INCLUDE_OCCURRENCES
+                        ) {
                             scan.expansionBudgetExceeded = true
                             return
                         }
@@ -563,6 +568,7 @@ object MyBatisInvocationContractFactory {
                                 fragmentStack,
                                 fragmentSource,
                                 scan,
+                                includeDepth + 1,
                             )
                         }
                         fragmentStack.remove(canonical)
@@ -600,6 +606,7 @@ object MyBatisInvocationContractFactory {
                                         fragmentStack,
                                         source,
                                         scan,
+                                        includeDepth,
                                     )
                                 }
                                 branchOutcomes += branchRawNames
@@ -614,6 +621,7 @@ object MyBatisInvocationContractFactory {
                                     fragmentStack,
                                     source,
                                     scan,
+                                    includeDepth,
                                 )
                             }
                         }
@@ -661,10 +669,18 @@ object MyBatisInvocationContractFactory {
                                 }
                         }
                         "bind" -> {
-                            bindNameToAdd = node.getAttribute("name").trim()
+                            bindNameToAdd = substitute(node.getAttribute("name"), variables).trim()
                                 .takeIf(String::isNotEmpty)
                             bindNameToAdd?.let(scan.internalNames::add)
-                            substitute(node.getAttribute("value"), variables).trim()
+                            val effectiveValue = substitute(node.getAttribute("value"), variables).trim()
+                            if (bindNameToAdd != null) {
+                                if (isSelfContainedBindLiteral(effectiveValue) && "#{" !in effectiveValue) {
+                                    scan.constantLiteralBindNames += bindNameToAdd
+                                } else {
+                                    scan.nonConstantOrBoundBindNames += bindNameToAdd
+                                }
+                            }
+                            effectiveValue
                                 .takeIf(String::isNotEmpty)
                                 ?.takeUnless(::isSelfContainedBindLiteral)
                                 ?.let { expression ->
@@ -696,6 +712,7 @@ object MyBatisInvocationContractFactory {
                             fragmentStack,
                             source,
                             scan,
+                            includeDepth,
                         )
                     }
                 }
@@ -742,7 +759,7 @@ object MyBatisInvocationContractFactory {
         ) {
             val effectiveText = substitute(text, variables)
             // Stock MyBatis evaluates <bind value> as OGNL, not runtime TextSqlNode ${} interpolation.
-            if (!isBindValue && StaticXmlInclude.hasProperty(effectiveText)) {
+            if (!isBindValue && hasSubstitutedRawOpener(effectiveText, rawInternalNames, scan)) {
                 scan.hasUnresolvedRawOpener = true
             }
             // Use stock MyBatis token boundaries on load-time substituted SQL, including escaped openers/closers.
@@ -784,6 +801,29 @@ object MyBatisInvocationContractFactory {
                     source = source,
                 )
             }
+        }
+
+        private fun hasSubstitutedRawOpener(
+            effectiveText: String,
+            rawInternalNames: Set<String>,
+            scan: ScanState,
+        ): Boolean {
+            if (!StaticXmlInclude.hasProperty(effectiveText)) return false
+            val matches = rawInterpolation.findAll(effectiveText).toList()
+            if (matches.isEmpty()) return true
+            var cursor = 0
+            for (match in matches) {
+                if ("$" + "{" in effectiveText.substring(cursor, match.range.first)) return true
+                cursor = match.range.last + 1
+                val key = match.groupValues[1].trim()
+                val isConstantBindWithoutBoundToken =
+                    simpleRoot.matches(key) &&
+                        key in rawInternalNames &&
+                        key in scan.constantLiteralBindNames &&
+                        key !in scan.nonConstantOrBoundBindNames
+                if (!isConstantBindWithoutBoundToken) return true
+            }
+            return "$" + "{" in effectiveText.substring(cursor)
         }
 
         private fun isSelfContainedBindLiteral(expression: String): Boolean =
@@ -862,6 +902,8 @@ object MyBatisInvocationContractFactory {
             val objectEvidence = mutableListOf<InputEvidence>()
             val literalBindBoundEvidence = mutableListOf<InputEvidence>()
             val internalNames = linkedSetOf<String>()
+            val constantLiteralBindNames = linkedSetOf<String>()
+            val nonConstantOrBoundBindNames = linkedSetOf<String>()
         }
     }
 }
