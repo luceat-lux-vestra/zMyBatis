@@ -219,19 +219,23 @@ slots inside `:mybatis-sandbox-agent` and pair them with a minimal SQL lexical-c
    `SELECT '#{id}'` or `/* #{id} */` while eliminating all `?` vs. JSONB `?` / keyword-heuristic
    bugs). Per-dialect lexical rules:
    - **PostgreSQL:** `'...'` (`''`-only escaping under `standard_conforming_strings = on`),
-     `E'...'`/`e'...'` backslash-escape strings, `$$...$$`/`$tag$...$tag$` dollar-quoted strings,
-     `"..."` identifiers, `--` line comments, and nested `/* ... */` block comments.
+     `E'...'`/`e'...'` backslash-escape strings, `U&'...'`/`u&'...'` Unicode escape strings,
+     `$$...$$`/`$tag$...$tag$` dollar-quoted strings, `"..."` and `U&"..."`/`u&"..."` identifiers,
+     `--` line comments, and nested `/* ... */` block comments.
    - **MySQL / MariaDB:** `'...'` and `"..."` (treating backslash escapes conservatively when
      `NO_BACKSLASH_ESCAPES` is unknown and treating `"..."` as non-executable context regardless of
-     `ANSI_QUOTES`), backtick `` `...` `` identifiers, `-- ` / `#` line comments, and `/* ... */`
-     block comments.
-   - **Oracle:** `'...'`, `q'<delim>...<delim>'` / `Q'<delim>...<delim>'` alternative quoting
-     (`[]`, `{}`, `()`, `<>`, or matching single char), `"..."` identifiers, `--` line comments, and
-     `/* ... */` block comments.
-   - **MSSQL:** `'...'` and `N'...'`, `[...]` and `"..."` identifiers, `--` line comments, and nested
-     `/* ... */` block comments.
-   - **H2:** `'...'` (`''` escaping), `$$...$$` dollar-quoted strings, `"..."` identifiers, `--` line
-     comments, and `/* ... */` block comments.
+     `ANSI_QUOTES`), backtick `` `...` `` identifiers, `-- ` (whitespace-following) and `#` line
+     comments, `/* ... */` block comments, and fail-closed refusal for executable conditional
+     comments (`/*!...*/` / `/*M!...*/`).
+   - **Oracle:** `'...'`, `N'...'`/`n'...'`, `q'<delim>...<delim>'`/`Q'<delim>...<delim>'` and
+     `nq'<delim>...<delim>'`/`NQ'<delim>...<delim>'` alternative quoting (`[]`, `{}`, `()`, `<>`,
+     or matching single char), `"..."` identifiers, `--` line comments, and `/* ... */` block
+     comments.
+   - **MSSQL:** `'...'` and `N'...'`/`n'...'`, `[...]` and `"..."` identifiers, `--` line comments,
+     and nested `/* ... */` block comments.
+   - **H2:** `'...'` (`''` escaping), `N'...'`/`n'...'`, `U&'...'`/`u&'...'`, `$$...$$`
+     dollar-quoted strings, `"..."` and `U&"..."`/`u&"..."` identifiers, `--` and `//` line
+     comments, and nested `/* ... */` block comments.
    - **SQLite:** `'...'` (`''` escaping), `"..."` / `[...]` / `` `...` `` identifiers, `--` line
      comments, and `/* ... */` block comments.
    Any unclosed string/identifier/comment state fails closed before materialization.
@@ -312,14 +316,17 @@ Under stock MyBatis 3.6.0, ordinary `#{id}` / `#{name}` placeholders leave
      auto-create only when none exists), under which borrowing a user console overwrites its buffer
      on dispatch. PR 4 must reconcile this explicitly rather than silently bypassing either
      contract:
-     - **Option A (closes #635 in PR 4):** amend both `docs/product-contract.md` and `AGENTS.md`
-       explicitly in PR 4 to prefer a dedicated zMyBatis `LightVirtualFile` console
-       (`<mapper> - zMyBatis`) ahead of borrowing an unrelated user SQL console, or keep the
-       existing selection order and supply a lifecycle-safe buffer preservation mechanism on
-       borrowed consoles—satisfying all `#635` acceptance criteria without policy drift.
-     - **Option B (advances #635 without closing):** preserve the existing `docs/product-contract.md`
-       and `AGENTS.md` selection order unchanged in PR 4 and explicitly keep `#635` open (or split
-       console buffer preservation into a separate tracked product decision) rather than closing
+     - **Option A (closes #635 in PR 4 with policy amendment):** amend both
+       `docs/product-contract.md` and `AGENTS.md` explicitly in PR 4 to prefer a dedicated zMyBatis
+       `LightVirtualFile` console (`<mapper> - zMyBatis`) ahead of borrowing an unrelated user SQL
+       console.
+     - **Option A' (closes #635 in PR 4 with no policy change):** keep the existing selection order
+       in both `docs/product-contract.md` and `AGENTS.md` unchanged and implement a lifecycle-safe
+       buffer preservation mechanism on borrowed consoles, satisfying all `#635` acceptance
+       criteria.
+     - **Option B (advances #635 without closing):** keep the existing selection order unchanged
+       without adding borrowed-console buffer preservation in PR 4, leaving `#635` open (or
+       splitting buffer preservation into a separate tracked product decision) rather than closing
        `#635` with an unmet criterion.
    - Upgrade `SqlPreviewDialog` from plain `JBTextArea` to IntelliJ `EditorTextField` with
      `SqlFileType` syntax highlighting.
@@ -341,7 +348,7 @@ concrete v2 phase PR with clear ownership and closing conditions:
 | **#631** (`fix(ide): harden IntelliJ SDK threading, Dumb Mode handling, history concurrency, and databaseId matching`) | Open (`type:bug`, `type:maintenance`) | **PR 2** (`databaseId`) & **PR 4** (IDE threading/history/startup) | **Split cleanly across PR 2 and PR 4; closed by PR 4.** Item #4 (`databaseId` exact-match alignment in `XmlMapperPreparationProjection`) lands with XML projection canonicalization in PR 2. Items #1–#3 (`XmlMapperMethodCaptureAdapter` Dumb Mode & commit safety, `ContractInputHistoryService` thread safety, `MyBatisActionInterceptorActivity` `Dispatchers.IO` + `ensureActive()`) land in PR 4 alongside the coroutine pipeline cutover. |
 | **#632** (`refactor(mybatis): deduplicate include traversal, reuse static OGNL parser classloader, and remove dead code`) | Open (`type:task`, `type:maintenance`) | **PR 1**, **PR 2**, **PR 3** | **Delivered across PR 1–3; closed by PR 3.** Static OGNL parser classloader reuse + AST root extractor land in PR 1; shared `:core` `XmlIncludeGraphResolver` & consistent DAG budgets land in PR 2; dead-code removal (`JavaAnnotationParameterContractFactory`, `IsolatedDynamicMyBatisPreparation.prepare`) lands in PR 3. |
 | **#634** (`feat(materialization): support untyped #{param} (jdbcType=null), multi-dialect SQL, DTO parameterType, and practical Java types`) | Open (`type:feature`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Delivered and closed by PR 2.** Covers `jdbcType == null` deterministic rendering, `SqlDialect` + multi-dialect renderers, XML DTO `parameterType` normalization, and end-to-end `UUID`/`Instant`/`OffsetDateTime`/`Date`/`char`/`Enum` support. |
-| **#635** (`feat(ide): simplify orchestration to coroutines, preserve user SQL consoles, highlight SQL preview, and surface actionable errors`) | Open (`type:feature`) | **PR 4** (`refactor/v2-coroutine-ide-pipeline`) | **Delivered in PR 4 (closed only when console buffer preservation is reconciled).** Consolidates 6 callback coordinators into `MyBatisExecutionService`, upgrades `SqlPreviewDialog` to `EditorTextField`, and improves actionable refusal dialogs. Per Section 5 item 3, PR 4 closes `#635` only if it also lands an explicit `docs/product-contract.md` + `AGENTS.md` amendment or lifecycle-safe buffer preservation for borrowed consoles; otherwise PR 4 advances `#635` and leaves console buffer preservation open for an explicit product decision. |
+| **#635** (`feat(ide): simplify orchestration to coroutines, preserve user SQL consoles, highlight SQL preview, and surface actionable errors`) | Open (`type:feature`) | **PR 4** (`refactor/v2-coroutine-ide-pipeline`) | **Delivered in PR 4 (closed only under Section 5 Option A or A').** Consolidates 6 callback coordinators into `MyBatisExecutionService`, upgrades `SqlPreviewDialog` to `EditorTextField`, and improves actionable refusal dialogs. PR 4 closes `#635` only if it lands either Option A (explicit `docs/product-contract.md` + `AGENTS.md` amendment) or Option A' (lifecycle-safe buffer preservation for borrowed consoles without changing selection order); under Option B it advances `#635` and leaves console buffer preservation open. |
 | **#593** (`refactor(execution): simplify parameter type validation and delegate semantics to stock MyBatis`) | Open (`type:task`, `type:maintenance`) | **PR 2** & **PR 3** | **Directly satisfied by PR 2–3.** Removing artificial `jdbcType != null` restrictions, normalizing DTO `parameterType`, and delegating runtime `${}` / dynamic semantics to sandboxed stock MyBatis fulfill #593's simplification goal. |
 | **#561** (`release(v1.0.0): human smoke and publication readiness`) | Open (`type:task`) | **PR 5** | Remains the final release gate after PR 1–5 pass exact-HEAD CI, Plugin Verifier (IDEA & DataGrip 2026.3.0.1), Starter/Driver E2E, and human smoke on the packaged candidate ZIP. |
 
@@ -387,9 +394,9 @@ Before opening PR 1, run three focused JVM/build verification probes against bun
 | --- | --- | --- | --- | --- |
 | **PR 0 (Decision)** | `fix/627-mapper-local-include-refid` (PR #628) | #627 | Decide whether to leave PR #628 paused until PR 2–3 supersede it (recommended) or perform a minimal local recovery first. Local `.worktrees/pr-628` uncommitted edits must not leak into `main`. | Maintainer decision recorded |
 | **PR 1** | `feat/v2-sandbox-agent-and-security` | Closes #629; advances #632 | Add `:mybatis-sandbox-agent`; enforce Layer 1 (full DOM text/CDATA + `GenericTokenParser` + hardened AST + reusable `StaticOgnlAstParser`) and Layer 2 (`OgnlRuntime` lockdown + `Resources` hardening + in-sandbox `ParamMap`); unify XML & Java annotation isolation. | PoC #1–#3 pass; all #629 adversarial tests pass; `:core:test` + `:mybatis-engine:test` green |
-| **PR 2** | `feat/v2-slot-tracking-and-multi-dialect` | Closes #630, #634; advances #627, #631, #632, #593 | Implement `SlotTrackingLanguageDriver` / `bindMarkerOffsets` + SQL lexical-context validator; delete `PostgreSqlBindMarkerScanner`'s `?` heuristics; introduce `SqlDialect` + `SqlDialectLiteralRenderer` (PostgreSQL, MySQL/MariaDB, Oracle, MSSQL, H2, SQLite) with token-boundary-safe signed numerics; support `jdbcType == null`, `UUID`, `Instant`/`OffsetDateTime`, `Date`/`sql.*`, `Char`, `Enum`; normalize DTO `parameterType`; align `databaseId` exact match; unify `:core` `XmlIncludeGraphResolver`. | All #630 regressions (plus `balance-#{amount}` with `-5`, `SELECT '#{id}'`, and H2 `$$#{value}$$`) + `jdbcType=null` + DTO `parameterType` + 6-dialect unit tests + PostgreSQL Starter E2E green |
+| **PR 2** | `feat/v2-slot-tracking-and-multi-dialect` | Closes #630, #634; advances #627, #631, #632, #593 | Implement `SlotTrackingLanguageDriver` / `bindMarkerOffsets` + SQL lexical-context validator; delete `PostgreSqlBindMarkerScanner`'s `?` heuristics; introduce `SqlDialect` + `SqlDialectLiteralRenderer` (PostgreSQL, MySQL/MariaDB, Oracle, MSSQL, H2, SQLite) with token-boundary-safe signed numerics; support `jdbcType == null`, `UUID`, `Instant`/`OffsetDateTime`, `Date`/`sql.*`, `Char`, `Enum`; normalize DTO `parameterType`; align `databaseId` exact match; unify `:core` `XmlIncludeGraphResolver`. | All #630 regressions (plus `balance-#{amount}` with `-5`, `SELECT '#{id}'`, H2 `$$#{value}$$`, H2 `// #{value}`, and MySQL `/*!...*/`) + `jdbcType=null` + DTO `parameterType` + 6-dialect unit tests + PostgreSQL Starter E2E green |
 | **PR 3** | `refactor/v2-contract-simplification` | Closes #627, #632, #593 | Delete `BranchState` 6-variant abstract interpreter; replace with ~180 LOC conservative linear scanner + AST multi-root attribution + `<bind name="value">` guard + `<foreach>` non-merge + runtime `${...}` observation gate; delete dead code (`JavaAnnotationParameterContractFactory`, `IsolatedDynamicMyBatisPreparation.prepare`); port #627 nested include tests. | Updated `P2CallerAuthorityParityTest` + #627 oracle parity + full `:core` / `:mybatis-engine` test suites green |
-| **PR 4** | `refactor/v2-coroutine-ide-pipeline` | Closes #631; advances #635 (closes #635 only if console preservation is reconciled per Section 5) | Collapse 6 `Leap*Coordinator` classes into `MyBatisExecutionService(project, coroutineScope)`; fix `XmlMapperMethodCaptureAdapter` Dumb Mode (fail-closed indexing refusal) & document commit, `ContractInputHistoryService` thread safety, `MyBatisActionInterceptorActivity` `Dispatchers.IO` + `ensureActive()`; reconcile console buffer preservation explicitly with `docs/product-contract.md` and `AGENTS.md` (Section 5 Option A/B); upgrade `SqlPreviewDialog` to `EditorTextField` + actionable failure dialogs. | Light IDE tests + Plugin Verifier (IDEA & DataGrip 2026.3.0.1) + full Starter/Driver E2E green |
+| **PR 4** | `refactor/v2-coroutine-ide-pipeline` | Closes #631; advances #635 (closes #635 under Section 5 Option A or A') | Collapse 6 `Leap*Coordinator` classes into `MyBatisExecutionService(project, coroutineScope)`; fix `XmlMapperMethodCaptureAdapter` Dumb Mode (fail-closed indexing refusal) & document commit, `ContractInputHistoryService` thread safety, `MyBatisActionInterceptorActivity` `Dispatchers.IO` + `ensureActive()`; reconcile console buffer preservation explicitly with `docs/product-contract.md` and `AGENTS.md` (Section 5 Option A / A' / B); upgrade `SqlPreviewDialog` to `EditorTextField` + actionable failure dialogs. | Light IDE tests + Plugin Verifier (IDEA & DataGrip 2026.3.0.1) + full Starter/Driver E2E green |
 | **PR 5** | `docs/v2-architecture-and-release-gate` | Advances #561 | Reconcile `docs/mybatis-compatibility-architecture.md`, `docs/product-contract.md`, `docs/leap-architecture.md`, `README.md`, and `samples/` (add real-world `#{id}` without `jdbcType`, DTO `parameterType`, and multi-dialect fixtures). | Full CI + exact-candidate ZIP human smoke for v1.0.0 |
 
 ---
