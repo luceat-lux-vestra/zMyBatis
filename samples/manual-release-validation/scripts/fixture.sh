@@ -59,7 +59,7 @@ setup() {
   asset="$(fetch "${azul_api}?java_version=$lts&os=macos&arch=$arch&archive_type=tar.gz&java_package_type=jdk&javafx_bundled=false&crac_supported=false&crs_supported=false&release_status=ga&availability_types=CA&latest=true&include_fields=sha256_hash,openjdk_build_number,release_status,support_term" | jq -ce --arg arch "$arch" --argjson lts "$lts" '[.[] | select(.product == "zulu" and .availability_type == "CA" and .release_status == "ga" and .support_term == "lts" and .latest == true and (.name | endswith("-macosx_" + $arch + ".tar.gz")) and (.java_version | type) == "array" and (.java_version | length) > 0 and .java_version[0] == $lts and all(.java_version[]; type == "number" and . >= 0 and floor == . and (tojson | test("^(0|[1-9][0-9]*)$"))) and (.openjdk_build_number | type == "number" and . > 0 and floor == . and (tojson | test("^[1-9][0-9]*$")))) ] | if length == 1 then .[0] else error("missing or ambiguous macOS JDK archive") end')"
   checksum="$(jq -er '.sha256_hash | select(test("^[a-f0-9]{64}$"))' <<< "$asset")"
   url="$(jq -er '.download_url | select(startswith("https://"))' <<< "$asset")"
-  expected="$(jq -er '([.java_version[] | tostring] | join(".")) + "+" + (.openjdk_build_number | tostring)' <<< "$asset")"
+  expected="$(jq -er '(.java_version | until(length == 1 or .[-1] != 0; .[:-1]) | map(tostring) | join(".")) + "+" + (.openjdk_build_number | tostring)' <<< "$asset")"
   [[ "$expected" =~ ^[0-9]+([.][0-9]+)*[+][0-9]+$ && "${expected%%[.+]*}" == "$lts" ]] || fail "unexpected JDK metadata"
   jdk="$state/jdk-$checksum"
   if [[ ! -x "$jdk/Contents/Home/bin/java" ]]; then
@@ -69,7 +69,13 @@ setup() {
     printf '%s  %s\n' "$checksum" "$stage/jdk.tar.gz" | shasum -a 256 -c - >&2
     mkdir "$stage/unpacked"
     tar -xzf "$stage/jdk.tar.gz" -C "$stage/unpacked"
-    local homes=("$stage"/unpacked/*/Contents/Home/bin/java)
+    local homes=() candidate bundle
+    for candidate in "$stage"/unpacked/*/Contents/Home/bin/java "$stage"/unpacked/*/*.jdk/Contents/Home/bin/java; do
+      if [[ -x "$candidate" ]]; then
+        bundle="$(dirname "$(dirname "$(dirname "$(dirname "$candidate")")")")"
+        [[ ! -L "$bundle" && ! -L "$bundle/Contents" ]] && homes+=("$candidate")
+      fi
+    done
     [[ "${#homes[@]}" == 1 && -x "${homes[0]}" ]] || fail "unexpected JDK archive layout"
     mv "$(dirname "$(dirname "$(dirname "$(dirname "${homes[0]}")")")")" "$jdk"
     rm -rf -- "$stage"; stage=""
