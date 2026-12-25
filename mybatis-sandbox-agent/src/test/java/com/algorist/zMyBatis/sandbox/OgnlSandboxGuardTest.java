@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import org.apache.ibatis.session.Configuration;
 import org.junit.Test;
 
@@ -310,6 +311,87 @@ public class OgnlSandboxGuardTest {
             assertEquals(10L, mappings.get(0).get("value"));
             assertEquals(20L, mappings.get(1).get("value"));
             assertFalse(mappings.get(0).get("foreachLocalRoot") == null);
+        }
+    }
+
+    @Test
+    public void snapshotMappingsPropagatesCancellationAndFatalErrorsWhileRecordingOrdinaryFailures() throws Exception {
+        try (URLClassLoader loader = createSandboxLoader()) {
+            installGuard(loader);
+
+            Class<?> configClass = Class.forName("org.apache.ibatis.session.Configuration", true, loader);
+            Object config = configClass.getDeclaredConstructor().newInstance();
+            Class<?> builderClass = Class.forName("org.apache.ibatis.mapping.ParameterMapping$Builder", true, loader);
+            Object builder = builderClass
+                .getConstructor(configClass, String.class, Class.class)
+                .newInstance(config, "id", Long.class);
+            Object mapping = builderClass.getMethod("build").invoke(builder);
+            List<?> mappings = List.of(mapping);
+
+            Class<?> boundSqlClass = Class.forName("org.apache.ibatis.mapping.BoundSql", true, loader);
+            Class<?> agentClass = Class.forName("com.algorist.zMyBatis.sandbox.MyBatisSandboxAgent", true, loader);
+            Method snapshotMappings = agentClass.getDeclaredMethod(
+                "snapshotMappings",
+                ClassLoader.class,
+                configClass,
+                boundSqlClass,
+                Object.class,
+                List.class,
+                Map.class
+            );
+            snapshotMappings.setAccessible(true);
+
+            List<Throwable> cases = List.of(
+                new AssertionError("fatal lookup"),
+                new LinkageError("linkage lookup"),
+                new StackOverflowError("overflow lookup"),
+                new CancellationException("cancelled lookup"),
+                new IllegalStateException("ordinary lookup")
+            );
+            for (Throwable failure : cases) {
+                Map<String, Object> throwingMap = new LinkedHashMap<>() {
+                    @Override
+                    public Object get(Object key) {
+                        if (failure instanceof RuntimeException runtime) {
+                            throw runtime;
+                        }
+                        throw (Error) failure;
+                    }
+                };
+                Object boundSql = boundSqlClass
+                    .getConstructor(configClass, String.class, List.class, Object.class)
+                    .newInstance(config, "SELECT ?", mappings, throwingMap);
+
+                if (failure instanceof IllegalStateException && !(failure instanceof CancellationException)) {
+                    @SuppressWarnings("unchecked")
+                    List<Map<String, Object>> result = (List<Map<String, Object>>) snapshotMappings.invoke(
+                        null,
+                        loader,
+                        config,
+                        boundSql,
+                        throwingMap,
+                        mappings,
+                        Map.of()
+                    );
+                    assertEquals(1, result.size());
+                    assertEquals(Boolean.FALSE, result.get(0).get("valueReady"));
+                } else {
+                    try {
+                        snapshotMappings.invoke(
+                            null,
+                            loader,
+                            config,
+                            boundSql,
+                            throwingMap,
+                            mappings,
+                            Map.of()
+                        );
+                        fail("Expected propagation for: " + failure);
+                    } catch (InvocationTargetException expected) {
+                        assertSame(failure, expected.getTargetException());
+                    }
+                }
+            }
         }
     }
 

@@ -490,12 +490,13 @@ internal object IsolatedMyBatisSandbox {
         }
     }
 
-    private fun classifyFailure(failure: Throwable, isXml: Boolean): PreparationFailure {
+    internal fun classifyFailure(failure: Throwable, isXml: Boolean): PreparationFailure {
         if (failure is SandboxInitFailure) {
             return invariantFailure(failure.diagnosticCode)
         }
         val chain = throwableChain(failure)
         val diagnostic = diagnosticType(chain, failure)
+        val hasStackOverflow = chain.any { it is StackOverflowError }
         val hasOgnl = chain.any { it.javaClass.name.contains(".ognl.") }
         val securityExceptions = chain.filterIsInstance<SecurityException>()
         val isOgnlSandboxDenial = securityExceptions.any { ex ->
@@ -507,6 +508,13 @@ internal object IsolatedMyBatisSandbox {
         }
 
         return when {
+            hasStackOverflow -> PreparationFailure(
+                PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                OGNL_CAPABILITY_UNSUPPORTED,
+                bindingProperty = "OGNL[evaluation-depth]",
+                diagnosticType = diagnostic,
+            )
+
             isOgnlSandboxDenial -> PreparationFailure(
                 PreparationFailureKind.UNSUPPORTED_SEMANTIC,
                 OGNL_CAPABILITY_UNSUPPORTED,
@@ -576,7 +584,7 @@ internal object IsolatedMyBatisSandbox {
 
     internal fun rethrowFatal(failure: Throwable) {
         val fatal = throwableChain(failure).firstOrNull {
-            it !is Exception || it is CancellationException
+            (it !is Exception && it !is StackOverflowError) || it is CancellationException
         }
         if (fatal != null) throw fatal
     }

@@ -1,7 +1,9 @@
 package com.algorist.zMyBatis.mybatis
 
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
+import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -253,6 +255,41 @@ class IsolatedMyBatisSandboxAdversarialTest {
         } finally {
             executor.shutdownNow()
             assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun stackOverflowErrorIsClassifiedAsControlledUnsupportedDepthFailureWhileFatalErrorsRethrow() {
+        val wrappedOverflow = InvocationTargetException(StackOverflowError("deep OGNL evaluation"))
+        // Must not rethrow StackOverflowError as fatal.
+        IsolatedMyBatisSandbox.rethrowFatal(wrappedOverflow)
+
+        val classified = IsolatedMyBatisSandbox.classifyFailure(wrappedOverflow, isXml = false)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, classified.kind)
+        assertEquals("mybatis-ognl-runtime-capability-unsupported", classified.code)
+        assertEquals("OGNL[evaluation-depth]", classified.bindingProperty)
+        assertEquals("java.lang.StackOverflowError", classified.diagnosticType)
+
+        // Direct deep expression through Layer 2 must return a typed Failure instead of escaping
+        // as an unhandled StackOverflowError.
+        val deepExpr = "!".repeat(10_000) + "flag"
+        val deepResult = IsolatedMyBatisSandbox.prepareScript(
+            script = "<script><if test=\"$deepExpr\">SELECT 1</if></script>",
+            parameterType = MyBatisParameterType.Multi,
+            parameterObject = linkedMapOf<String, Any?>("flag" to true),
+        )
+        assertTrue(deepResult is IsolatedMyBatisSandbox.Result.Failed)
+        deepResult as IsolatedMyBatisSandbox.Result.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, deepResult.failure.kind)
+        assertEquals("mybatis-ognl-runtime-capability-unsupported", deepResult.failure.code)
+        assertEquals("OGNL[evaluation-depth]", deepResult.failure.bindingProperty)
+
+        // Genuine fatal errors and CancellationException still rethrow with original identity.
+        for (fatal in listOf(AssertionError("fatal"), LinkageError("linkage"), CancellationException("cancelled"))) {
+            val caught = runCatching {
+                IsolatedMyBatisSandbox.rethrowFatal(InvocationTargetException(RuntimeException("wrap", fatal)))
+            }.exceptionOrNull()
+            assertSame(fatal, caught)
         }
     }
 

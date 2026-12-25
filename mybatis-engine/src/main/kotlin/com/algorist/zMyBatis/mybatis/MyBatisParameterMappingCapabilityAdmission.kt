@@ -2,7 +2,7 @@ package com.algorist.zMyBatis.mybatis
 
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
-import org.apache.ibatis.builder.BuilderException
+import java.util.concurrent.CancellationException
 import org.apache.ibatis.builder.ParameterExpression
 import org.apache.ibatis.parsing.GenericTokenParser
 
@@ -16,6 +16,8 @@ import org.apache.ibatis.parsing.GenericTokenParser
 internal object MyBatisParameterMappingCapabilityAdmission {
     private const val CUSTOM_TYPE_HANDLER_UNSUPPORTED = "mybatis-custom-type-handler-unsupported"
     private const val CUSTOM_JAVA_TYPE_UNSUPPORTED = "mybatis-custom-java-type-unsupported"
+    private const val OPTIONS_BUDGET_EXCEEDED = "mybatis-parameter-mapping-options-budget-exceeded"
+    internal const val MAX_PARAMETER_MAPPING_OPTIONS = 64
 
     private val boundOpen = String(charArrayOf('#', '{'))
     private val rawOpen = String(charArrayOf('$', '{'))
@@ -84,6 +86,7 @@ internal object MyBatisParameterMappingCapabilityAdmission {
     sealed interface Violation {
         data object CustomTypeHandler : Violation
         data object UnsupportedJavaType : Violation
+        data object OptionBudgetExceeded : Violation
     }
 
     fun isSafeTypeHandler(value: String): Boolean {
@@ -104,7 +107,10 @@ internal object MyBatisParameterMappingCapabilityAdmission {
     }
 
     fun failureForSourceText(text: String): PreparationFailure? =
-        when (inspectSourceText(text)) {
+        failureForViolation(inspectSourceText(text))
+
+    fun failureForViolation(violation: Violation?): PreparationFailure? =
+        when (violation) {
             null -> null
             Violation.CustomTypeHandler -> PreparationFailure(
                 kind = PreparationFailureKind.UNSUPPORTED_TYPE_HANDLER,
@@ -113,6 +119,10 @@ internal object MyBatisParameterMappingCapabilityAdmission {
             Violation.UnsupportedJavaType -> PreparationFailure(
                 kind = PreparationFailureKind.UNSUPPORTED_SEMANTIC,
                 code = CUSTOM_JAVA_TYPE_UNSUPPORTED,
+            )
+            Violation.OptionBudgetExceeded -> PreparationFailure(
+                kind = PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                code = OPTIONS_BUDGET_EXCEEDED,
             )
         }
 
@@ -140,11 +150,20 @@ internal object MyBatisParameterMappingCapabilityAdmission {
     }
 
     private fun inspectPayload(payload: String): Violation? {
+        // MyBatis 3.6.0's ParameterExpression.option() recurses once per comma-separated option.
+        // Bound the option count before invoking the recursive parser so oversized payloads cannot
+        // trigger StackOverflowError even inside inactive dynamic branches.
+        if (payload.count { it == ',' } > MAX_PARAMETER_MAPPING_OPTIONS) {
+            return Violation.OptionBudgetExceeded
+        }
+
         val parsed = try {
             ParameterExpression(payload)
-        } catch (_: BuilderException) {
-            // Stock MyBatis calls ParameterExpression before resolving any class, so malformed
-            // placeholder options will fail with BuilderException before class loading.
+        } catch (failure: RuntimeException) {
+            if (failure is CancellationException) throw failure
+            // Stock MyBatis invokes ParameterExpression before resolving any class or TypeHandler,
+            // wrapping active syntax failures (including StringIndexOutOfBoundsException on empty
+            // or truncated options) in BuilderException while ignoring inactive dynamic branches.
             return null
         }
 

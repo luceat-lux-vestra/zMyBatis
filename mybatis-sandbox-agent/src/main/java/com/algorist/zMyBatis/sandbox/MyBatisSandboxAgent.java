@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.mapping.BoundSql;
 import org.apache.ibatis.mapping.MappedStatement;
@@ -499,6 +500,9 @@ public final class MyBatisSandboxAgent {
         while (current != null && visited.add(current)) {
             if (current instanceof Error error) {
                 throw error;
+            }
+            if (current instanceof CancellationException cancellation) {
+                throw cancellation;
             }
             current = current.getCause();
         }

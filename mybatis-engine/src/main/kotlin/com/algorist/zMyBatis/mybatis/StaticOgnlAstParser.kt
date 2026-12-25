@@ -105,67 +105,67 @@ internal object StaticOgnlAstParser {
                 if (++visited > MAX_AST_NODES) return null
                 val current = pending.removeLast()
                 if (current.depth > MAX_AST_DEPTH) return null
-
-                val node = current.node
-                val nodeType = node.javaClass.simpleName
-                val count = childCount(node)
-
-                when (nodeType) {
-                    "ASTProperty" -> {
-                        val indexed = isIndexedAccess(node)
-                        if (indexed) {
-                            // Indexed keys (e.g., map[key], a.b[c + d]) are evaluated in root context.
-                            for (index in count - 1 downTo 0) {
-                                pending.addLast(
-                                    RootScanNode(child(node, index), inRootContext = true, depth = current.depth + 1),
-                                )
-                            }
-                        } else if (current.inRootContext && count == 1) {
-                            val constant = child(node, 0)
-                            if (constant.javaClass.simpleName == "ASTConst") {
-                                val name = constValue(constant) as? String
-                                if (!name.isNullOrEmpty()) {
-                                    identifiers += name
-                                }
-                            }
-                        }
-                    }
-
-                    "ASTChain" -> {
-                        for (index in count - 1 downTo 0) {
-                            val childInRoot = if (index == 0) current.inRootContext else false
-                            pending.addLast(
-                                RootScanNode(child(node, index), inRootContext = childInRoot, depth = current.depth + 1),
-                            )
-                        }
-                    }
-
-                    "ASTMethod", "ASTStaticMethod", "ASTCtor" -> {
-                        for (index in count - 1 downTo 0) {
-                            pending.addLast(
-                                RootScanNode(child(node, index), inRootContext = true, depth = current.depth + 1),
-                            )
-                        }
-                    }
-
-                    else -> {
-                        for (index in count - 1 downTo 0) {
-                            pending.addLast(
-                                RootScanNode(
-                                    child(node, index),
-                                    inRootContext = current.inRootContext,
-                                    depth = current.depth + 1,
-                                ),
-                            )
-                        }
-                    }
-                }
+                scanRootIdentifierNode(current, identifiers, pending)
             }
             identifiers
         } catch (failure: Throwable) {
             if (throwableChain(failure).any { it is StackOverflowError }) return null
             rethrowFatal(failure)
             null
+        }
+    }
+
+    private fun scanRootIdentifierNode(
+        current: RootScanNode,
+        identifiers: MutableSet<String>,
+        pending: ArrayDeque<RootScanNode>,
+    ) {
+        val node = current.node
+        val count = childCount(node)
+        val nextDepth = current.depth + 1
+
+        when (node.javaClass.simpleName) {
+            "ASTProperty" -> {
+                if (current.inRootContext && count == 1) {
+                    extractConstantPropertyName(child(node, 0))?.let(identifiers::add)
+                }
+                if (isIndexedAccess(node)) {
+                    // Indexed key expressions (e.g., map[key], a.b[c + d]) are evaluated in root context.
+                    pushChildren(node, count, inRootContext = true, nextDepth = nextDepth, pending = pending)
+                }
+            }
+
+            "ASTChain" -> {
+                for (index in count - 1 downTo 0) {
+                    val childInRoot = if (index == 0) current.inRootContext else false
+                    pending.addLast(RootScanNode(child(node, index), inRootContext = childInRoot, depth = nextDepth))
+                }
+            }
+
+            "ASTMethod", "ASTStaticMethod", "ASTCtor" -> {
+                pushChildren(node, count, inRootContext = true, nextDepth = nextDepth, pending = pending)
+            }
+
+            else -> {
+                pushChildren(node, count, inRootContext = current.inRootContext, nextDepth = nextDepth, pending = pending)
+            }
+        }
+    }
+
+    private fun extractConstantPropertyName(node: Any): String? {
+        if (node.javaClass.simpleName != "ASTConst") return null
+        return (constValue(node) as? String)?.takeIf(String::isNotEmpty)
+    }
+
+    private fun pushChildren(
+        node: Any,
+        count: Int,
+        inRootContext: Boolean,
+        nextDepth: Int,
+        pending: ArrayDeque<RootScanNode>,
+    ) {
+        for (index in count - 1 downTo 0) {
+            pending.addLast(RootScanNode(child(node, index), inRootContext = inRootContext, depth = nextDepth))
         }
     }
 

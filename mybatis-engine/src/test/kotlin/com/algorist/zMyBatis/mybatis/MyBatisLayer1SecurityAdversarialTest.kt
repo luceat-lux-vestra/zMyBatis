@@ -89,6 +89,43 @@ class MyBatisLayer1SecurityAdversarialTest {
                 databaseIdAvailable = false,
             ),
         )
+
+        // Root-level constant indexed access `['_databaseId']` reads the root context's
+        // _databaseId entry and must be refused when databaseId authority is unavailable.
+        val indexedRootDatabaseId = """
+            <script>
+                <if test="['_databaseId'] == 'PostgreSQL'">SELECT 1</if>
+            </script>
+        """.trimIndent()
+        val indexedRootFailure = DynamicOgnlSafetyAdmission.failureForScript(
+            indexedRootDatabaseId,
+            databaseIdAvailable = false,
+        )
+        requireNotNull(indexedRootFailure)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, indexedRootFailure.kind)
+        assertEquals("mybatis-database-id-authority-unavailable", indexedRootFailure.code)
+        assertEquals(
+            setOf("_databaseId"),
+            StaticOgnlAstParser.extractRootIdentifiers("['_databaseId'] == 'PostgreSQL'"),
+        )
+
+        // Nested constant indexed access `options['_databaseId']` references root `options`,
+        // not root `_databaseId`, so it must not falsely trigger databaseId refusal.
+        val nestedIndexedKey = """
+            <script>
+                <if test="options['_databaseId'] == 'PostgreSQL'">SELECT 1</if>
+            </script>
+        """.trimIndent()
+        assertNull(
+            DynamicOgnlSafetyAdmission.failureForScript(
+                nestedIndexedKey,
+                databaseIdAvailable = false,
+            ),
+        )
+        assertEquals(
+            setOf("options"),
+            StaticOgnlAstParser.extractRootIdentifiers("options['_databaseId'] == 'PostgreSQL'"),
+        )
     }
 
     @Test

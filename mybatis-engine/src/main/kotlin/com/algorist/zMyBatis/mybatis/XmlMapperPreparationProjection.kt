@@ -221,8 +221,13 @@ internal object XmlMapperPreparationProjection {
         documents: List<ProjectedDocument>,
     ): PreparationFailure? {
         for ((_, _, content) in documents) {
-            if (MyBatisParameterMappingCapabilityAdmission.inspectSourceText(content) != null) {
-                return PreparationFailure(
+            when (val violation = MyBatisParameterMappingCapabilityAdmission.inspectSourceText(content)) {
+                null -> Unit
+                MyBatisParameterMappingCapabilityAdmission.Violation.OptionBudgetExceeded ->
+                    return MyBatisParameterMappingCapabilityAdmission.failureForViolation(violation)
+                MyBatisParameterMappingCapabilityAdmission.Violation.CustomTypeHandler,
+                MyBatisParameterMappingCapabilityAdmission.Violation.UnsupportedJavaType,
+                -> return PreparationFailure(
                     PreparationFailureKind.UNSUPPORTED_SEMANTIC,
                     CLASS_LOADING_UNSUPPORTED,
                 )

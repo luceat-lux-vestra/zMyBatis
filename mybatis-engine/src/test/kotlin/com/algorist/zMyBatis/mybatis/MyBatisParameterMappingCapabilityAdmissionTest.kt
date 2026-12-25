@@ -105,4 +105,68 @@ class MyBatisParameterMappingCapabilityAdmissionTest {
             MyBatisParameterMappingCapabilityAdmission.isSafeTypeHandler("org.apache.ibatis.type.LongTypeHandler"),
         )
     }
+
+    @Test
+    fun excessiveMappingOptionsFailBeforeRecursiveParameterExpressionParsing() {
+        val excessive = "select #{id" + ",jdbcType=BIGINT".repeat(10_000) + "}"
+        val failure = MyBatisParameterMappingCapabilityAdmission.failureForSourceText(excessive)
+        requireNotNull(failure)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
+        assertEquals("mybatis-parameter-mapping-options-budget-exceeded", failure.code)
+
+        // Boundary check: exactly MAX_PARAMETER_MAPPING_OPTIONS commas is still parsed safely.
+        val atLimit = "select #{id" + ",jdbcType=BIGINT".repeat(
+            MyBatisParameterMappingCapabilityAdmission.MAX_PARAMETER_MAPPING_OPTIONS,
+        ) + "}"
+        assertNull(MyBatisParameterMappingCapabilityAdmission.failureForSourceText(atLimit))
+
+        val overLimit = "select #{id" + ",jdbcType=BIGINT".repeat(
+            MyBatisParameterMappingCapabilityAdmission.MAX_PARAMETER_MAPPING_OPTIONS + 1,
+        ) + "}"
+        val overFailure = MyBatisParameterMappingCapabilityAdmission.failureForSourceText(overLimit)
+        requireNotNull(overFailure)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, overFailure.kind)
+        assertEquals("mybatis-parameter-mapping-options-budget-exceeded", overFailure.code)
+    }
+
+    @Test
+    fun malformedPlaceholderSyntaxDeferringToStockParserDoesNotThrowOutOfAdmission() {
+        // ParameterExpression("") and ParameterExpression("id,javaType=") throw
+        // StringIndexOutOfBoundsException in MyBatis 3.6.0; admission must not abort with an
+        // uncaught RuntimeException so inactive branches work like stock MyBatis and active
+        // malformed placeholders reach the normal parse-failure path.
+        assertNull(MyBatisParameterMappingCapabilityAdmission.failureForSourceText("select #{}"))
+        assertNull(MyBatisParameterMappingCapabilityAdmission.failureForSourceText("select #{id,javaType=}"))
+        assertNull(
+            MyBatisParameterMappingCapabilityAdmission.failureForSourceText(
+                "<script>SELECT 1<if test=\"false\">#{}</if></script>",
+            ),
+        )
+        assertNull(
+            MyBatisParameterMappingCapabilityAdmission.failureForSourceText(
+                "<script>SELECT 1<if test=\"false\">#{id,javaType=}</if></script>",
+            ),
+        )
+
+        // End-to-end verification through sandbox: inactive malformed placeholder succeeds.
+        val inactiveResult = IsolatedMyBatisSandbox.prepareScript(
+            script = "<script>SELECT 1<if test=\"false\">#{}</if></script>",
+            parameterType = MyBatisParameterType.None,
+            parameterObject = null,
+        )
+        assertTrue(inactiveResult is IsolatedMyBatisSandbox.Result.Ready)
+        inactiveResult as IsolatedMyBatisSandbox.Result.Ready
+        assertEquals("SELECT 1", inactiveResult.boundSql.sql.trim())
+
+        // Active malformed placeholder reaches normal typed MYBATIS_PARSE failure.
+        val activeResult = IsolatedMyBatisSandbox.prepareScript(
+            script = "SELECT #{id,javaType=}",
+            parameterType = MyBatisParameterType.None,
+            parameterObject = null,
+        )
+        assertTrue(activeResult is IsolatedMyBatisSandbox.Result.Failed)
+        activeResult as IsolatedMyBatisSandbox.Result.Failed
+        assertEquals(PreparationFailureKind.MYBATIS_PARSE, activeResult.failure.kind)
+        assertEquals("mybatis-sql-source-parse-failure", activeResult.failure.code)
+    }
 }
