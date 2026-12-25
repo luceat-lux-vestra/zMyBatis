@@ -23,13 +23,21 @@ internal object MyBatisParameterMappingCapabilityAdmission {
     private val rawOpen = String(charArrayOf('$', '{'))
     private val validStockTypeHandler = Regex("""^org\.apache\.ibatis\.type\.[A-Za-z0-9_$.]+$""")
 
+    // All stock MyBatis 3.6.0 TypeAliasRegistry default data aliases (excluding JDBC ResultSet).
     private val safeJavaTypeAliases = setOf(
         "_byte", "_char", "_character", "_long", "_short", "_int", "_integer",
         "_double", "_float", "_boolean",
+        "_byte[]", "_char[]", "_character[]", "_long[]", "_short[]", "_int[]", "_integer[]",
+        "_double[]", "_float[]", "_boolean[]",
         "byte", "char", "character", "long", "short", "int", "integer",
         "double", "float", "boolean",
-        "string", "byte[]", "char[]", "object",
-        "date", "decimal", "bigdecimal", "biginteger",
+        "byte[]", "char[]", "character[]", "long[]", "short[]", "int[]", "integer[]",
+        "double[]", "float[]", "boolean[]",
+        "string", "object", "object[]",
+        "date", "date[]",
+        "decimal", "decimal[]",
+        "bigdecimal", "bigdecimal[]",
+        "biginteger", "biginteger[]",
         "map", "hashmap", "list", "arraylist", "collection", "iterator",
     )
 
