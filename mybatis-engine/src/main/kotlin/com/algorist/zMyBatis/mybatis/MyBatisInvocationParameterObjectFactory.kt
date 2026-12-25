@@ -8,14 +8,14 @@ import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationSource
 import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
-import org.apache.ibatis.binding.MapperMethod
 
 /**
- * Builds the invocation object MyBatis receives from caller authority only.
+ * Builds strictly JDK-owned invocation payloads from caller authority only.
  *
- * Dynamic SQL structure never participates in this decision. The output mirrors the relevant
- * ParamNameResolver rules while remaining usable by the isolated XML MyBatis runtime through the
- * bootstrap java.util.Map interface.
+ * Dynamic SQL structure never participates in this decision. Multi-parameter payloads are passed
+ * across the classloader boundary as a plain JDK [LinkedHashMap] with [MyBatisParameterType.Multi],
+ * and `:mybatis-sandbox-agent` instantiates `MapperMethod.ParamMap` strictly inside the child
+ * sandbox loader so no parent-loader MyBatis type ever crosses the boundary.
  */
 internal object MyBatisInvocationParameterObjectFactory {
     private const val VALUE_MISSING = "invocation-parameter-value-missing"
@@ -173,7 +173,7 @@ internal object MyBatisInvocationParameterObjectFactory {
             parameter.myBatisParamAlias ?: parameter.sourceName ?: parameter.index.toString()
         }
         val reservedPrimary = primaryNames.values.toSet()
-        val parameterMap = MapperMethod.ParamMap<Any?>()
+        val parameterMap = linkedMapOf<String, Any?>()
         val aliases = linkedMapOf<String, InputRequirementId>()
         parameters.forEachIndexed { ordinal, parameter ->
             val requirement = requirementsByIndex.getValue(parameter.index)
