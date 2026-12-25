@@ -65,7 +65,7 @@ Do **not** discard proven infrastructure. Replace only the three diseased intern
     (MyBatis 3.6.0 shades org.apache.ibatis.ognl.* inside mybatis-3.6.0.jar; no external OGNL JAR)
   - Runtime OgnlRuntime MethodAccessor/PropertyAccessor lockdown & Resources hardening
   - Inside-sandbox MapperMethod.ParamMap construction & actual ${...} usage observer
-  - SlotTrackingLanguageDriver / SlotTrackingDynamicContext (records exact ? offsets)
+  - SlotTrackingLanguageDriver / SlotTrackingXmlScriptBuilder (wraps StaticTextSqlNode & TextSqlNode to record exact ? offsets)
 
 :mybatis-engine (Kotlin, depends on :core + mybatis:3.6.0)
   - StaticOgnlAstParser (single reusable isolated loader for parse-only AST inspection)
@@ -124,9 +124,9 @@ Even if a future static AST bypass were discovered, runtime execution inside the
 2. **Runtime `OgnlRuntime` Lockdown:**
    - Freeze `Ognl.applyExpressionMaxLength(65_536)` + `Ognl.freezeExpressionMaxLength()`.
    - Initialize `DynamicContext` first so its stock `ContextMap` accessor is registered, then apply guards:
-     - `OgnlRuntime.setMethodAccessor(Object.class, DenyAllMethodAccessor)` (and `Object[].class`, plus verifying interface static-method lookup in PoC #1) — in MyBatis 3.6.0 shaded OGNL, both `OgnlRuntime.callMethod` and `OgnlRuntime.callStaticMethod` dispatch through `getMethodAccessor(targetClass)` via `ClassCacheHandler.getHandler` (walking superclasses to `Object.class`). Registering `DenyAllMethodAccessor` blocks instance and class static method invocations at runtime (`SecurityException`), neutering `OgnlMemberAccess`'s `setAccessible(true)` while Layer 1 AST admission blocks `ASTStaticMethod`/`ASTStaticField` before `OgnlRuntime.classForName` can execute.
+     - Register `DenyAllMethodAccessor` via `OgnlRuntime.setMethodAccessor(...)` on `Object.class`, `Object[].class`, and all 8 primitive array classes (`boolean[].class`, `byte[].class`, `short[].class`, `char[].class`, `int[].class`, `long[].class`, `float[].class`, `double[].class`) — verified in `mybatis-3.6.0.jar` `OgnlRuntime.<clinit>` that stock OGNL registers `ObjectMethodAccessor` individually on `Object.class`, `Object[].class`, and primitive array classes, so overriding only `Object.class`/`Object[].class` would leave primitive array calls (e.g., `intArr.getClass()`, `intArr.clone()`) exposed. In shaded OGNL, both `callMethod` and `callStaticMethod` dispatch through `getMethodAccessor(targetClass)` -> `ClassCacheHandler.getHandler` (walking superclasses to `Object.class` for classes, and returning `null` -> `OgnlException("No method accessor for ...")` fail-closed for interface static calls like `@java.util.List@of()`). This blocks instance, array, and class static method invocations at runtime (`SecurityException`), neutering `OgnlMemberAccess`'s `setAccessible(true)` while Layer 1 AST admission blocks `ASTStaticMethod`/`ASTStaticField` before `OgnlRuntime.classForName` can execute.
      - Register `DenyAllPropertyAccessor` for `Class`, `ClassLoader`, `Module`, `Runtime`, `ProcessBuilder`, `System`, `Thread`, `Package`, `java.lang.reflect.Member`, and `java.security.ProtectionDomain`.
-     - Wrap default `Object` / collection / array `PropertyAccessor`s with `GuardedPropertyAccessor`: deny all `setProperty` writes, deny reflective property names (`class`, `getClass`, `classLoader`, `declaringClass`, `protectionDomain`), and permit property traversal only on allowed JDK data types (`Map`, `Collection`, arrays, `String`, `Number`, `Boolean`, `Character`, `Enum`, `Temporal`, `Date`, `UUID`).
+     - Wrap default `Object`, `Object[]`, all 8 primitive array classes, `List`/`Map`/`Set`/`Iterator`/`Enumeration`, and `DynamicContext$ContextMap` `PropertyAccessor`s with `GuardedPropertyAccessor`: deny all `setProperty` writes, deny reflective property names (`class`, `getClass`, `classLoader`, `declaringClass`, `protectionDomain`), and permit property traversal only on allowed JDK data types (`Map`, `Collection`, arrays, `String`, `Number`, `Boolean`, `Character`, `Enum`, `Temporal`, `Date`, `UUID`).
 3. **Zero Cross-Loader `ParamMap` Leakage:**
    - Stop instantiating parent-loader `MapperMethod.ParamMap` in `MyBatisInvocationParameterObjectFactory`.
    - Pass only strictly JDK-owned payloads across the classloader boundary (`NONE`, `SINGLE(value, jdkTypeName)`, `MULTI(LinkedHashMap<String, Object>)`), verifying `jdkOwned(value.javaClass)` on collection/map container classes themselves inside `safeInboundValue`.
@@ -143,8 +143,8 @@ runtime observation:
 | **Constant `<bind>` tracking** | Cartesian `BranchState` (up to 32 states) + widening lattice | Linear scope map (`Map<String, Set<String>>`) backed by `StaticOgnlAstParser.parseConstantLiteral`. Exhaustive `<choose>` (with `<otherwise>`, all branches constant) keeps union up to 8 values; partial `<if>` removes key (fails conservatively to raw); `<foreach>` runs in an isolated child copy and **never** merges inner binds back into outer scope. |
 | **`<bind name="value">` scalar/null override** | Unhandled (raw approval bypass confirmed on MyBatis 3.6.0 `TextSqlNode$BindingTokenParser`) | When `parameterCount == 0`, XML-only, or single unannotated nullable/scalar parameter, force `"value"` to be non-constant (always treated conservatively as raw/dynamic). |
 | **Multi-parameter `${...}` attribution** | `expression.substringBefore('.')` attributes only first root | `StaticOgnlAstParser.extractRootIdentifiers(expr)` attributes `RAW_INTERPOLATION` to **every** referenced parameter alias; any unrecognized or dynamic root fans out to all active parameters. |
-| **Post-preparation raw verification** | `rawSourceFailureP2` accepted only `sum == expected` or all-parameter fan-out (falsely rejecting 2-of-3 multi-root raw uses) | Sandbox agent records the exact `${...}` expressions evaluated at runtime; preparation verifies every parameter referenced by any runtime-evaluated `${...}` carried explicit raw approval in the contract (fail-closed on mismatch). |
-| **`#{${field}}` boundary** | `\u0000` widening sentinel tracking | Treat every `${...}` inside `#{...}` as raw interpolation requiring explicit raw approval (matching Invariant 3 and the runtime `${...}` observation rule above). If it resolves to a small proven constant set (≤8), those names may also be shown as UI hints; fail closed whenever confirmation cannot be obtained. |
+| **Post-preparation raw verification** | `rawSourceFailureP2` accepted only `sum == expected` or all-parameter fan-out (falsely rejecting 2-of-3 multi-root raw uses) | Sandbox agent records every `${...}` expression evaluated at runtime. Every runtime-observed `${...}` **must** emit a raw record in `PreparedExecutionPlan.rawInterpolations`—including parameterless expressions (e.g., `${'1'}`) that reference zero parameters—so `LeapExecutionApprovalPolicy` always enforces `RAW_INTERPOLATION` confirmation per Invariant 3; fail closed if any observed expression cannot be recorded. In addition, every parameter referenced by any runtime-observed `${...}` must carry explicit raw approval in the contract (fail-closed on mismatch). |
+| **`#{${field}}` boundary** | `\u0000` widening sentinel tracking | Treat every `${...}` inside `#{...}` as raw interpolation subject to the exact same mandatory `PreparedExecutionPlan.rawInterpolations` recording and explicit raw-approval rule above (including parameterless constant expressions, matching Invariant 3). If it resolves to a small proven constant set (≤8), those names may also be shown as UI hints; fail closed whenever recording or confirmation cannot be guaranteed. |
 
 ---
 
@@ -195,19 +195,25 @@ slots inside `:mybatis-sandbox-agent` and pair them with a minimal SQL lexical-c
 1. Register `SlotTrackingLanguageDriver extends XMLLanguageDriver` as the default driver on the
    isolated `Configuration` (covering both XML mappers and Java annotation `<script>` and static
    SQL).
-2. `SlotTrackingXmlScriptBuilder extends XMLScriptBuilder` delegates to stock
-   `parseDynamicTags(XNode)` for 100% stock `SqlNode` fidelity.
-3. In stock MyBatis 3.6.0, dynamic `TextSqlNode.apply()` calls `DynamicContext.parseParam(String)`
-   (verified in `mybatis-3.6.0.jar` bytecode), while static `RawSqlSource(Configuration, String, Class)`
-   invokes `ParameterMappingTokenHandler` directly. `SlotTrackingLanguageDriver` intercepts both
-   paths (`SlotTrackingDynamicContext extends DynamicContext` overriding `protected String parseParam(String)`
-   for dynamic SQL, and a wrapped `ParameterMappingTokenHandler` for static SQL). Each `#{...}`
-   token delegates to stock `ParameterMappingTokenHandler.handleToken(content)` and emits a
+2. `SlotTrackingXmlScriptBuilder extends XMLScriptBuilder` overrides `parseDynamicTags(XNode)` and
+   delegates to `super.parseDynamicTags(node)` for 100% stock `SqlNode` fidelity.
+3. Verified in `mybatis-3.6.0.jar` bytecode: `TrimSqlNode$FilteredDynamicContext` and
+   `ForEachSqlNode$PrefixedContext` forward `getParameterMappings()` to their delegate but do
+   **not** override `parseParam(String)`, so overriding only the root `DynamicContext.parseParam`
+   would miss `#{...}` placeholders inside `<trim>`, `<where>`, `<set>`, and `<foreach>`. Instead,
+   all `#{...}` and `${...}` parsing in `mybatis-3.6.0.jar` occurs in exactly three classes:
+   `StaticTextSqlNode`, `TextSqlNode`, and static `RawSqlSource`. Because every XML dynamic tag
+   handler (`If`, `Trim`, `Where`, `Set`, `ForEach`, `Choose`/`Otherwise`) builds children through
+   `parseDynamicTags(XNode)`, `SlotTrackingXmlScriptBuilder.parseDynamicTags()` wraps each
+   `StaticTextSqlNode` and `TextSqlNode` child with slot-tracking counterparts (and
+   `SlotTrackingLanguageDriver` wraps static `RawSqlSource` and bare dynamic Java annotation
+   `TextSqlNode`). Each wrapped node records every runtime-evaluated `${...}` expression, delegates
+   each `#{...}` token to stock `ParameterMappingTokenHandler.handleToken(content)`, and emits a
    dynamically selected Private-Use-Area sentinel pair (`<open><index><close>`) chosen via a
    fail-closed scan proving neither delimiter occurs in any captured source document, raw `${...}`
    input, or rendered text (failing closed if no unused sentinel pair is available—never assuming
-   fixed `\uE000`/`\uE001` are absent). Verify in PoC #2 that `ForEachSqlNode$FilteredDynamicContext`
-   and `TrimSqlNode$FilteredDynamicContext` route through the same sentinel hook.
+   fixed `\uE000`/`\uE001` are absent). Verify this end-to-end in PoC #2 across nested `<foreach>`,
+   `<trim>`/`<where>`/`<set>`, `<bind>`, `<include>`, and static `RawSqlSource`.
 4. Immediately after `BoundSql` creation, replace each sentinel sequentially with `"?"` and record
    `bindMarkerOffsets` (`int[]` in the Java agent, converted to `List<Int>` in `:core`), verifying
    that the offset count equals the `orderedBindings` count and every recorded offset indexes `'?'`
@@ -286,10 +292,10 @@ Under stock MyBatis 3.6.0, ordinary `#{id}` / `#{name}` placeholders leave
 | **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)` | `v` (`(v)` when `< 0`, finite check) | `v` / `TO_BINARY_DOUBLE` (`(v)` when `< 0`) | `CAST(v AS real/float)` or `CAST('v' AS decimal(p,s))` (exact `p ≤ 38`, `s`; refuse overflow) | `v` (`(v)` when `< 0`) | `v` (`(v)` when `< 0`) |
 | **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE` / `FALSE` | `1` / `0` |
 | **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | `0xhex` | `X'hex'` | `X'hex'` |
-| **LocalDate** | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | `'YYYY-MM-DD'` (quoted ISO-8601 text) |
-| **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | `'HH:MM:SS...'` (quoted ISO-8601 text) |
-| **LocalDateTime / java.util.Date / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `'YYYY-MM-DD HH:MM:SS...'` (quoted ISO-8601 text) |
-| **Instant / OffsetDateTime** | `TIMESTAMPTZ 'ISO-8601'` | `TIMESTAMP '...'` (UTC) | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` (Oracle offset literal) | `CAST('...' AS datetimeoffset)` | `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
+| **LocalDate** | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults to `DateClass.INTEGER` milliseconds) |
+| **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven |
+| **LocalDateTime / java.util.Date / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults `Date`/`Timestamp` to `INTEGER` milliseconds, which compares unequal to ISO text) |
+| **Instant / OffsetDateTime** | `TIMESTAMPTZ 'ISO-8601'` | `TIMESTAMP '...'` (UTC) | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` (Oracle offset literal) | `CAST('...' AS datetimeoffset)` | `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or `INTEGER`/`REAL` epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
 | **UUID** | `CAST('uuid' AS uuid)` | `'uuid'` | `'uuid'` | `CAST('uuid' AS uniqueidentifier)` | `CAST('uuid' AS uuid)` | `'uuid'` |
 | **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` | `CAST(NULL AS <h2Type>)` or `NULL` | `NULL` |
 
@@ -356,7 +362,7 @@ concrete v2 phase PR with clear ownership and closing conditions:
 | --- | --- | --- | --- |
 | **#627 / PR #628** (`fix/627-mapper-local-include-refid`) | Open PR (15+ review rounds; uncommitted working tree in `.worktrees/pr-628` breaks 5 `P2CallerAuthorityParityTest` tests; 3 open CodeRabbit findings on multi-root `${}`, `<bind name="value">`, `<foreach>` bind merge) | **PR 2** (shared `XmlIncludeGraphResolver`) & **PR 3** (contract simplification) | **Recommend superseding PR #628 rather than investing further review rounds in the `BranchState` abstract interpreter.** Preserve and port only the durable #627 assets: `StaticXmlInclude` budget constants, mapper-local parameterized nested-include graph resolution, and #627 parity/negative tests. Discard the `BranchState` 6-variant lattice and `\u0000` widening sentinel commits. Keep #627 open until PR 2 + PR 3 merge and verify all #627 acceptance criteria against the stock MyBatis oracle. *(Do not close PR #628 until the replacement PRs land or the maintainer explicitly archives it.)* |
 | **#629** (`security(mybatis): close OGNL safety admission bypasses and Java annotation classloader/typeHandler gaps`) | Open (`type:security`) | **PR 1** (`feat/v2-sandbox-agent-and-security`) | **Expanded and closed by PR 1.** Covers all three originally filed findings (mixed-content DOM `${...}` bypass, dynamic `ASTProperty` / projection AST bypass, Java annotation classloader hardening & `GenericTokenParser` `#{}` option scanning) **plus** the two additional findings discovered during the full audit: runtime `OgnlRuntime` `MethodAccessor`/`PropertyAccessor` lockdown and eliminating cross-loader `MapperMethod.ParamMap` leakage. |
-| **#630** (`fix(materialization): fix PostgreSQL standard_conforming_strings escaping and JSONB ? disambiguation`) | Open (`type:bug`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Resolved at the root and closed by PR 2.** Instead of patching `PostgreSqlBindMarkerScanner`'s state machine and keyword list, PR 2 deletes the `?` re-lexer entirely and replaces it with sandbox `SlotTrackingDynamicContext` offsets. All #630 regression cases (`'C:\', #{id}`, `'a\', #{id}, 'b?c', E'x\'y'`, `FETCH FIRST ? ROWS ONLY`, `INTERVAL ? DAY`) remain mandatory tests. |
+| **#630** (`fix(materialization): fix PostgreSQL standard_conforming_strings escaping and JSONB ? disambiguation`) | Open (`type:bug`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Resolved at the root and closed by PR 2.** Instead of patching `PostgreSqlBindMarkerScanner`'s state machine and keyword list, PR 2 deletes the `?` re-lexer heuristics entirely and replaces them with sandbox `SlotTrackingXmlScriptBuilder` / `SlotTrackingLanguageDriver` offsets plus dialect-aware SQL lexical-context validation. All #630 regression cases (`'C:\', #{id}`, `'a\', #{id}, 'b?c', E'x\'y'`, `FETCH FIRST ? ROWS ONLY`, `INTERVAL ? DAY`) remain mandatory tests. |
 | **#631** (`fix(ide): harden IntelliJ SDK threading, Dumb Mode handling, history concurrency, and databaseId matching`) | Open (`type:bug`, `type:maintenance`) | **PR 2** (`databaseId`) & **PR 4** (IDE threading/history/startup) | **Split cleanly across PR 2 and PR 4; closed by PR 4.** Item #4 (`databaseId` exact-match alignment in `XmlMapperPreparationProjection`) lands with XML projection canonicalization in PR 2. Items #1–#3 (`XmlMapperMethodCaptureAdapter` Dumb Mode & commit safety, `ContractInputHistoryService` thread safety, `MyBatisActionInterceptorActivity` `Dispatchers.IO` + `ensureActive()`) land in PR 4 alongside the coroutine pipeline cutover. |
 | **#632** (`refactor(mybatis): deduplicate include traversal, reuse static OGNL parser classloader, and remove dead code`) | Open (`type:task`, `type:maintenance`) | **PR 1**, **PR 2**, **PR 3** | **Delivered across PR 1–3; closed by PR 3.** Static OGNL parser classloader reuse + AST root extractor land in PR 1; shared `:core` `XmlIncludeGraphResolver` & consistent DAG budgets land in PR 2; dead-code removal (`JavaAnnotationParameterContractFactory`, `IsolatedDynamicMyBatisPreparation.prepare`) lands in PR 3. |
 | **#634** (`feat(materialization): support untyped #{param} (jdbcType=null), multi-dialect SQL, DTO parameterType, and practical Java types`) | Open (`type:feature`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Delivered and closed by PR 2.** Covers `jdbcType == null` deterministic rendering, `SqlDialect` + multi-dialect renderers, XML DTO `parameterType` normalization, and end-to-end `UUID`/`Instant`/`OffsetDateTime`/`Date`/`char`/`Enum` support. |
@@ -379,19 +385,23 @@ Before opening PR 1, run three focused JVM/build verification probes against bun
 
 1. **PoC #1 — `OgnlRuntime` Runtime Lockdown vs. `DynamicContext` Init Order:**
    - Verify that initializing `DynamicContext` first and then installing `DenyAllMethodAccessor`
-     on `Object.class` (and `Object[].class`, plus verifying interface static-method dispatch such as
-     `@java.util.List@of()`), `DenyAllPropertyAccessor` on reflective/runtime classes, and
-     `GuardedPropertyAccessor` on default object/collection accessors allows 100% of standard
-     MyBatis dynamic expressions (`a != null`, `list.size > 0`, `map['k']`, `a + b`, `foreach`,
-     `bind`, `choose`) while throwing `SecurityException` on `x['cl'+'ass']['name']`,
-     `@java.lang.Runtime@getRuntime()`, interface static calls, and arbitrary instance method calls.
-2. **PoC #2 — `SlotTrackingDynamicContext` & Static `RawSqlSource` Coverage Across Nested Dynamic Tags:**
-   - Verify against stock MyBatis `3.6.0` bytecode and live execution that
-     `ForEachSqlNode$FilteredDynamicContext`, `TrimSqlNode$FilteredDynamicContext` (`<where>`,
-     `<set>`, `<trim>`), `<bind>`, `<include>`, and static `RawSqlSource` statements route every
-     `#{...}` through the dynamically chosen unused PUA sentinel hook (including negative test when
-     source SQL contains `\uE000`/`\uE001`), asserting exact offset/binding alignment and SQL
-     lexical-context rejection of `SELECT '#{id}'`.
+     on `Object.class`, `Object[].class`, and all 8 primitive array classes (`boolean[]`..`double[]`),
+     `DenyAllPropertyAccessor` on reflective/runtime classes, and `GuardedPropertyAccessor` on
+     default object/array/collection/`ContextMap` accessors allows 100% of standard MyBatis dynamic
+     expressions (`a != null`, `list.size > 0`, `map['k']`, `a + b`, `foreach`, `bind`, `choose`)
+     while blocking `x['cl'+'ass']['name']`, `@java.lang.Runtime@getRuntime()`, primitive array
+     calls (`intArr.getClass()`, `intArr.clone()`), interface static calls (`@java.util.List@of()`),
+     and arbitrary instance method calls.
+2. **PoC #2 — `SlotTrackingXmlScriptBuilder` & Static `RawSqlSource` Coverage Across Nested Dynamic Tags:**
+   - Verify against stock MyBatis `3.6.0` bytecode and live execution that wrapping
+     `StaticTextSqlNode` and `TextSqlNode` in `SlotTrackingXmlScriptBuilder.parseDynamicTags()`
+     (plus static `RawSqlSource` and bare dynamic `TextSqlNode` in `SlotTrackingLanguageDriver`)
+     routes every `#{...}` across nested `<foreach>` (`ForEachSqlNode$PrefixedContext`),
+     `<trim>`/`<where>`/`<set>` (`TrimSqlNode$FilteredDynamicContext`), `<bind>`, `<include>`, and
+     static SQL through the dynamically chosen unused PUA sentinel hook (including negative test
+     when source SQL and raw inputs contain `\uE000`/`\uE001`), asserting byte-exact SQL parity
+     with stock MyBatis, exact offset/binding alignment, and SQL lexical-context rejection of
+     `SELECT '#{id}'`.
 3. **PoC #3 — `:mybatis-sandbox-agent` Packaging & Plugin Verifier Resolution:**
    - Confirm that the compiled `:mybatis-sandbox-agent` JAR is packaged cleanly by `buildPlugin` /
      `prepareSandbox`, resolved deterministically via a local-only artifact locator (matching
