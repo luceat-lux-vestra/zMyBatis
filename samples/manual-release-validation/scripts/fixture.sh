@@ -52,14 +52,14 @@ setup() {
   brew update
   unset HOMEBREW_NO_INSTALL_UPGRADE
   brew install jq maven
-  local lts asset checksum url expected jdk version actual formula maven_info maven pg_version
-  lts="$(fetch https://api.adoptium.net/v3/info/available_releases | jq -er 'if (.available_lts_releases | type) == "array" and (.available_lts_releases | length) > 0 and all(.available_lts_releases[]; type == "number" and . > 0 and floor == .) and .most_recent_lts == (.available_lts_releases | max) then .most_recent_lts else error("invalid LTS metadata") end')"
+  local azul_api lts asset checksum url expected jdk version actual formula maven_info maven pg_version
+  azul_api='https://api.azul.com/metadata/v1/zulu/packages/'
+  lts="$(fetch "${azul_api}?support_term=lts&release_status=ga&availability_types=CA&java_package_type=jdk&os=linux&arch=x86&archive_type=tar.gz&javafx_bundled=false&latest=true&page_size=100" | jq -er 'if type == "array" and length > 0 and length < 100 and all(.[]; type == "object" and (.java_version | type) == "array" and (.java_version | length) > 0 and all(.java_version[]; type == "number" and . >= 0 and floor == . and (tojson | test("^(0|[1-9][0-9]*)$"))) and .java_version[0] >= 1 and .availability_type == "CA" and ((has("release_status") | not) or .release_status == "ga") and ((has("support_term") | not) or .support_term == "lts")) then ([.[].java_version[0]] | max) else error("invalid LTS metadata") end')"
   [[ "$lts" =~ ^[1-9][0-9]*$ ]] || fail "invalid LTS major"
-  asset="$(fetch "https://api.adoptium.net/v3/assets/latest/$lts/hotspot?architecture=$arch&image_type=jdk&os=mac&vendor=eclipse&heap_size=normal&project=jdk" | jq -ce --arg arch "$arch" '[.[] | select(.binary.architecture == $arch and .binary.os == "mac" and .binary.image_type == "jdk" and .binary.jvm_impl == "hotspot" and (.binary.package.name | endswith(".tar.gz")))] | if length == 1 then .[0] else error("missing or ambiguous macOS JDK archive") end')"
-  checksum="$(jq -er '.binary.package.checksum | select(test("^[a-f0-9]{64}$"))' <<< "$asset")"
-  url="$(jq -er '.binary.package.link | select(startswith("https://"))' <<< "$asset")"
-  expected="$(jq -er '.version.openjdk_version // .version_data.openjdk_version' <<< "$asset")"
-  expected="${expected%-LTS}"
+  asset="$(fetch "${azul_api}?java_version=$lts&os=macos&arch=$arch&archive_type=tar.gz&java_package_type=jdk&javafx_bundled=false&crac_supported=false&crs_supported=false&release_status=ga&availability_types=CA&latest=true&include_fields=sha256_hash,openjdk_build_number,release_status,support_term" | jq -ce --arg arch "$arch" --argjson lts "$lts" '[.[] | select(.product == "zulu" and .availability_type == "CA" and .release_status == "ga" and .support_term == "lts" and .latest == true and (.name | endswith("-macosx_" + $arch + ".tar.gz")) and (.java_version | type) == "array" and (.java_version | length) > 0 and .java_version[0] == $lts and all(.java_version[]; type == "number" and . >= 0 and floor == . and (tojson | test("^(0|[1-9][0-9]*)$"))) and (.openjdk_build_number | type == "number" and . > 0 and floor == . and (tojson | test("^[1-9][0-9]*$")))) ] | if length == 1 then .[0] else error("missing or ambiguous macOS JDK archive") end')"
+  checksum="$(jq -er '.sha256_hash | select(test("^[a-f0-9]{64}$"))' <<< "$asset")"
+  url="$(jq -er '.download_url | select(startswith("https://"))' <<< "$asset")"
+  expected="$(jq -er '([.java_version[] | tostring] | join(".")) + "+" + (.openjdk_build_number | tostring)' <<< "$asset")"
   [[ "$expected" =~ ^[0-9]+([.][0-9]+)*[+][0-9]+$ && "${expected%%[.+]*}" == "$lts" ]] || fail "unexpected JDK metadata"
   jdk="$state/jdk-$checksum"
   if [[ ! -x "$jdk/Contents/Home/bin/java" ]]; then
