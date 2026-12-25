@@ -1,0 +1,348 @@
+# zMyBatis v2 Strategic 3-Layer Architecture Redesign
+
+- **Status:** PROPOSED ARCHITECTURE & MIGRATION PLAN (pre-implementation; runtime behavior on `main` is unchanged until phase PRs land)
+- **Date:** 2026-12-25
+- **Audited baseline:** `main@a9d343f` + open PR #628 (`fix/627-mapper-local-include-refid@b515761`)
+- **Empirical authorities:** stock MyBatis `3.6.0` bytecode inspection & live JVM execution probes, IntelliJ Platform / Database Tools SDK `2026.3.0.1`, PostgreSQL `standard_conforming_strings = on` specification
+- **Linked issues & PRs:** #627 / PR #628, #629, #630, #631, #632, #593, #561
+
+> **Relationship to existing contracts:** This document preserves all non-negotiable invariants in
+> [AGENTS.md](../AGENTS.md), [product-contract.md](product-contract.md), and
+> [mybatis-compatibility-architecture.md](mybatis-compatibility-architecture.md) (unsaved-editor
+> authority, stock-MyBatis semantic ownership, `#{}`/`${}` separation, v3 target UUID + explicit
+> schema safety, redacted diagnostics, no legacy evaluator restoration, and independent IDEA
+> Ultimate / DataGrip 2026.3 verification). It replaces the three internal implementation layers
+> whose structural defects prevent practical 1.0 delivery and robust security isolation.
+
+---
+
+## 1. Executive Diagnosis — Why Strategic 3-Layer Replacement Beats Incremental Patching
+
+A full-repository audit (~18.6K LOC production across `:core`, `:mybatis-engine`, `src/main`;
+~31.4K LOC tests) verified against stock MyBatis 3.6.0 revealed three compounding structural
+contradictions that cannot be sustainably closed by incremental patches:
+
+| Dimension | Verified Present State | Structural Root Cause |
+| --- | --- | --- |
+| **Practical Compatibility (Showstopper)** | Most ordinary real-world mappers fail closed: `WHERE id = #{id}` without explicit `,jdbcType=...`, XML `<select parameterType="com.acme.OrderDto">`, any bound query on MySQL/Oracle/MSSQL/SQLite/H2, and `UUID`/`Instant`/`Date`/`Enum` bindings are all rejected. | `PreparedPlanSqlMaterializer` requires `jdbcType != null` and hardcodes `databaseId == "PostgreSQL"`; `XmlMapperPreparationProjection` blocks user DTO `parameterType` on a strict JDK allowlist. |
+| **Security & Isolation Paradox** | Thousands of lines of static admission and child-classloader code still permit mixed-content `${@java.lang.Runtime@getRuntime()}` RCE, dynamic `x['cl'+'ass']` reflection traversal, arbitrary host-class `<clinit>` via Java annotation `javaType`, and cross-loader `MapperMethod.ParamMap` leaks. | Security relies on a single static AST pre-filter layer with zero runtime OGNL lockdown (`OgnlMemberAccess` calls `setAccessible(true)` inside the sandbox), and parent-loaded `ParamMap` crosses the classloader boundary. |
+| **Maintainability Collapse** | PR #628 required 15+ bot review rounds; `MyBatisInvocationContractFactory` grew to 959 LOC; IDE orchestration spans 6 nested callback coordinators (~1,935 LOC) and a 1,043 LOC console adapter. | Violated the documented invariant ("no second dynamic-SQL language") by hand-building a path-sensitive `BranchState` abstract interpreter, and re-lexed `?` markers after `BoundSql` generation instead of tracking MyBatis binding slots directly. |
+
+### Retained Assets vs. Replaced Layers
+
+Do **not** discard proven infrastructure. Replace only the three diseased internal layers:
+
+- **Retain & extend:**
+  - `:core` immutable domain models (`SourceSnapshot`, `StatementId`, `ExecutionTargetDescriptor`, `PreparedExecutionPlan`, `InputValue`, `InputCodec`)
+  - `ExecutionTargetDescriptorStore` (v3 UUID + explicit schema persistence), `ConsoleCacheService` (lifecycle/lease owner)
+  - `MyBatisContextAnalyzer`, `ActiveEditorSourceSnapshotAdapter`, `DependentMapperSourceSnapshotAdapter`
+  - Starter / Driver E2E infrastructure (IDEA Ultimate & DataGrip 2026.3.0.1)
+- **Introduce:**
+  - **`:mybatis-sandbox-agent`** (~250 LOC pure Java, `compileOnly(mybatis:3.6.0)`, zero runtime deps) loaded exclusively inside the isolated child `URLClassLoader`.
+- **Replace directly (no dual-authority shims):**
+  1. Layer 1 — Security Sandbox & Contract Derivation
+  2. Layer 2 — Practical Compatibility & Slot-Tracked Multi-Dialect Materializer
+  3. Layer 3 — Coroutine-Based IDE Orchestration Pipeline
+- **Delete outright:**
+  - `BranchState` 6-variant `ConstantBindValue` lattice & `\u0000` widening sentinels
+  - `PostgreSqlBindMarkerScanner` (`?` re-lexing scanner)
+  - Dead production code: `JavaAnnotationParameterContractFactory.kt` (320 LOC) and `IsolatedDynamicMyBatisPreparation.prepare(...)` (110 LOC)
+  - Duplicated include-graph DFS traversal (~100 LOC duplicated between `XmlStatementSourceGraphResolver` and `XmlMapperPreparationProjection`)
+  - 6-coordinator callback chain (`LeapActionContextAdmissionCoordinator` et al.)
+
+---
+
+## 2. Target Module Boundaries
+
+```text
+:core (pure Kotlin / JDK)
+  - Immutable source/input/execution-plan models + SqlDialect
+  - Shared XmlIncludeGraphResolver (single DAG traversal & budget owner)
+  - Slot-offset NativeExecutionPlanMaterializer + SqlDialectLiteralRenderer
+
+:mybatis-sandbox-agent (pure Java, compileOnly mybatis:3.6.0, zero runtime deps)
+  - Loaded ONLY into child URLClassLoader(arrayOf(mybatisJar, agentJar), platformClassLoader)
+  - Runtime OgnlRuntime MethodAccessor/PropertyAccessor lockdown & Resources hardening
+  - Inside-sandbox MapperMethod.ParamMap construction & actual ${...} usage observer
+  - SlotTrackingLanguageDriver / SlotTrackingDynamicContext (records exact ? offsets)
+
+:mybatis-engine (Kotlin, depends on :core + mybatis:3.6.0)
+  - StaticOgnlAstParser (single reusable isolated loader for parse-only AST inspection)
+  - Unified XML + Java pre-check (DOM full-text/CDATA + GenericTokenParser + AST policy)
+  - Conservative linear contract builder (~180 LOC replacing 959 LOC abstract interpreter)
+  - Single reflection boundary calling :mybatis-sandbox-agent with JDK-only payloads
+
+: (IntelliJ plugin src/main)
+  - Single MyBatisExecutionService(project, coroutineScope) replacing 6 callback coordinators
+  - Dumb-mode-safe PSI capture, thread-safe history, SQL-highlighted preview, console delivery
+```
+
+---
+
+## 3. Layer 1 — Defense-in-Depth Security Sandbox & Contract Simplification
+
+### 3.1 Static Pre-Admission (Defense Layer 1)
+
+A single process-reusable isolated parser (`StaticOgnlAstParser`, parent = `platformClassLoader`,
+with `Ognl.applyExpressionMaxLength(65_536)` and `Ognl.freezeExpressionMaxLength()`) handles all
+parse-only OGNL work, eliminating per-query `URLClassLoader` Metaspace churn.
+
+1. **Complete DOM Mixed-Content Scanning (`DynamicOgnlSafetyAdmission`):**
+   - Never rely on `XNode.getStringBody()` (MyBatis 3.6.0 `XNode.parseBody()` stops at the first
+     `TEXT_NODE`/`CDATA_SECTION_NODE`, silently skipping trailing `${...}` after `<if>`, `<bind>`,
+     `<foreach>`, `<where>`, `<trim>`, `<include>`, or CDATA following text).
+   - Walk all DOM `node.childNodes` (`Node.TEXT_NODE`, `Node.CDATA_SECTION_NODE`) and extract
+     `${...}` with `GenericTokenParser("${", "}")` so `\}` escaping matches stock MyBatis exactly.
+   - Replace `MyBatisParameterMappingCapabilityAdmission`'s `indexOf('}')` loop with
+     `GenericTokenParser("#{", "}")` + MyBatis `ParameterExpression` semantics, enforcing both
+     `typeHandler` (`org.apache.ibatis.type.*`) and `javaType` allowlists identically across XML
+     and Java annotation paths.
+2. **Hardened AST Capability Policy (`IsolatedOgnlAstAdmission`):**
+   - Add `ASTProject`, `ASTSelect`, `ASTSelectFirst`, `ASTSelectLast`, and `ASTSequence` to
+     `deniedCapabilityNodeTypes`.
+   - Reject `ASTProperty` with `isIndexedAccess == true` whenever the index child is not a safe
+     constant (`ASTConst` integer or safe string excluding `class`, `getClass`, `classLoader`,
+     `protectionDomain`, `declaringClass`), blocking `x['cl' + 'ass']['name']`.
+   - Expose two unified AST utilities:
+     - `extractRootIdentifiers(expression)` — returns every top-level root property identifier
+       referenced across operators, ternaries, chains, and indexed keys (replacing both
+       `DynamicOgnlSafetyAdmission.referencesDatabaseId` and `rawUsesByParameter`'s
+       `substringBefore('.')`).
+     - `parseConstantLiteral(expression)` — recognizes `ASTConst` and `ASTNegate(ASTConst(Number))`
+       inside the isolated loader, catching only `TokenMgrError` / `ExpressionSyntaxException`
+       (never swallowing fatal `Error`s such as `OutOfMemoryError` or `ThreadDeath`).
+
+### 3.2 Runtime Sandbox Lockdown Inside `:mybatis-sandbox-agent` (Defense Layer 2)
+
+Even if a future static AST bypass were discovered, runtime execution inside the child
+`URLClassLoader` enforces independent hard boundaries using stock MyBatis 3.6.0 APIs:
+
+1. **Unified ClassLoader Isolation (XML & Java Annotation Parity):**
+   - Pin `Resources.setDefaultClassLoader(sandboxLoader)`, `Resources.classLoaderWrapper.systemClassLoader = sandboxLoader`, and thread TCCL (`try`/`finally` restored) in one shared sandbox initializer used by both XML and Java annotation preparation.
+   - Child loader parent is strictly `ClassLoader.getPlatformClassLoader()`, cutting off all host IDE / plugin classes.
+2. **Runtime `OgnlRuntime` Lockdown:**
+   - Freeze `Ognl.applyExpressionMaxLength(65_536)` + `Ognl.freezeExpressionMaxLength()`.
+   - Initialize `DynamicContext` first so its stock `ContextMap` accessor is registered, then apply guards:
+     - `OgnlRuntime.setMethodAccessor(Object.class, DenyAllMethodAccessor)` — blocks all `callStaticMethod` and `callMethod` invocations at runtime (`SecurityException`), neutering `OgnlMemberAccess`'s `setAccessible(true)`.
+     - Register `DenyAllPropertyAccessor` for `Class`, `ClassLoader`, `Module`, `Runtime`, `ProcessBuilder`, `System`, `Thread`, `Package`, `java.lang.reflect.Member`, and `java.security.ProtectionDomain`.
+     - Wrap default `Object` / collection / array `PropertyAccessor`s with `GuardedPropertyAccessor`: deny all `setProperty` writes, deny reflective property names (`class`, `getClass`, `classLoader`, `declaringClass`, `protectionDomain`), and permit property traversal only on allowed JDK data types (`Map`, `Collection`, arrays, `String`, `Number`, `Boolean`, `Character`, `Enum`, `Temporal`, `Date`, `UUID`).
+3. **Zero Cross-Loader `ParamMap` Leakage:**
+   - Stop instantiating parent-loader `MapperMethod.ParamMap` in `MyBatisInvocationParameterObjectFactory`.
+   - Pass only strictly JDK-owned payloads across the classloader boundary (`NONE`, `SINGLE(value, jdkTypeName)`, `MULTI(LinkedHashMap<String, Object>)`), verifying `jdkOwned(value.javaClass)` on collection/map container classes themselves inside `safeInboundValue`.
+   - Instantiate `new MapperMethod.ParamMap<>()` inside `:mybatis-sandbox-agent` so `BindingException` and map semantics belong exclusively to the sandboxed MyBatis instance.
+
+### 3.3 Replacing the 959-Line `BranchState` Abstract Interpreter
+
+Delete `BranchState`, the 6-variant `ConstantBindValue` lattice, and `\u0000` widening sentinels from
+`MyBatisInvocationContractFactory`. Replace with a ~180-line linear conservative scanner plus
+runtime observation:
+
+| Concern | v1 (Removed) | v2 (Target) |
+| --- | --- | --- |
+| **Constant `<bind>` tracking** | Cartesian `BranchState` (up to 32 states) + widening lattice | Linear scope map (`Map<String, Set<String>>`) backed by `StaticOgnlAstParser.parseConstantLiteral`. Exhaustive `<choose>` (with `<otherwise>`, all branches constant) keeps union up to 8 values; partial `<if>` removes key (fails conservatively to raw); `<foreach>` runs in an isolated child copy and **never** merges inner binds back into outer scope. |
+| **`<bind name="value">` scalar/null override** | Unhandled (raw approval bypass confirmed on MyBatis 3.6.0 `TextSqlNode$BindingTokenParser`) | When `parameterCount == 0`, XML-only, or single unannotated nullable/scalar parameter, force `"value"` to be non-constant (always treated conservatively as raw/dynamic). |
+| **Multi-parameter `${...}` attribution** | `expression.substringBefore('.')` attributes only first root | `StaticOgnlAstParser.extractRootIdentifiers(expr)` attributes `RAW_INTERPOLATION` to **every** referenced parameter alias; any unrecognized or dynamic root fans out to all active parameters. |
+| **Post-preparation raw verification** | `rawSourceFailureP2` accepted only `sum == expected` or all-parameter fan-out (falsely rejecting 2-of-3 multi-root raw uses) | Sandbox agent records the exact `${...}` expressions evaluated at runtime; preparation verifies every parameter referenced by any runtime-evaluated `${...}` carried explicit raw approval in the contract (fail-closed on mismatch). |
+| **`#{${field}}` boundary** | `\u0000` widening sentinel tracking | If `${...}` inside `#{...}` resolves to a small proven constant set (≤8), contribute those names as UI hints without raw promotion; otherwise conservatively require raw confirmation or fail closed. |
+
+---
+
+## 4. Layer 2 — Practical Compatibility & Slot-Tracked Multi-Dialect Materializer
+
+### 4.1 Decoupling `SqlDialect` from `MyBatisDatabaseId`
+
+Introduce an explicit `SqlDialect` enum in `:core` (`POSTGRESQL`, `MYSQL`, `ORACLE`, `MSSQL`,
+`SQLITE`, `H2`, `ANSI`) carried on `ResolvedExecutionTarget`, `PreparedExecutionPlan`, and its
+SHA-256 `fingerprint`.
+
+- `DatabaseToolsTargetResolver` maps IntelliJ `Dbms` to `SqlDialect`:
+  - `POSTGRES`, `REDSHIFT`, `GREENPLUM`, `COCKROACH` → `POSTGRESQL`
+  - `MYSQL`, `MARIA`, `MYSQL_AURORA`, `MEMSQL` → `MYSQL`
+  - `ORACLE` → `ORACLE`
+  - `MSSQL`, `AZURE`, `MSSQL_LOCALDB` → `MSSQL`
+  - `SQLITE` → `SQLITE`; `H2` → `H2`
+  - Unmapped DBMS → `ANSI` (or explicit refusal where dialect-specific literals cannot be proven).
+- `MyBatisDatabaseId` remains dedicated to `<select databaseId="...">` variant selection, expanded
+  in `ConventionalMyBatisDatabaseIds` with standard MyBatis `VendorDatabaseIdProvider` names
+  (`PostgreSQL`, `Oracle`, `MySQL`, `MariaDB`, `Microsoft SQL Server`, `H2`, `SQLite`).
+
+### 4.2 XML Projection Practicality & Canonicalization
+
+1. **User DTO `parameterType` Support (`XmlMapperPreparationProjection`):**
+   - `MyBatisInvocationParameterObjectFactory` already passes DTO inputs as `LinkedHashMap`.
+   - When `parameterType` is a valid Java class identifier outside the JDK allowlist (e.g.,
+     `com.acme.OrderSearchDto`), strip/normalize `parameterType` to `map` during statement
+     projection rather than failing with `CLASS_LOADING_UNSUPPORTED`. Keep `parameterMap`, `lang`,
+     `selectKey`, custom `typeHandler`, and arbitrary `#{..., javaType=...}` strictly refused.
+2. **Unified `databaseId` Exact Matching:**
+   - Replace `XmlMapperPreparationProjection`'s `.trim().ifEmpty { null }` / `.isBlank()` logic
+     with `:core`'s canonical `selectDatabaseIdVariant()` exact matching (matching
+     `XmlMapperSourceDiscovery` and stock MyBatis).
+3. **Single Include-Graph Traversal Owner (`:core` `XmlIncludeGraphResolver`):**
+   - Consolidate the ~100 lines of `reachesDynamicCanonical`, `reverseFixedEdgesByCanonical`,
+     `propertyContextIds`, and `MAX_FRAGMENT_VISITS` / `MAX_PROPERTY_WORK` budgets shared between
+     `XmlStatementSourceGraphResolver` and `XmlMapperPreparationProjection` into one pure `:core`
+     implementation, enforcing consistent memoized DAG budgets everywhere.
+
+### 4.3 Slot-Offset Bind Tracking (Permanent Deletion of `PostgreSqlBindMarkerScanner`)
+
+Re-lexing `?` after MyBatis emits `BoundSql` is fundamentally brittle (it caused both
+`standard_conforming_strings` backslash corruption and `FETCH FIRST ? ROWS ONLY` JSONB `?`
+misclassification). Instead, track slots directly inside `:mybatis-sandbox-agent`:
+
+1. Register `SlotTrackingLanguageDriver extends XMLLanguageDriver` as the default driver on the
+   isolated `Configuration` (covering both XML mappers and Java annotation scripts/static SQL).
+2. `SlotTrackingXmlScriptBuilder extends XMLScriptBuilder` delegates to stock
+   `parseDynamicTags(XNode)` for 100% stock `SqlNode` fidelity.
+3. `SlotTrackingDynamicContext extends DynamicContext` overrides `parseParam(String)`: each
+   `#{...}` token delegates to stock `ParameterMappingTokenHandler.handleToken(content)` and emits
+   an unforgeable Private-Use-Area sentinel (`\uE000<index>\uE001`, guaranteed absent from source
+   and input values) instead of `"?"`. Verify in PoC #2 that `ForEachSqlNode$FilteredDynamicContext`
+   and `TrimSqlNode$FilteredDynamicContext` route through the same sentinel hook.
+4. Immediately after `BoundSql` creation, replace each sentinel sequentially with `"?"` and record
+   `bindMarkerOffsets: List<Int>` alongside `sqlWithPlaceholders`, asserting
+   `bindMarkerOffsets.size == orderedBindings.size` and
+   `bindMarkerOffsets.all { sqlWithPlaceholders[it] == '?' }`.
+5. `NativeExecutionPlanMaterializer` substitutes literals purely by `bindMarkerOffsets`, deleting
+   `PostgreSqlBindMarkerScanner` (~140 LOC) and eliminating string/comment/operator lexing bugs
+   across every SQL dialect.
+
+### 4.4 `jdbcType == null` Support & Multi-Dialect Literal Rendering
+
+Under stock MyBatis 3.6.0, ordinary `#{id}` / `#{name}` placeholders leave
+`ParameterMapping.jdbcType == null`; when `runtimeValue != null`, MyBatis resolves the handler via
+`TypeHandlerRegistry.getTypeHandler(runtimeValue.javaClass, null)`.
+
+- **Deterministic Type Resolution:**
+  - `runtimeValue != null`: validate compatibility when explicit `jdbcTypeIdentity` is present;
+    when `jdbcTypeIdentity == null`, resolve deterministically from `(typeHandlerIdentity,
+    mappingJavaTypeIdentity, InputValue)`.
+  - `runtimeValue == null`: use explicit `jdbcTypeIdentity` / `effectiveJdbcTypeIdentity` or
+    `declaredJavaTypeIdentity` for typed `CAST(NULL AS ...)` when known; emit dialect-safe `NULL`
+    when untyped.
+- **Expanded Practical Types:** add full contract/codec/conversion/rendering support for `UUID`,
+  `Instant` / `OffsetDateTime`, `java.util.Date` / `java.sql.Date` / `java.sql.Time` /
+  `java.sql.Timestamp`, `char` / `Character`, and Java `Enum` (captured via `PsiClass.isEnum` as
+  scalar string/constant choices rather than JSON objects).
+
+| Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | SQLite / H2 |
+| --- | --- | --- | --- | --- | --- |
+| **String / Char / Enum** | `CAST(E'...' AS varchar)` (reject NUL / unpaired UTF-16) | Mode-safe string literal (escaped `'`/`\` or safe concat/hex) | `'...'` (`''` escape, `CHR(...)` for control chars) | `N'...'` (`''` escape) | `'...'` (`''` escape) |
+| **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `v` | `v` | `v` | `CAST(v AS smallint/bigint)` or `v` | `v` |
+| **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)` | `v` (finite check) | `v` / `TO_BINARY_DOUBLE` | `CAST(v AS real/float/decimal)` | `v` |
+| **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE`/`FALSE` (`1`/`0` SQLite) |
+| **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | `0xhex` | `X'hex'` |
+| **LocalDate** | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` |
+| **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` |
+| **LocalDateTime / java.util.Date / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `TIMESTAMP '...'` |
+| **Instant / OffsetDateTime** | `TIMESTAMPTZ 'ISO-8601'` | `TIMESTAMP '...'` (UTC) | `TIMESTAMP WITH TIME ZONE '...'` | `CAST('...' AS datetimeoffset)` | `TIMESTAMP '...'` |
+| **UUID** | `CAST('uuid' AS uuid)` | `'uuid'` | `'uuid'` | `CAST('uuid' AS uniqueidentifier)` | `'uuid'` |
+| **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` | `NULL` |
+
+---
+
+## 5. Layer 3 — Coroutine-Based IDE Orchestration & SDK Hardening
+
+1. **Collapse 6 Callback Coordinators into One `MyBatisExecutionService(project, coroutineScope)`:**
+   - Replace `LeapActionContextAdmissionCoordinator` (913 LOC), `LeapExecutionInvocationCoordinator`
+     (216 LOC), `LeapExecutionDeliveryCoordinator` (378 LOC), `LeapExecutionCandidateAdapter` /
+     `Coordinator` (204 LOC), `LeapPreparationSourceSelectionAdapter` (117 LOC), and
+     `LeapProjectXmlMapperExpansionAdapter` (107 LOC) with a single structured-concurrency pipeline
+     (~300 LOC).
+   - Project-scoped `CoroutineScope` automatically cancels in-flight work on project disposal or
+     dynamic plugin unload, removing dozens of manual `isInvocationActive()` checks.
+   - Linear `suspend` sequence: EDT active-editor snapshot → `withBackgroundProgress` + `readAction`
+     source graph & mapper method capture → EDT target picker (if unset) → EDT parameter dialog →
+     `withBackgroundProgress` (`Dispatchers.Default`) sandbox preparation & materialization → EDT
+     SQL preview/approval → EDT final source/target revalidation & native console dispatch.
+2. **IntelliJ Platform SDK & Concurrency Fixes (#631):**
+   - `XmlMapperMethodCaptureAdapter`: remove bare `application.invokeAndWait(synchronize)` (use
+     coroutine-safe `readAndEdtWriteAction` / `edtWriteAction` commit) and handle
+     `DumbService.isDumb(project)` / `IndexNotReadyException` explicitly with a clear user refusal
+     or optional XML-only fallback.
+   - `ContractInputHistoryService`: synchronize all state access and return a deep copy from
+     `getState()` to eliminate `ConcurrentModificationException` during background serialization;
+     align KDoc and UI workspace plain-text warnings (evaluate opt-in `PasswordSafe` if needed).
+   - `MyBatisActionInterceptorActivity`: move VFS/settings pruning onto `withContext(Dispatchers.IO)`
+     with `coroutineContext.ensureActive()` inside the loop.
+3. **Console Ownership & UX Improvements:**
+   - Prefer a dedicated zMyBatis `LightVirtualFile` console (`<mapper> - zMyBatis`) so normal
+     executions never overwrite a user's existing SQL console buffer; retain rollback guards only
+     when the user explicitly selects an existing console.
+   - Upgrade `SqlPreviewDialog` from plain `JBTextArea` to IntelliJ `EditorTextField` with
+     `SqlFileType` syntax highlighting.
+   - Replace exposed internal stage chains (`invocation-failed:delivery-failed:...`) in user dialogs
+     with concise cause + actionable remediation messages (keeping stage codes in redacted IDE logs).
+
+---
+
+## 6. Disposition & Reconciliation Plan for Existing Issues (#627, #629–#632, #593, #561) and PR #628
+
+Existing open issues and PR #628 are **not** abandoned or closed prematurely. Each item maps to a
+concrete v2 phase PR with clear ownership and closing conditions:
+
+| Item | Current State | v2 Target Owner | Disposition & Reconciliation Plan |
+| --- | --- | --- | --- |
+| **#627 / PR #628** (`fix/627-mapper-local-include-refid`) | Open PR (15+ review rounds; uncommitted working tree in `.worktrees/pr-628` breaks 5 `P2CallerAuthorityParityTest` tests; 3 open CodeRabbit findings on multi-root `${}`, `<bind name="value">`, `<foreach>` bind merge) | **PR 2** (shared `XmlIncludeGraphResolver`) & **PR 3** (contract simplification) | **Recommend superseding PR #628 rather than investing further review rounds in the `BranchState` abstract interpreter.** Preserve and port only the durable #627 assets: `StaticXmlInclude` budget constants, mapper-local parameterized nested-include graph resolution, and #627 parity/negative tests. Discard the `BranchState` 6-variant lattice and `\u0000` widening sentinel commits. Keep #627 open until PR 2 + PR 3 merge and verify all #627 acceptance criteria against the stock MyBatis oracle. *(Do not close PR #628 until the replacement PRs land or the maintainer explicitly archives it.)* |
+| **#629** (`security(mybatis): close OGNL safety admission bypasses and Java annotation classloader/typeHandler gaps`) | Open (`type:security`) | **PR 1** (`feat/v2-sandbox-agent-and-security`) | **Expanded and closed by PR 1.** Covers all three originally filed findings (mixed-content DOM `${...}` bypass, dynamic `ASTProperty` / projection AST bypass, Java annotation classloader hardening & `GenericTokenParser` `#{}` option scanning) **plus** the two additional findings discovered during the full audit: runtime `OgnlRuntime` `MethodAccessor`/`PropertyAccessor` lockdown and eliminating cross-loader `MapperMethod.ParamMap` leakage. |
+| **#630** (`fix(materialization): fix PostgreSQL standard_conforming_strings escaping and JSONB ? disambiguation`) | Open (`type:bug`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Resolved at the root and closed by PR 2.** Instead of patching `PostgreSqlBindMarkerScanner`'s state machine and keyword list, PR 2 deletes the `?` re-lexer entirely and replaces it with sandbox `SlotTrackingDynamicContext` offsets. All #630 regression cases (`'C:\', #{id}`, `'a\', #{id}, 'b?c', E'x\'y'`, `FETCH FIRST ? ROWS ONLY`, `INTERVAL ? DAY`) remain mandatory tests. |
+| **#631** (`fix(ide): harden IntelliJ SDK threading, Dumb Mode handling, history concurrency, and databaseId matching`) | Open (`type:bug`, `type:maintenance`) | **PR 2** (`databaseId`) & **PR 4** (IDE threading/history/startup) | **Split cleanly across PR 2 and PR 4; closed by PR 4.** Item #4 (`databaseId` exact-match alignment in `XmlMapperPreparationProjection`) lands with XML projection canonicalization in PR 2. Items #1–#3 (`XmlMapperMethodCaptureAdapter` Dumb Mode & commit safety, `ContractInputHistoryService` thread safety, `MyBatisActionInterceptorActivity` `Dispatchers.IO` + `ensureActive()`) land in PR 4 alongside the coroutine pipeline cutover. |
+| **#632** (`refactor(mybatis): deduplicate include traversal, reuse static OGNL parser classloader, and remove dead code`) | Open (`type:task`, `type:maintenance`) | **PR 1**, **PR 2**, **PR 3** | **Delivered across PR 1–3; closed by PR 3.** Static OGNL parser classloader reuse + AST root extractor land in PR 1; shared `:core` `XmlIncludeGraphResolver` & consistent DAG budgets land in PR 2; dead-code removal (`JavaAnnotationParameterContractFactory`, `IsolatedDynamicMyBatisPreparation.prepare`) lands in PR 3. |
+| **#593** (`refactor(execution): simplify parameter type validation and delegate semantics to stock MyBatis`) | Open (`type:task`, `type:maintenance`) | **PR 2** & **PR 3** | **Directly satisfied by PR 2–3.** Removing artificial `jdbcType != null` restrictions, normalizing DTO `parameterType`, and delegating runtime `${}` / dynamic semantics to sandboxed stock MyBatis fulfill #593's simplification goal. |
+| **#561** (`release(v1.0.0): human smoke and publication readiness`) | Open (`type:task`) | **PR 5** | Remains the final release gate after PR 1–5 pass exact-HEAD CI, Plugin Verifier (IDEA & DataGrip 2026.3.0.1), Starter/Driver E2E, and human smoke on the packaged candidate ZIP. |
+
+---
+
+## 7. Phased PR Execution Roadmap & Pre-PR-1 PoC Gate
+
+Per [AGENTS.md](../AGENTS.md) and [EG-AI-001](engineering/agent-execution-policy.md), activate **one
+bounded work unit at a time**—do not pre-create all phase PRs. Every phase PR must keep `main`
+releasable and satisfy native CI (`Merge Gate`).
+
+### 7.1 Pre-PR-1 Technical PoC Gate (Mandatory Before Coding PR 1)
+
+Before opening PR 1, run three focused JVM/build verification probes against bundled stock MyBatis
+`3.6.0` and IntelliJ Platform `2026.3.0.1`:
+
+1. **PoC #1 — `OgnlRuntime` Runtime Lockdown vs. `DynamicContext` Init Order:**
+   - Verify that initializing `DynamicContext` first and then installing `DenyAllMethodAccessor`
+     on `Object.class`, `DenyAllPropertyAccessor` on reflective/runtime classes, and
+     `GuardedPropertyAccessor` on default object/collection accessors allows 100% of standard
+     MyBatis dynamic expressions (`a != null`, `list.size > 0`, `map['k']`, `a + b`, `foreach`,
+     `bind`, `choose`) while throwing `SecurityException` on `x['cl'+'ass']['name']`,
+     `@java.lang.Runtime@getRuntime()`, and arbitrary method calls.
+2. **PoC #2 — `SlotTrackingDynamicContext` Coverage Across Nested Dynamic Tags:**
+   - Verify against stock MyBatis `3.6.0` bytecode and live execution that
+     `ForEachSqlNode$FilteredDynamicContext`, `TrimSqlNode$FilteredDynamicContext` (`<where>`,
+     `<set>`, `<trim>`), `<bind>`, and `<include>` route every `#{...}` through the sentinel hook
+     (or document the exact subclass override needed if any inner `FilteredDynamicContext` uses a
+     separate `GenericTokenParser`), asserting `bindMarkerOffsets.size == orderedBindings.size`.
+3. **PoC #3 — `:mybatis-sandbox-agent` Packaging & Plugin Verifier Resolution:**
+   - Confirm that the compiled `:mybatis-sandbox-agent` JAR is packaged cleanly by `buildPlugin` /
+     `prepareSandbox`, resolved deterministically via a local-only artifact locator (matching
+     `MyBatisRuntimeArtifact`'s fail-closed rules), never leaks into the parent classloader, and
+     passes IntelliJ Plugin Verifier on both IDEA Ultimate and DataGrip `2026.3.0.1`.
+
+### 7.2 PR-by-PR Sequence
+
+| Phase | Branch / PR | Linked Issues | Scope & Deliverables | Exit Gate |
+| --- | --- | --- | --- | --- |
+| **PR 0 (Decision)** | `fix/627-mapper-local-include-refid` (PR #628) | #627 | Decide whether to leave PR #628 paused until PR 2–3 supersede it (recommended) or perform a minimal local recovery first. Local `.worktrees/pr-628` uncommitted edits must not leak into `main`. | Maintainer decision recorded |
+| **PR 1** | `feat/v2-sandbox-agent-and-security` | Closes #629; advances #632 | Add `:mybatis-sandbox-agent`; enforce Layer 1 (full DOM text/CDATA + `GenericTokenParser` + hardened AST + reusable `StaticOgnlAstParser`) and Layer 2 (`OgnlRuntime` lockdown + `Resources` hardening + in-sandbox `ParamMap`); unify XML & Java annotation isolation. | PoC #1–#3 pass; all #629 adversarial tests pass; `:core:test` + `:mybatis-engine:test` green |
+| **PR 2** | `feat/v2-slot-tracking-and-multi-dialect` | Closes #630; advances #627, #631, #632, #593 | Implement `SlotTrackingLanguageDriver` / `bindMarkerOffsets`; delete `PostgreSqlBindMarkerScanner`; introduce `SqlDialect` + `SqlDialectLiteralRenderer` (PostgreSQL, MySQL/MariaDB, Oracle, MSSQL, SQLite/H2); support `jdbcType == null`, `UUID`, `Instant`/`OffsetDateTime`, `Date`/`sql.*`, `Char`, `Enum`; normalize DTO `parameterType`; align `databaseId` exact match; unify `:core` `XmlIncludeGraphResolver`. | All #630 regressions + `jdbcType=null` + DTO `parameterType` + 5-dialect unit tests + PostgreSQL Starter E2E green |
+| **PR 3** | `refactor/v2-contract-simplification` | Closes #627, #632, #593 | Delete `BranchState` 6-variant abstract interpreter; replace with ~180 LOC conservative linear scanner + AST multi-root attribution + `<bind name="value">` guard + `<foreach>` non-merge + runtime `${...}` observation gate; delete dead code (`JavaAnnotationParameterContractFactory`, `IsolatedDynamicMyBatisPreparation.prepare`); port #627 nested include tests. | Updated `P2CallerAuthorityParityTest` + #627 oracle parity + full `:core` / `:mybatis-engine` test suites green |
+| **PR 4** | `refactor/v2-coroutine-ide-pipeline` | Closes #631 | Collapse 6 `Leap*Coordinator` classes into `MyBatisExecutionService(project, coroutineScope)`; fix `XmlMapperMethodCaptureAdapter` Dumb Mode & document commit, `ContractInputHistoryService` thread safety, `MyBatisActionInterceptorActivity` `Dispatchers.IO` + `ensureActive()`; prefer dedicated zMyBatis console; upgrade `SqlPreviewDialog` to `EditorTextField` + actionable failure dialogs. | Light IDE tests + Plugin Verifier (IDEA & DataGrip 2026.3.0.1) + full Starter/Driver E2E green |
+| **PR 5** | `docs/v2-architecture-and-release-gate` | Advances #561 | Reconcile `docs/mybatis-compatibility-architecture.md`, `docs/product-contract.md`, `docs/leap-architecture.md`, `README.md`, and `samples/` (add real-world `#{id}` without `jdbcType`, DTO `parameterType`, and multi-dialect fixtures). | Full CI + exact-candidate ZIP human smoke for v1.0.0 |
+
+---
+
+## 8. Non-Negotiable Invariants Preserved Across All Phases
+
+The v2 redesign **must not weaken** any of the following repository contracts:
+
+1. **Authoritative unsaved editor content:** execution always reads the active editor `Document` snapshot, never silently falls back to disk, and never auto-saves user files.
+2. **Stock MyBatis semantic authority:** zMyBatis never reimplements a second OGNL evaluator or dynamic-SQL grammar.
+3. **Strict `#{}` vs. `${}` separation:** raw interpolation always remains explicitly classified, non-retainable in input history, and subject to mandatory confirmation; mutations (`INSERT`/`UPDATE`/`DELETE`) always require final-artifact confirmation.
+4. **Target identity safety:** v3 persistence keeps stable datasource UUID + explicit named schema; wrong-target execution remains strictly worse than refusal; pre-dispatch revalidation remains mandatory.
+5. **Privacy & redacted diagnostics:** `SensitiveLoggingContractTest` remains enforced—normal logs never emit parameter values, raw `${}` text, materialized SQL, credentials, or source/target display identities.
+6. **Host & verification independence:** IntelliJ IDEA Ultimate `2026.3.0.1` and DataGrip `2026.3.0.1` remain independently verified via Plugin Verifier and Starter/Driver E2E; no `@Internal`/`@Experimental` editor-open APIs or legacy evaluator fallbacks may be reintroduced.
