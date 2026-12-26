@@ -13,7 +13,11 @@ class StarterDatabaseE2EIsolationContractTest {
         val build = source("build.gradle.kts")
         val catalog = source("gradle/libs.versions.toml")
         val declarations = build.lineSequence().map(String::trim).toList()
-        val moduleBuilds = listOf(source("core/build.gradle.kts"), source("mybatis-engine/build.gradle.kts"))
+        val moduleBuilds = listOf(
+            source("core/build.gradle.kts"),
+            source("mybatis-sandbox-agent/build.gradle.kts"),
+            source("mybatis-engine/build.gradle.kts"),
+        )
 
         assertTrue(
             "pgJDBC must retain its canonical module identity and a catalog-owned version",

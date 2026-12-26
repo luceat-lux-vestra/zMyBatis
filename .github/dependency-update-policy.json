@@ -39,6 +39,7 @@
         ".github/workflows/java-lts.yml",
         "build.gradle.kts",
         "core/build.gradle.kts",
+        "mybatis-sandbox-agent/build.gradle.kts",
         "mybatis-engine/build.gradle.kts",
         "samples/manual-release-validation/pom.xml",
         "samples/manual-release-validation/scripts/fixture.sh"
