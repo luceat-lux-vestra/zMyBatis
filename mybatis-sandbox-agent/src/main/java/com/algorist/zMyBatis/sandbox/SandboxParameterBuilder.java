@@ -23,6 +23,7 @@ final class SandboxParameterBuilder {
     static final String KIND_SINGLE = "SINGLE";
     static final String KIND_MULTI = "MULTI";
     static final String DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__";
+    static final String NESTED_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__";
 
     private static final ClassLoader PLATFORM_LOADER = ClassLoader.getPlatformClassLoader();
 
@@ -68,9 +69,11 @@ final class SandboxParameterBuilder {
             return null;
         }
         if (value instanceof AbstractMap.SimpleImmutableEntry<?, ?> envelope
-                && DTO_ENVELOPE_MARKER.equals(envelope.getKey())
+                && (DTO_ENVELOPE_MARKER.equals(envelope.getKey())
+                    || NESTED_DTO_ENVELOPE_MARKER.equals(envelope.getKey()))
                 && envelope.getValue() instanceof Map<?, ?> rawDto) {
-            SandboxDtoMap dto = new SandboxDtoMap(rawDto.size());
+            boolean ambiguousNested = NESTED_DTO_ENVELOPE_MARKER.equals(envelope.getKey());
+            SandboxDtoMap dto = new SandboxDtoMap(rawDto.size(), ambiguousNested);
             for (Map.Entry<?, ?> entry : rawDto.entrySet()) {
                 if (!(entry.getKey() instanceof String key)) {
                     throw new IllegalArgumentException("mybatis-sandbox-dto-key-not-string");

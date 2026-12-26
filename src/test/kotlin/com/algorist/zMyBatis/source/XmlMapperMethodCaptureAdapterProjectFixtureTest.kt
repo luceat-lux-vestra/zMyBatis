@@ -622,6 +622,36 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
     }
 
+    fun testCompiledJarAndJdkEnumParametersCaptureWithoutBinarySnapshotFailure() {
+        myFixture.addFileToProject(
+            "fixture/CompiledEnumMapper.java",
+            """
+            package fixture;
+
+            import java.time.DayOfWeek;
+            import org.apache.ibatis.annotations.Param;
+            import org.apache.ibatis.mapping.SqlCommandType;
+
+            interface CompiledEnumMapper {
+                Object find(@Param("dow") DayOfWeek dow, @Param("cmd") SqlCommandType cmd);
+            }
+            """.trimIndent(),
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+
+        val stmtId = statementId("fixture.CompiledEnumMapper", "find")
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, stmtId))
+        assertEquals(2, capture.parameters.size)
+        assertEquals("java.time.DayOfWeek", capture.parameters[0].typeIdentity.value)
+        assertTrue(capture.parameters[0].enumMetadata?.constantNames?.contains("MONDAY") == true)
+        assertEquals("org.apache.ibatis.mapping.SqlCommandType", capture.parameters[1].typeIdentity.value)
+        assertTrue(capture.parameters[1].enumMetadata?.constantNames?.contains("SELECT") == true)
+        assertTrue(
+            "Compiled library/JDK enums must not enter additionalSourceSnapshots",
+            capture.additionalSourceSnapshots.isEmpty(),
+        )
+    }
+
     private fun statementId(namespace: String, methodName: String) = XmlStatementId(
         SourceFileId("vfs:/fixture/Mapper.xml"),
         namespace,

@@ -37,6 +37,11 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
     private static final Field VAR_DECL_EXPR_FIELD = declaredField(VarDeclSqlNode.class, "expression");
     private static final Field FOREACH_COLLECTION_FIELD =
         declaredField(ForEachSqlNode.class, "collectionExpression");
+    private static final Field FOREACH_NULLABLE_FIELD = declaredField(ForEachSqlNode.class, "nullable");
+    private static final Field FOREACH_CONTENTS_FIELD = declaredField(ForEachSqlNode.class, "contents");
+    private static final Field FOREACH_OPEN_FIELD = declaredField(ForEachSqlNode.class, "open");
+    private static final Field FOREACH_CLOSE_FIELD = declaredField(ForEachSqlNode.class, "close");
+    private static final Field FOREACH_SEPARATOR_FIELD = declaredField(ForEachSqlNode.class, "separator");
     private static final Field FOREACH_ITEM_FIELD = declaredField(ForEachSqlNode.class, "item");
     private static final Field FOREACH_INDEX_FIELD = declaredField(ForEachSqlNode.class, "index");
     private static final Field CONTEXT_PARAM_OBJECT_FIELD = declaredField(DynamicContext.class, "parameterObject");
@@ -75,10 +80,32 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                 wrapped.add(new SlotTrackingVarDeclSqlNode(varNode, name, expression, tracker));
             } else if (child instanceof ForEachSqlNode forEachNode) {
                 String collection = (String) readField(FOREACH_COLLECTION_FIELD, forEachNode);
+                Boolean nullable = (Boolean) readField(FOREACH_NULLABLE_FIELD, forEachNode);
+                SqlNode contents = (SqlNode) readField(FOREACH_CONTENTS_FIELD, forEachNode);
+                String open = (String) readField(FOREACH_OPEN_FIELD, forEachNode);
+                String close = (String) readField(FOREACH_CLOSE_FIELD, forEachNode);
+                String separator = (String) readField(FOREACH_SEPARATOR_FIELD, forEachNode);
                 String item = (String) readField(FOREACH_ITEM_FIELD, forEachNode);
                 String index = (String) readField(FOREACH_INDEX_FIELD, forEachNode);
+                SqlNode iterationBody = new SlotTrackingForEachIterationNode(
+                    contents,
+                    collection,
+                    item,
+                    index,
+                    tracker
+                );
                 wrapped.add(
-                    new SlotTrackingForEachSqlNode(forEachNode, collection, item, index, tracker)
+                    new ForEachSqlNode(
+                        configuration,
+                        iterationBody,
+                        collection,
+                        nullable,
+                        index,
+                        item,
+                        open,
+                        close,
+                        separator
+                    )
                 );
             } else if (child instanceof TrimSqlNode trimNode) {
                 wrapped.add(new SlotTrackingScopedSqlNode(trimNode, tracker));
@@ -187,20 +214,27 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         }
     }
 
-    private static final class SlotTrackingForEachSqlNode implements SqlNode {
-        private final ForEachSqlNode delegate;
+    /**
+     * Wraps a {@link ForEachSqlNode}'s body so every iteration gets its own lexical local-origin
+     * scope matching MyBatis's per-iteration {@code PrefixedContext} copy of {@code bindings}.
+     * Resets {@code index}, {@code item}, and any body {@code <bind>} declarations on each
+     * iteration so an earlier iteration's constant bind cannot mask a later iteration's item or
+     * accumulate quadratically across iterations.
+     */
+    private static final class SlotTrackingForEachIterationNode implements SqlNode {
+        private final SqlNode contents;
         private final String collectionExpression;
         private final String item;
         private final String index;
         private final SlotTrackingSession.SlotTracker tracker;
 
-        SlotTrackingForEachSqlNode(
-                ForEachSqlNode delegate,
+        SlotTrackingForEachIterationNode(
+                SqlNode contents,
                 String collectionExpression,
                 String item,
                 String index,
                 SlotTrackingSession.SlotTracker tracker) {
-            this.delegate = delegate;
+            this.contents = contents;
             this.collectionExpression = collectionExpression;
             this.item = item;
             this.index = index;
@@ -211,13 +245,13 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         public boolean apply(DynamicContext context) {
             tracker.pushScope();
             try {
-                if (item != null && !item.isEmpty()) {
-                    tracker.recordLocal(item, collectionExpression);
-                }
                 if (index != null && !index.isEmpty()) {
                     tracker.recordLocal(index, collectionExpression);
                 }
-                return delegate.apply(context);
+                if (item != null && !item.isEmpty()) {
+                    tracker.recordLocal(item, collectionExpression);
+                }
+                return contents.apply(context);
             } finally {
                 tracker.popScope();
             }

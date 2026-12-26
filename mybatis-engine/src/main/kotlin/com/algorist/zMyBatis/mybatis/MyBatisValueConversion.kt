@@ -50,6 +50,7 @@ internal object MyBatisValueConversion {
     }
 
     internal const val SANDBOX_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__"
+    internal const val SANDBOX_NESTED_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__"
 
     fun invocationRuntimeValue(
         value: InputValue,
@@ -322,16 +323,22 @@ internal object MyBatisValueConversion {
                 else -> typeMismatch()
             }
             is InputValue.ObjectValue -> {
-                val map = value.entries.mapValuesTo(linkedMapOf()) { toUntypedRuntimeValue(it.value, tagDtoObjects) }
+                val map = value.entries.mapValuesTo(linkedMapOf()) {
+                    toUntypedRuntimeValue(it.value, tagNestedDtoObjects = tagDtoObjects)
+                }
                 RuntimeValueResult.Ready(
                     if (tagDtoObjects) AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, map) else map,
                 )
             }
             is InputValue.MapValue -> RuntimeValueResult.Ready(
-                value.entries.mapValuesTo(linkedMapOf()) { toUntypedRuntimeValue(it.value, tagDtoObjects) },
+                value.entries.mapValuesTo(linkedMapOf()) {
+                    toUntypedRuntimeValue(it.value, tagNestedDtoObjects = false)
+                },
             )
             is InputValue.ListValue -> RuntimeValueResult.Ready(
-                value.elements.mapTo(ArrayList(value.elements.size)) { toUntypedRuntimeValue(it, tagDtoObjects) },
+                value.elements.mapTo(ArrayList(value.elements.size)) {
+                    toUntypedRuntimeValue(it, tagNestedDtoObjects = tagDtoObjects)
+                },
             )
             is InputValue.ArrayValue -> arrayRuntimeValue(value, rawTypeName, tagDtoObjects)
         }
@@ -537,7 +544,7 @@ internal object MyBatisValueConversion {
 
     private fun toUntypedRuntimeValue(
         value: InputValue,
-        tagDtoObjects: Boolean = false,
+        tagNestedDtoObjects: Boolean = false,
     ): Any? = when (value) {
         InputValue.NullValue -> null
         is InputValue.Text -> value.value
@@ -552,12 +559,24 @@ internal object MyBatisValueConversion {
         is InputValue.OffsetDateTimeValue -> value.value
         is InputValue.UuidValue -> value.value
         is InputValue.ObjectValue -> {
-            val map = value.entries.mapValuesTo(linkedMapOf()) { toUntypedRuntimeValue(it.value, tagDtoObjects) }
-            if (tagDtoObjects) AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, map) else map
+            val map = value.entries.mapValuesTo(linkedMapOf()) {
+                toUntypedRuntimeValue(it.value, tagNestedDtoObjects)
+            }
+            if (tagNestedDtoObjects) {
+                AbstractMap.SimpleImmutableEntry(SANDBOX_NESTED_DTO_ENVELOPE_MARKER, map)
+            } else {
+                map
+            }
         }
-        is InputValue.MapValue -> value.entries.mapValuesTo(linkedMapOf()) { toUntypedRuntimeValue(it.value, tagDtoObjects) }
-        is InputValue.ListValue -> value.elements.mapTo(ArrayList(value.elements.size)) { toUntypedRuntimeValue(it, tagDtoObjects) }
-        is InputValue.ArrayValue -> value.elements.map { toUntypedRuntimeValue(it, tagDtoObjects) }.toTypedArray()
+        is InputValue.MapValue -> value.entries.mapValuesTo(linkedMapOf()) {
+            toUntypedRuntimeValue(it.value, tagNestedDtoObjects = false)
+        }
+        is InputValue.ListValue -> value.elements.mapTo(ArrayList(value.elements.size)) {
+            toUntypedRuntimeValue(it, tagNestedDtoObjects)
+        }
+        is InputValue.ArrayValue -> value.elements.map {
+            toUntypedRuntimeValue(it, tagNestedDtoObjects)
+        }.toTypedArray()
     }
 
     private fun typeMismatch() = RuntimeValueResult.Failed(

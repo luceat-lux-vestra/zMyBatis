@@ -24,6 +24,7 @@ import com.intellij.psi.PsiArrayInitializerMemberValue
 import com.intellij.psi.PsiArrayType
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
+import com.intellij.psi.PsiCompiledElement
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiEnumConstant
@@ -381,7 +382,7 @@ object JavaAnnotationSourceCaptureAdapter {
         val initialClass = (type as? PsiClassType)?.resolve() ?: return EnumResolution.None
         if (!initialClass.isEnum) return EnumResolution.None
 
-        val enumClass = if (initialClass.containingFile is PsiJavaFile) {
+        val enumClass = if (isEditableJavaSourceEnum(initialClass)) {
             when (val synced = state.authoritativeEnumClass(initialClass)) {
                 is EnumClassResolution.Resolved -> synced.enumClass
                 is EnumClassResolution.Failed -> return EnumResolution.Failed(synced.failure)
@@ -400,6 +401,14 @@ object JavaAnnotationSourceCaptureAdapter {
                 overridesToString = enumOverridesToString(enumClass),
             ),
         )
+    }
+
+    internal fun isEditableJavaSourceEnum(psiClass: PsiClass): Boolean {
+        if (psiClass is PsiCompiledElement) return false
+        val file = psiClass.containingFile as? PsiJavaFile ?: return false
+        if (file is PsiCompiledElement) return false
+        val vf = file.virtualFile ?: return false
+        return !vf.fileType.isBinary
     }
 
     internal fun enumOverridesToString(psiClass: PsiClass): Boolean {

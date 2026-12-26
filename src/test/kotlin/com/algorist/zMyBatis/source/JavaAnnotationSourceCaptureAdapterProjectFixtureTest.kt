@@ -514,12 +514,19 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
             """
             package fixture;
 
+            import java.time.DayOfWeek;
             import org.apache.ibatis.annotations.Param;
             import org.apache.ibatis.annotations.Select;
+            import org.apache.ibatis.mapping.SqlCommandType;
 
             interface EnumMapper {
-                @Select("SELECT * FROM orders WHERE status = #{status} AND custom = #{custom}")
-                Object findByStatus(@Param("status") OrderStatus status, @Param("custom") CustomToStringStatus custom);
+                @Select("SELECT * FROM orders WHERE status = #{status} AND custom = #{custom} AND dow = #{dow} AND cmd = #{cmd}")
+                Object findByStatus(
+                    @Param("status") OrderStatus status,
+                    @Param("custom") CustomToStringStatus custom,
+                    @Param("dow") DayOfWeek dow,
+                    @Param("cmd") SqlCommandType cmd
+                );
             }
             """.trimIndent(),
         )
@@ -528,10 +535,23 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
         val first = capture.parameters[0]
         val second = capture.parameters[1]
+        val third = capture.parameters[2]
+        val fourth = capture.parameters[3]
         assertEquals("fixture.OrderStatus", first.typeIdentity.value)
         assertEquals(JavaEnumMetadata(listOf("OPEN", "PENDING", "CLOSED"), overridesToString = false), first.enumMetadata)
         assertEquals("fixture.CustomToStringStatus", second.typeIdentity.value)
         assertEquals(JavaEnumMetadata(listOf("OPEN"), overridesToString = true), second.enumMetadata)
+        assertEquals("java.time.DayOfWeek", third.typeIdentity.value)
+        assertEquals(
+            JavaEnumMetadata(
+                listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"),
+                overridesToString = false,
+            ),
+            third.enumMetadata,
+        )
+        assertEquals("org.apache.ibatis.mapping.SqlCommandType", fourth.typeIdentity.value)
+        assertTrue(fourth.enumMetadata?.constantNames?.contains("SELECT") == true)
+        assertEquals(false, fourth.enumMetadata?.overridesToString)
         assertEquals(2, capture.additionalAuthoritySnapshots.size)
 
         // Freshness check: editing OrderStatus.java invalidates the captured enum authority snapshot

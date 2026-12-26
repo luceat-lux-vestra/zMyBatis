@@ -191,6 +191,7 @@ object XmlMapperMethodCaptureAdapter {
         for (parameter in method.parameterList.parameters) {
             val resolved = (parameter.type as? PsiClassType)?.resolve() ?: continue
             if (!resolved.isEnum) continue
+            if (!JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(resolved)) continue
             val enumJavaFile = resolved.containingFile as? PsiJavaFile ?: continue
             val enumVf = enumJavaFile.virtualFile ?: continue
             if (enumVf != mapperVirtualFile) {
@@ -401,8 +402,8 @@ object XmlMapperMethodCaptureAdapter {
         if (!psiClass.isEnum) return EnumCaptureResult.None
 
         var additionalSnapshot: SourceSnapshot? = null
-        val enumJavaFile = psiClass.containingFile as? PsiJavaFile
-        if (enumJavaFile != null) {
+        if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(psiClass)) {
+            val enumJavaFile = psiClass.containingFile as PsiJavaFile
             val enumVf = enumJavaFile.virtualFile
                 ?: return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
             if (enumVf == mapperVirtualFile) {

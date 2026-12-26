@@ -39,6 +39,14 @@ public final class OgnlSandboxGuard {
         "protectionDomain"
     );
 
+    private static final Set<String> AMBIGUOUS_MAP_PSEUDO_PROPERTIES = Set.of(
+        "size",
+        "keys",
+        "keySet",
+        "values",
+        "isEmpty"
+    );
+
     private static final Class<?>[] METHOD_LOCKED_TYPES = new Class<?>[] {
         Object.class,
         Object[].class,
@@ -240,11 +248,21 @@ public final class OgnlSandboxGuard {
             }
         }
 
-        // DTO objects use field-lookup semantics rather than Map pseudo-properties (size/keys/keySet/values/isEmpty).
+        // Top-level DTO objects use field-lookup semantics rather than Map pseudo-properties.
+        // Nested untyped objects inside a DTO fail closed on the five Map pseudo-property names
+        // because they may represent either a nested DTO field or a genuine Map property.
         PropertyAccessor dtoAccessor = new PropertyAccessor() {
             @Override
             public Object getProperty(OgnlContext context, Object target, Object name) {
-                return ((SandboxDtoMap) target).get(name);
+                SandboxDtoMap dto = (SandboxDtoMap) target;
+                if (dto.isAmbiguousNested()
+                        && name != null
+                        && AMBIGUOUS_MAP_PSEUDO_PROPERTIES.contains(String.valueOf(name))) {
+                    throw new SecurityException(
+                        "OGNL ambiguous nested DTO/Map pseudo-property access denied: " + name
+                    );
+                }
+                return dto.get(name);
             }
 
             @Override

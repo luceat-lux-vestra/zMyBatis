@@ -7,18 +7,28 @@ import java.util.LinkedHashMap;
  *
  * <p>Implements {@link java.util.Map} so MyBatis {@code MetaObject} and {@code DynamicContext}
  * resolve property paths without loading application DTO classes, while {@link OgnlSandboxGuard}
- * registers a dedicated OGNL {@code PropertyAccessor} on this class so properties named
- * {@code size}, {@code keys}, {@code keySet}, {@code values}, and {@code isEmpty} read the DTO's
- * own fields instead of {@code MapPropertyAccessor} pseudo-properties.
+ * registers a dedicated OGNL {@code PropertyAccessor} on this class:
+ * <ul>
+ *   <li>Top-level DTOs ({@code ambiguousNested == false}) are authoritatively known to be DTOs, so
+ *       {@code size}, {@code keys}, {@code keySet}, {@code values}, and {@code isEmpty} read the
+ *       DTO's own fields instead of {@code MapPropertyAccessor} pseudo-properties.</li>
+ *   <li>Nested objects inside a DTO ({@code ambiguousNested == true}) may be either nested DTOs or
+ *       genuine {@link java.util.Map} fields whose Java field type is not loaded in the sandbox;
+ *       normal field/key lookups proceed identically via {@code get(name)}, while the five
+ *       ambiguous {@code MapPropertyAccessor} pseudo-properties fail closed rather than silently
+ *       producing wrong SQL.</li>
+ * </ul>
  */
 final class SandboxDtoMap extends LinkedHashMap<String, Object> {
     private static final long serialVersionUID = 1L;
+    private final boolean ambiguousNested;
 
-    SandboxDtoMap() {
-        super();
+    SandboxDtoMap(int initialCapacity, boolean ambiguousNested) {
+        super(initialCapacity);
+        this.ambiguousNested = ambiguousNested;
     }
 
-    SandboxDtoMap(int initialCapacity) {
-        super(initialCapacity);
+    boolean isAmbiguousNested() {
+        return ambiguousNested;
     }
 }

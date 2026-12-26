@@ -255,16 +255,17 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
     fun testDtoPreservesFieldSemanticsDistinctFromMapPseudoProperties() {
         val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
 
-        // Nested DTO with properties named size, isEmpty, keys, keySet, values must read DTO fields
+        // Top-level DTO with properties named size, isEmpty, keys, keySet, values reads DTO fields
         val dtoSource = xmlSource(
             body = """
                 <select id="find" parameterType="com.acme.Query">
                     SELECT 1
-                    <if test="criteria.size > 0">WHERE 1 = 0</if>
-                    <if test="criteria.isEmpty == 'custom-empty'">, 'dto-isEmpty'</if>
-                    <if test="criteria.keys == 'k1'">, 'dto-keys'</if>
-                    <if test="criteria.keySet == 'ks1'">, 'dto-keySet'</if>
-                    <if test="criteria.values == 'v1'">, 'dto-values'</if>
+                    <if test="size > 0">WHERE 1 = 0</if>
+                    <if test="isEmpty == 'custom-empty'">, 'dto-isEmpty'</if>
+                    <if test="keys == 'k1'">, 'dto-keys'</if>
+                    <if test="keySet == 'ks1'">, 'dto-keySet'</if>
+                    <if test="values == 'v1'">, 'dto-values'</if>
+                    <if test="nested.status == 'OPEN'">, 'nested-field'</if>
                 </select>
             """.trimIndent(),
             parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
@@ -272,22 +273,48 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val dtoContract = MyBatisInvocationContractFactory.build(dtoSource)
         val dtoInput = InputValue.ObjectValue(
             mapOf(
-                "criteria" to InputValue.ObjectValue(
-                    mapOf(
-                        "size" to InputValue.IntegerValue(BigInteger.ZERO),
-                        "isEmpty" to InputValue.Text("custom-empty"),
-                        "keys" to InputValue.Text("k1"),
-                        "keySet" to InputValue.Text("ks1"),
-                        "values" to InputValue.Text("v1"),
-                    ),
-                ),
+                "size" to InputValue.IntegerValue(BigInteger.ZERO),
+                "isEmpty" to InputValue.Text("custom-empty"),
+                "keys" to InputValue.Text("k1"),
+                "keySet" to InputValue.Text("ks1"),
+                "values" to InputValue.Text("v1"),
+                "nested" to InputValue.ObjectValue(mapOf("status" to InputValue.Text("OPEN"))),
             ),
         )
         val dtoEnv = environment(dtoContract, listOf(dtoContract.requirements.single().id to dtoInput))
         val dtoPrepared = prepareXml(dtoSource, dtoContract, dtoEnv, pgTarget.effectiveDatabaseId)
         assertEquals(
-            "SELECT 1 , 'dto-isEmpty' , 'dto-keys' , 'dto-keySet' , 'dto-values'",
+            "SELECT 1 , 'dto-isEmpty' , 'dto-keys' , 'dto-keySet' , 'dto-values' , 'nested-field'",
             normalize(dtoPrepared.sqlWithPlaceholders),
+        )
+
+        // Nested untyped object inside a DTO fails closed on ambiguous Map pseudo-properties (e.g. filters.size)
+        val ambiguousNestedSource = xmlSource(
+            body = """
+                <select id="find" parameterType="com.acme.Query">
+                    SELECT 1
+                    <if test="filters.size > 0">WHERE 1 = 1</if>
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+        )
+        val ambiguousContract = MyBatisInvocationContractFactory.build(ambiguousNestedSource)
+        val ambiguousInput = InputValue.ObjectValue(
+            mapOf("filters" to InputValue.ObjectValue(mapOf("owner" to InputValue.IntegerValue(BigInteger.valueOf(42))))),
+        )
+        val ambiguousEnv = environment(ambiguousContract, listOf(ambiguousContract.requirements.single().id to ambiguousInput))
+        val ambiguousReq = (
+            MyBatisPreparationRequest.create(ambiguousNestedSource, ambiguousContract, ambiguousEnv, pgTarget.effectiveDatabaseId)
+                as PreparationRequestResult.Ready
+            ).request
+        val ambiguousResult = XmlMapperPreparationEngine.prepare(ambiguousReq)
+        assertTrue(
+            "Expected ambiguous nested DTO/Map pseudo-property access to fail closed, got $ambiguousResult",
+            ambiguousResult is PreparationResult.Failed,
+        )
+        assertEquals(
+            PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+            (ambiguousResult as PreparationResult.Failed).failure.kind,
         )
 
         // Genuine java.util.Map retains standard OGNL MapPropertyAccessor pseudo-properties
@@ -373,6 +400,50 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val derivedResult = XmlMapperPreparationEngine.prepare(derivedReq)
         assertTrue("Expected caller-derived bind raw interpolation without approval to fail, got $derivedResult", derivedResult is PreparationResult.Failed)
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (derivedResult as PreparationResult.Failed).failure.kind)
+
+        // 4. Conditional constant <bind> in foreach iteration 0 must NOT mask caller-derived item raw interpolation in iteration 1
+        val foreachShadowSource = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT
+                    <foreach collection="rows" item="col" index="i" separator=",">
+                        <if test="i == 0"><bind name="col" value="'1'"/></if>
+                        ${raw("col")}
+                    </foreach>
+                </select>
+            """.trimIndent(),
+            parameters = listOf(
+                parameter(0, "rows", "java.util.List<java.lang.String>", "rows"),
+                parameter(1, "col", "java.lang.String", "col"),
+            ),
+        )
+        val foreachShadowContract = MyBatisInvocationContractFactory.build(foreachShadowSource)
+        val foreachShadowEnv = environment(
+            foreachShadowContract,
+            listOf(
+                foreachShadowContract.requirements[0].id to InputValue.ListValue(
+                    listOf(InputValue.Text("a"), InputValue.Text("b")),
+                ),
+                foreachShadowContract.requirements[1].id to InputValue.Text("ignored"),
+            ),
+        )
+        val foreachShadowReq = (
+            MyBatisPreparationRequest.create(
+                foreachShadowSource,
+                foreachShadowContract,
+                foreachShadowEnv,
+                pgTarget.effectiveDatabaseId,
+            ) as PreparationRequestResult.Ready
+            ).request
+        val foreachShadowResult = XmlMapperPreparationEngine.prepare(foreachShadowReq)
+        assertTrue(
+            "Expected iteration 1 raw interpolation of unapproved 'rows' to fail closed, got $foreachShadowResult",
+            foreachShadowResult is PreparationResult.Failed,
+        )
+        assertEquals(
+            PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+            (foreachShadowResult as PreparationResult.Failed).failure.kind,
+        )
     }
 
     fun testSqlDateAndUtilDateRangeValidationAndInstantPreservation() {
