@@ -407,6 +407,33 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val scalarFieldEnv = environment(scalarFieldContract, listOf(scalarFieldContract.requirements.single().id to dtoInput))
         val scalarFieldPrepared = prepareXml(scalarFieldSource, scalarFieldContract, scalarFieldEnv, pgTarget.effectiveDatabaseId)
         assertEquals("SELECT * FROM orders", normalize(scalarFieldPrepared.sqlWithPlaceholders))
+
+        // Repeated raw evaluation of a large scalar object array inside <foreach> reuses cached
+        // DTO-free containment results (O(N) amortized, not O(N^2)).
+        val scalarArrayInput = InputValue.ObjectValue(
+            mapOf("items" to InputValue.ArrayValue(List(2048) { InputValue.Text("c$it") })),
+        )
+        val scalarArrayForeachSource = xmlSource(
+            body = """
+                <select id="find" parameterType="com.acme.Query">
+                    SELECT <foreach collection="items" item="x" separator=",">/*${raw("items")}*/ #{x}</foreach>
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+        )
+        val scalarArrayContract = MyBatisInvocationContractFactory.build(scalarArrayForeachSource)
+        val scalarArrayEnv = environment(
+            scalarArrayContract,
+            listOf(scalarArrayContract.requirements.single().id to scalarArrayInput),
+        )
+        val scalarArrayPrepared = prepareXml(
+            scalarArrayForeachSource,
+            scalarArrayContract,
+            scalarArrayEnv,
+            pgTarget.effectiveDatabaseId,
+        )
+        assertEquals(2048, scalarArrayPrepared.orderedBindings.size)
+        assertTrue(scalarArrayPrepared.rawInterpolations.isNotEmpty())
     }
 
     fun testValueParamAliasAndBindShadowingAndCallerDerivedBindRawApproval() {

@@ -316,7 +316,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             SlotTrackingSession.enterDtoToStringDeny();
             try {
                 Object value = OgnlCache.getValue(content, context.getBindings());
-                if (containsSandboxDtoMap(value)) {
+                if (containsSandboxDtoMap(value, tracker)) {
                     throw new SandboxDtoMap.DtoRawInterpolationUnsupportedException();
                 }
                 String rendered = value == null ? "" : String.valueOf(value);
@@ -327,19 +327,27 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             }
         }
 
-        private static boolean containsSandboxDtoMap(Object root) {
+        private static boolean containsSandboxDtoMap(
+                Object root,
+                SlotTrackingSession.SlotTracker tracker) {
             if (root == null) {
                 return false;
             }
             if (root instanceof SandboxDtoMap) {
                 return true;
             }
+            if (!isCompositeContainer(root)) {
+                return false;
+            }
+            if (tracker.isKnownDtoFree(root)) {
+                return false;
+            }
             Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
             Deque<Object> stack = new ArrayDeque<>();
             stack.push(root);
             while (!stack.isEmpty()) {
                 Object current = stack.pop();
-                if (current == null || !visited.add(current)) {
+                if (current == null || tracker.isKnownDtoFree(current) || !visited.add(current)) {
                     continue;
                 }
                 if (current instanceof SandboxDtoMap) {
@@ -347,23 +355,28 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                 }
                 if (current instanceof Map<?, ?> map) {
                     for (Map.Entry<?, ?> entry : map.entrySet()) {
-                        if (entry.getKey() != null) {
-                            stack.push(entry.getKey());
+                        Object key = entry.getKey();
+                        if (key != null && (key instanceof SandboxDtoMap || isCompositeContainer(key))) {
+                            stack.push(key);
                         }
-                        if (entry.getValue() != null) {
-                            stack.push(entry.getValue());
+                        Object val = entry.getValue();
+                        if (val != null && (val instanceof SandboxDtoMap || isCompositeContainer(val))) {
+                            stack.push(val);
                         }
                     }
                 } else if (current instanceof Map.Entry<?, ?> entry) {
-                    if (entry.getKey() != null) {
-                        stack.push(entry.getKey());
+                    Object key = entry.getKey();
+                    if (key != null && (key instanceof SandboxDtoMap || isCompositeContainer(key))) {
+                        stack.push(key);
                     }
-                    if (entry.getValue() != null) {
-                        stack.push(entry.getValue());
+                    Object val = entry.getValue();
+                    if (val != null && (val instanceof SandboxDtoMap || isCompositeContainer(val))) {
+                        stack.push(val);
                     }
                 } else if (current instanceof Iterable<?> iterable) {
                     for (Object element : iterable) {
-                        if (element != null) {
+                        if (element != null
+                                && (element instanceof SandboxDtoMap || isCompositeContainer(element))) {
                             stack.push(element);
                         }
                     }
@@ -372,13 +385,42 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                     int length = Array.getLength(current);
                     for (int i = 0; i < length; i++) {
                         Object element = Array.get(current, i);
-                        if (element != null) {
+                        if (element != null
+                                && (element instanceof SandboxDtoMap || isCompositeContainer(element))) {
                             stack.push(element);
                         }
                     }
                 }
             }
+            // No SandboxDtoMap was reachable from any visited container. Cache JDK-owned
+            // containers (which OgnlSandboxGuard prevents from being mutated) so repeated
+            // evaluations inside <foreach> run in O(1) amortized time.
+            for (Object node : visited) {
+                if (isCacheableJdkContainer(node)) {
+                    tracker.markDtoFree(node);
+                }
+            }
             return false;
+        }
+
+        private static boolean isCompositeContainer(Object value) {
+            return value instanceof Map<?, ?>
+                || value instanceof Map.Entry<?, ?>
+                || value instanceof Iterable<?>
+                || (value.getClass().isArray()
+                    && !value.getClass().getComponentType().isPrimitive());
+        }
+
+        private static boolean isCacheableJdkContainer(Object value) {
+            Class<?> cls = value.getClass();
+            if (cls.isArray()) {
+                return !cls.getComponentType().isPrimitive();
+            }
+            if (!isCompositeContainer(value)) {
+                return false;
+            }
+            ClassLoader loader = cls.getClassLoader();
+            return loader == null || loader == ClassLoader.getPlatformClassLoader();
         }
     }
 

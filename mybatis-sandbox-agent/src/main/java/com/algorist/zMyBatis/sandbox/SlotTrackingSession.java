@@ -2,8 +2,11 @@ package com.algorist.zMyBatis.sandbox;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Per-preparation tracking session coordinating dynamically allocated PUA bind-slot sentinels,
@@ -137,6 +140,8 @@ final class SlotTrackingSession {
         private final List<String> observedRawExpressions = new ArrayList<>();
         private final List<List<String>> observedRawOrigins = new ArrayList<>();
         private final Deque<List<String>> scopeStack = new ArrayDeque<>();
+        private final Set<Object> dtoFreeContainers =
+            Collections.newSetFromMap(new IdentityHashMap<>());
 
         SlotTracker(SlotSentinelAllocator.SlotSentinels sentinels) {
             this.sentinels = sentinels;
@@ -150,6 +155,15 @@ final class SlotTrackingSession {
             this.observedRawOrigins.clear();
             this.scopeStack.clear();
             this.scopeStack.push(new ArrayList<>());
+            this.dtoFreeContainers.clear();
+        }
+
+        boolean isKnownDtoFree(Object container) {
+            return dtoFreeContainers.contains(container);
+        }
+
+        void markDtoFree(Object container) {
+            dtoFreeContainers.add(container);
         }
 
         void pushScope() {
