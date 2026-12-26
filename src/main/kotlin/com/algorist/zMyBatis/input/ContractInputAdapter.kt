@@ -30,6 +30,8 @@ import com.algorist.zMyBatis.core.source.StatementId
  */
 enum class ContractInputEditorKind {
     TEXT,
+    CHAR,
+    ENUM,
     BOOLEAN,
     INTEGER,
     DECIMAL,
@@ -38,6 +40,7 @@ enum class ContractInputEditorKind {
     TIME,
     DATE_TIME,
     INSTANT,
+    OFFSET_DATE_TIME,
     JSON_OBJECT,
     JSON_LIST,
     JSON_ARRAY,
@@ -152,6 +155,8 @@ object ContractInputPresentationFactory {
         return when (expected.shape) {
             InputShape.SCALAR -> when (expected.scalarType) {
                 InputScalarType.STRING -> ContractInputEditorKind.TEXT
+                InputScalarType.CHAR -> ContractInputEditorKind.CHAR
+                InputScalarType.ENUM -> ContractInputEditorKind.ENUM
                 InputScalarType.BOOLEAN -> ContractInputEditorKind.BOOLEAN
                 InputScalarType.INTEGER -> ContractInputEditorKind.INTEGER
                 InputScalarType.DECIMAL -> ContractInputEditorKind.DECIMAL
@@ -161,6 +166,7 @@ object ContractInputPresentationFactory {
                 InputScalarType.TIME,
                 InputScalarType.DATE_TIME,
                 InputScalarType.INSTANT,
+                InputScalarType.OFFSET_DATE_TIME,
                 -> null
             }
             InputShape.TEMPORAL -> when (expected.scalarType) {
@@ -168,8 +174,11 @@ object ContractInputPresentationFactory {
                 InputScalarType.TIME -> ContractInputEditorKind.TIME
                 InputScalarType.DATE_TIME -> ContractInputEditorKind.DATE_TIME
                 InputScalarType.INSTANT -> ContractInputEditorKind.INSTANT
+                InputScalarType.OFFSET_DATE_TIME -> ContractInputEditorKind.OFFSET_DATE_TIME
                 InputScalarType.UNKNOWN -> null
                 InputScalarType.STRING,
+                InputScalarType.CHAR,
+                InputScalarType.ENUM,
                 InputScalarType.BOOLEAN,
                 InputScalarType.INTEGER,
                 InputScalarType.DECIMAL,
@@ -188,6 +197,8 @@ object ContractInputPresentationFactory {
     private fun exampleText(requirement: InputRequirement): String? = when (requirement.expectedType.shape) {
         InputShape.SCALAR -> when (requirement.expectedType.scalarType) {
             InputScalarType.STRING -> "text"
+            InputScalarType.CHAR -> "A"
+            InputScalarType.ENUM -> requirement.expectedType.enumConstants?.firstOrNull() ?: "ENUM_VALUE"
             InputScalarType.BOOLEAN -> "true"
             InputScalarType.INTEGER -> "42"
             InputScalarType.DECIMAL -> "12.34"
@@ -196,6 +207,7 @@ object ContractInputPresentationFactory {
             InputScalarType.TIME,
             InputScalarType.DATE_TIME,
             InputScalarType.INSTANT,
+            InputScalarType.OFFSET_DATE_TIME,
             InputScalarType.UNKNOWN,
             -> null
         }
@@ -204,6 +216,7 @@ object ContractInputPresentationFactory {
             InputScalarType.TIME -> "12:34:56"
             InputScalarType.DATE_TIME -> "2026-09-14T12:34:56"
             InputScalarType.INSTANT -> "2026-09-14T03:34:56Z"
+            InputScalarType.OFFSET_DATE_TIME -> "2026-09-14T12:34:56+09:00"
             else -> null
         }
         InputShape.OBJECT -> if (XmlParameterObjectInputSupport.isXmlParameterObject(requirement.provenance)) {

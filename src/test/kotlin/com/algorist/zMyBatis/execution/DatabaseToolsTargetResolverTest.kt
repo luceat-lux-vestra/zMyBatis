@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.execution
 import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
+import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.execution.StableDataSourceId
 import com.algorist.zMyBatis.core.execution.TargetResolutionFailureKind
 import com.algorist.zMyBatis.core.source.ConventionalMyBatisDatabaseIds
@@ -15,7 +16,7 @@ import org.junit.Test
 
 class DatabaseToolsTargetResolverTest {
     @Test
-    fun databaseToolsDbmsProducesSemanticDatabaseIdWithoutBecomingTargetAdmission() {
+    fun databaseToolsDbmsProducesSemanticDatabaseIdAndBuiltInFamilySqlDialect() {
         assertEquals(
             ConventionalMyBatisDatabaseIds.POSTGRESQL,
             classifyDatabaseToolsDatabaseId(Dbms.POSTGRES)?.value,
@@ -24,9 +25,44 @@ class DatabaseToolsTargetResolverTest {
             ConventionalMyBatisDatabaseIds.ORACLE,
             classifyDatabaseToolsDatabaseId(Dbms.ORACLE)?.value,
         )
-        assertEquals(null, classifyDatabaseToolsDatabaseId(Dbms.MYSQL))
+        assertEquals(
+            ConventionalMyBatisDatabaseIds.MYSQL,
+            classifyDatabaseToolsDatabaseId(Dbms.MYSQL)?.value,
+        )
+        assertEquals(
+            ConventionalMyBatisDatabaseIds.MARIADB,
+            classifyDatabaseToolsDatabaseId(Dbms.MARIA)?.value,
+        )
+        assertEquals(
+            ConventionalMyBatisDatabaseIds.MSSQL,
+            classifyDatabaseToolsDatabaseId(Dbms.MSSQL)?.value,
+        )
+        assertEquals(
+            ConventionalMyBatisDatabaseIds.H2,
+            classifyDatabaseToolsDatabaseId(Dbms.H2)?.value,
+        )
+        assertEquals(
+            ConventionalMyBatisDatabaseIds.SQLITE,
+            classifyDatabaseToolsDatabaseId(Dbms.SQLITE)?.value,
+        )
+        assertEquals(null, classifyDatabaseToolsDatabaseId(Dbms.REDSHIFT))
         assertEquals(null, classifyDatabaseToolsDatabaseId(Dbms.UNKNOWN))
         assertEquals(null, classifyDatabaseToolsDatabaseId(null))
+
+        assertEquals(SqlDialect.POSTGRESQL, classifyDatabaseToolsSqlDialect(Dbms.POSTGRES))
+        assertEquals(SqlDialect.POSTGRESQL, classifyDatabaseToolsSqlDialect(Dbms.REDSHIFT))
+        assertEquals(SqlDialect.POSTGRESQL, classifyDatabaseToolsSqlDialect(Dbms.GREENPLUM))
+        assertEquals(SqlDialect.POSTGRESQL, classifyDatabaseToolsSqlDialect(Dbms.COCKROACH))
+        assertEquals(SqlDialect.MYSQL, classifyDatabaseToolsSqlDialect(Dbms.MYSQL))
+        assertEquals(SqlDialect.MYSQL, classifyDatabaseToolsSqlDialect(Dbms.MARIA))
+        assertEquals(SqlDialect.MYSQL, classifyDatabaseToolsSqlDialect(Dbms.MYSQL_AURORA))
+        assertEquals(SqlDialect.ORACLE, classifyDatabaseToolsSqlDialect(Dbms.ORACLE))
+        assertEquals(SqlDialect.MSSQL, classifyDatabaseToolsSqlDialect(Dbms.MSSQL))
+        assertEquals(SqlDialect.MSSQL, classifyDatabaseToolsSqlDialect(Dbms.AZURE))
+        assertEquals(SqlDialect.H2, classifyDatabaseToolsSqlDialect(Dbms.H2))
+        assertEquals(SqlDialect.SQLITE, classifyDatabaseToolsSqlDialect(Dbms.SQLITE))
+        assertEquals(SqlDialect.ANSI, classifyDatabaseToolsSqlDialect(Dbms.UNKNOWN))
+        assertEquals(SqlDialect.ANSI, classifyDatabaseToolsSqlDialect(null))
     }
 
     @Test

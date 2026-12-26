@@ -1,11 +1,13 @@
 package com.algorist.zMyBatis.core.input
 
+import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
 
 object JavaParameterTypeContract {
     fun expectedType(
         type: JavaTypeIdentity,
         kind: InputKind,
+        enumMetadata: JavaEnumMetadata? = null,
     ): ExpectedInputType {
         val nullability = if (isPrimitive(type)) InputNullability.NON_NULL else InputNullability.UNKNOWN
         if (kind == InputKind.RAW_INTERPOLATION) {
@@ -14,6 +16,16 @@ object JavaParameterTypeContract {
                 scalarType = InputScalarType.STRING,
                 javaTypeIdentity = type,
                 nullability = nullability,
+            )
+        }
+
+        if (enumMetadata != null) {
+            return ExpectedInputType(
+                shape = InputShape.SCALAR,
+                scalarType = InputScalarType.ENUM,
+                javaTypeIdentity = type,
+                nullability = nullability,
+                enumConstants = enumMetadata.constantNames,
             )
         }
 
@@ -29,6 +41,7 @@ object JavaParameterTypeContract {
         val rawType = canonical.substringBefore('<').trim()
         val scalarType = when (rawType) {
             "java.lang.String" -> InputScalarType.STRING
+            "char", "java.lang.Character" -> InputScalarType.CHAR
             "boolean", "java.lang.Boolean" -> InputScalarType.BOOLEAN
             "byte", "short", "int", "long",
             "java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long",
@@ -49,10 +62,11 @@ object JavaParameterTypeContract {
         }
 
         val temporalType = when (rawType) {
-            "java.time.LocalDate" -> InputScalarType.DATE
-            "java.time.LocalTime" -> InputScalarType.TIME
-            "java.time.LocalDateTime" -> InputScalarType.DATE_TIME
+            "java.time.LocalDate", "java.sql.Date" -> InputScalarType.DATE
+            "java.time.LocalTime", "java.sql.Time" -> InputScalarType.TIME
+            "java.time.LocalDateTime", "java.sql.Timestamp", "java.util.Date" -> InputScalarType.DATE_TIME
             "java.time.Instant" -> InputScalarType.INSTANT
+            "java.time.OffsetDateTime" -> InputScalarType.OFFSET_DATE_TIME
             else -> null
         }
         if (temporalType != null) {

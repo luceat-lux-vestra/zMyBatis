@@ -8,7 +8,6 @@ import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationMetadata
 import com.algorist.zMyBatis.core.preparation.PreparationResult
 import com.algorist.zMyBatis.core.preparation.PreparedExecution
-import com.algorist.zMyBatis.core.preparation.PreparedRawInterpolation
 import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
 import com.algorist.zMyBatis.core.source.XmlStatementId
 
@@ -139,15 +138,18 @@ object XmlMapperPreparationEngine {
                 return PreparationResult.Failed(captured.failure)
         }
 
-        val rawInterpolations = mutableListOf<PreparedRawInterpolation>()
-        for ((id, _, _, _, provenance) in request.parameterContract.requirements.filter { it.usesRawInterpolation }) {
-            val provided = request.inputEnvironment.value(id)
-                ?: return failed(PreparationFailureKind.PREPARATION_INVARIANT, RAW_INPUT_UNSUPPORTED)
-            rawInterpolations += PreparedRawInterpolation(
-                requirementId = id,
-                provenance = provenance,
-                origin = provided.origin,
+        val rawInterpolations = when (
+            val recorded = RuntimeRawInterpolationRecorder.record(
+                observedRawExpressions = boundSql.observedRawExpressions,
+                request = request,
+                payload = payload,
+                missingRawInputCode = RAW_INPUT_UNSUPPORTED,
+                unapprovedRawCode = RAW_INPUT_UNSUPPORTED,
             )
+        ) {
+            is RuntimeRawInterpolationRecorder.Result.Ready -> recorded.rawInterpolations
+            is RuntimeRawInterpolationRecorder.Result.Failed ->
+                return PreparationResult.Failed(recorded.failure)
         }
 
         return try {
@@ -165,6 +167,7 @@ object XmlMapperPreparationEngine {
                         languageDriverIdentity = boundSql.languageDriverIdentity,
                         databaseId = request.effectiveDatabaseId?.value,
                     ),
+                    bindMarkerOffsets = boundSql.bindMarkerOffsets,
                 ),
             )
         } catch (failure: IllegalArgumentException) {
@@ -192,7 +195,18 @@ object XmlMapperPreparationEngine {
             .map { it.source.sourceFileId to it.expression.trim() }
             .groupingBy { it }
             .eachCount()
-        return if (expected == proven) null else rawInputUnsupported()
+        if (expected == proven) return null
+        // Parameterless `${...}` expressions (zero OGNL root identifiers, e.g. `${'1'}`) on
+        // 0-parameter statements cannot attach to a caller requirement in the contract, but are
+        // still recorded unconditionally at runtime by RuntimeRawInterpolationRecorder.
+        if (proven.keys.any { key -> key !in expected || proven.getValue(key) != expected.getValue(key) }) {
+            return rawInputUnsupported()
+        }
+        val unaccounted = expected.keys - proven.keys
+        val allParameterless = unaccounted.all { (_, expression) ->
+            StaticOgnlAstParser.extractRootIdentifiers(expression)?.isEmpty() == true
+        }
+        return if (allParameterless) null else rawInputUnsupported()
     }
 
     private fun rawInputUnsupported(): PreparationFailure = PreparationFailure(

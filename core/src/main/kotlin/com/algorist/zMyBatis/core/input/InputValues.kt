@@ -9,6 +9,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.OffsetDateTime
 import java.util.UUID
 
 sealed interface InputValue {
@@ -31,6 +32,8 @@ sealed interface InputValue {
     data class DateTimeValue(val value: LocalDateTime) : InputValue
 
     data class InstantValue(val value: Instant) : InputValue
+
+    data class OffsetDateTimeValue(val value: OffsetDateTime) : InputValue
 
     data class UuidValue(val value: UUID) : InputValue
 
@@ -86,6 +89,7 @@ sealed interface InputValue {
 enum class ExecutionInputOrigin {
     USER_ENTERED,
     USER_ACCEPTED_RETAINED,
+    RUNTIME_OBSERVED,
 }
 
 data class ProvidedInput(
@@ -183,6 +187,14 @@ class InputEnvironment private constructor(
                     return@forEach
                 }
 
+                if (provided.origin == ExecutionInputOrigin.RUNTIME_OBSERVED) {
+                    failures += InputEnvironmentFailure(
+                        InputEnvironmentFailureKind.KIND_MISMATCH,
+                        id,
+                    )
+                    return@forEach
+                }
+
                 val kindMatches = when (requirement.kind) {
                     InputKind.RAW_INTERPOLATION -> provided.value is InputValue.RawText
                     InputKind.BOUND -> provided.value !is InputValue.RawText
@@ -258,7 +270,8 @@ class InputEnvironment private constructor(
             InputShape.TEMPORAL -> value is InputValue.DateValue ||
                 value is InputValue.TimeValue ||
                 value is InputValue.DateTimeValue ||
-                value is InputValue.InstantValue
+                value is InputValue.InstantValue ||
+                value is InputValue.OffsetDateTimeValue
             InputShape.RAW_TEXT -> value is InputValue.RawText
             InputShape.UNKNOWN -> false
         }
@@ -267,6 +280,9 @@ class InputEnvironment private constructor(
             when (expected.shape) {
                 InputShape.SCALAR -> when (expected.scalarType) {
                     InputScalarType.STRING -> value is InputValue.Text
+                    InputScalarType.CHAR -> value is InputValue.Text && value.value.length == 1
+                    InputScalarType.ENUM -> value is InputValue.Text &&
+                        (expected.enumConstants == null || value.value in expected.enumConstants)
                     InputScalarType.BOOLEAN -> value is InputValue.BooleanValue
                     InputScalarType.INTEGER -> value is InputValue.IntegerValue
                     InputScalarType.DECIMAL -> value is InputValue.DecimalValue
@@ -276,6 +292,7 @@ class InputEnvironment private constructor(
                     InputScalarType.TIME,
                     InputScalarType.DATE_TIME,
                     InputScalarType.INSTANT,
+                    InputScalarType.OFFSET_DATE_TIME,
                     -> false
                 }
                 InputShape.TEMPORAL -> when (expected.scalarType) {
@@ -283,8 +300,11 @@ class InputEnvironment private constructor(
                     InputScalarType.TIME -> value is InputValue.TimeValue
                     InputScalarType.DATE_TIME -> value is InputValue.DateTimeValue
                     InputScalarType.INSTANT -> value is InputValue.InstantValue
+                    InputScalarType.OFFSET_DATE_TIME -> value is InputValue.OffsetDateTimeValue
                     InputScalarType.UNKNOWN -> true
                     InputScalarType.STRING,
+                    InputScalarType.CHAR,
+                    InputScalarType.ENUM,
                     InputScalarType.BOOLEAN,
                     InputScalarType.INTEGER,
                     InputScalarType.DECIMAL,

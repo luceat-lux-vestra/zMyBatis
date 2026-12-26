@@ -9,6 +9,8 @@ import com.algorist.zMyBatis.core.execution.ResolvedExecutionTarget
 import com.algorist.zMyBatis.core.execution.StableDataSourceId
 import com.algorist.zMyBatis.core.materialization.NativeExecutionPlanMaterializer
 import com.algorist.zMyBatis.core.materialization.PreparedPlanSqlMaterializationResult
+import com.algorist.zMyBatis.core.materialization.SqlLexicalContextValidationResult
+import com.algorist.zMyBatis.core.materialization.SqlLexicalContextValidator
 import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
 import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
 import com.algorist.zMyBatis.core.input.InputEnvironment
@@ -253,7 +255,10 @@ class P2CallerAuthorityParityTest {
             assertEquals("org.apache.ibatis.type.BigIntegerTypeHandler", binding.metadata.typeHandlerIdentity)
             assertEquals("BIGINT", binding.metadata.effectiveJdbcTypeIdentity)
             val plan = (PreparedExecutionPlanner.freeze(prepared, target) as PreparedExecutionPlanResult.Ready).plan
-            val result = NativeExecutionPlanMaterializer.materialize(plan)
+            val result = NativeExecutionPlanMaterializer.materialize(
+                plan,
+                SqlLexicalContextValidator { _, _, _ -> SqlLexicalContextValidationResult.VALID },
+            )
             assertTrue("M18 native SQL expected; got $result", result is PreparedPlanSqlMaterializationResult.Ready)
             val sql = normalizeSql((result as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql)
             val addons = if (matched) " , 1::BIGINT AS user_match , 1::BIGINT AS customer_match" else ""
@@ -293,7 +298,10 @@ class P2CallerAuthorityParityTest {
             MyBatisDatabaseId("PostgreSQL"),
         )
         val plan = (PreparedExecutionPlanner.freeze(inferred, target) as PreparedExecutionPlanResult.Ready).plan
-        val result = NativeExecutionPlanMaterializer.materialize(plan) as PreparedPlanSqlMaterializationResult.Ready
+        val result = NativeExecutionPlanMaterializer.materialize(
+                plan,
+                SqlLexicalContextValidator { _, _, _ -> SqlLexicalContextValidationResult.VALID },
+            ) as PreparedPlanSqlMaterializationResult.Ready
         assertEquals("SELECT CAST('42' AS bigint)", normalizeSql(result.artifact.executionSql))
     }
 
@@ -333,7 +341,10 @@ class P2CallerAuthorityParityTest {
         listOf(Long.MIN_VALUE, Long.MAX_VALUE).forEach { boundary ->
             val accepted = prepare("java.math.BigInteger", explicit, boundary) as PreparationResult.Success
             val plan = (PreparedExecutionPlanner.freeze(accepted.execution, target) as PreparedExecutionPlanResult.Ready).plan
-            val result = NativeExecutionPlanMaterializer.materialize(plan) as PreparedPlanSqlMaterializationResult.Ready
+            val result = NativeExecutionPlanMaterializer.materialize(
+                plan,
+                SqlLexicalContextValidator { _, _, _ -> SqlLexicalContextValidationResult.VALID },
+            ) as PreparedPlanSqlMaterializationResult.Ready
             assertEquals("SELECT CAST('$boundary' AS numeric) AS value", normalizeSql(result.artifact.executionSql))
         }
     }

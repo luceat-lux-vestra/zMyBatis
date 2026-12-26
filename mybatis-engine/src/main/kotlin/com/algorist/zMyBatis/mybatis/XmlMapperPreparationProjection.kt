@@ -3,11 +3,14 @@ package com.algorist.zMyBatis.mybatis
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
+import com.algorist.zMyBatis.core.source.DatabaseIdVariantSelection
 import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
 import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.core.source.SourceRevision
 import com.algorist.zMyBatis.core.source.StatementKind
+import com.algorist.zMyBatis.core.source.XmlIncludeGraphResolver
 import com.algorist.zMyBatis.core.source.XmlStatementId
+import com.algorist.zMyBatis.core.source.selectDatabaseIdVariant
 import java.io.ByteArrayInputStream
 import java.io.StringReader
 import java.io.StringWriter
@@ -30,6 +33,12 @@ import org.xml.sax.InputSource
  * Source snapshots remain the authority for revision/staleness checks. Projected documents are
  * preparation-only artifacts: unrelated mapper declarations never become parser authority merely
  * because they share the same source file.
+ *
+ * Delegates `<include>` graph traversal, cycle detection, DAG budgets, and exact `databaseId`
+ * matching to `:core`'s [XmlIncludeGraphResolver] and [selectDatabaseIdVariant]. Normalizes user
+ * DTO `parameterType` attributes to `map` (since DTO caller inputs cross the sandbox as
+ * `LinkedHashMap`) while keeping `parameterMap`, `lang`, `selectKey`, custom `typeHandler`,
+ * arbitrary `#{..., javaType=...}`, and reflective/system `parameterType` classes strictly refused.
  */
 internal object XmlMapperPreparationProjection {
     private const val PARSE_FAILURE = "mybatis-xml-mapper-parse-failure"
@@ -40,14 +49,28 @@ internal object XmlMapperPreparationProjection {
     private const val EXTERNAL_ENTITY_UNSUPPORTED = "xml-preparation-external-entity-unsupported"
     private const val PROJECTION_INVARIANT = "xml-preparation-projection-invariant-failure"
     private const val UNSUPPORTED_REFERENCE = "xml-preparation-projection-include-unsupported"
+    private const val DATABASE_ID_AUTHORITY_UNAVAILABLE = "xml-preparation-database-id-authority-unavailable"
+    private const val DATABASE_ID_MAPPING_UNPROVEN = "xml-preparation-database-id-mapping-unproven"
+    private const val INCLUDE_CYCLE = "xml-preparation-projection-include-cycle"
     private const val XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>"
     private const val MAPPER_DOCTYPE =
         "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\" \"https://mybatis.org/dtd/mybatis-3-mapper.dtd\">"
-    private const val PROPERTY_PLACEHOLDER_OPEN = "$" + "{"
 
     private val statementElementNames = setOf("select", "insert", "update", "delete")
     private val safeMapperDoctype = Regex(
         """(?is)<!DOCTYPE\s+mapper\s+PUBLIC\s+["']-//mybatis\.org//DTD Mapper 3\.0//EN["']\s+["']https?://mybatis\.org/dtd/mybatis-3-mapper\.dtd["']\s*>""",
+    )
+    private val validJavaTypeIdentifier = Regex(
+        """^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*$""",
+    )
+    private val forbiddenDtoParameterTypePrefixes = listOf(
+        "java.",
+        "javax.",
+        "jakarta.",
+        "sun.",
+        "com.sun.",
+        "jdk.",
+        "org.apache.ibatis.",
     )
 
     data class ProjectedDocument(
@@ -124,58 +147,84 @@ internal object XmlMapperPreparationProjection {
         if (rootCandidates.isEmpty()) {
             return failed(PreparationFailureKind.PREPARATION_INVARIANT, STATEMENT_KIND_MISMATCH)
         }
-        val selectedRoot = selectVariant(rootCandidates, effectiveDatabaseId?.value)
-            ?: return failed(PreparationFailureKind.MYBATIS_PARSE, ROOT_STATEMENT_MISSING)
+        val selectedRoot = when (
+            val selection = selectDatabaseIdVariant(
+                variants = rootCandidates,
+                effectiveDatabaseId = effectiveDatabaseId,
+                databaseIdOf = ::exactDatabaseId,
+            )
+        ) {
+            is DatabaseIdVariantSelection.Selected -> selection.variant
+            DatabaseIdVariantSelection.Missing,
+            DatabaseIdVariantSelection.Ambiguous,
+            -> return failed(PreparationFailureKind.MYBATIS_PARSE, ROOT_STATEMENT_MISSING)
+            DatabaseIdVariantSelection.AuthorityUnavailable ->
+                return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, DATABASE_ID_AUTHORITY_UNAVAILABLE)
+            is DatabaseIdVariantSelection.MappingUnproven ->
+                return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, DATABASE_ID_MAPPING_UNPROVEN)
+        }
 
         statementRuntimeFailure(selectedRoot)?.let { return Result.Failed(it) }
         val projectedRoot = selectedRoot.cloneNode(true) as Element
         projectedRoot.removeAttribute("resultMap")
         projectedRoot.removeAttribute("resultType")
+        normalizeDtoParameterType(projectedRoot)
 
-        val fragmentsByCanonicalName = linkedMapOf<String, MutableList<FragmentCandidate>>()
+        val candidatesByCanonicalName =
+            linkedMapOf<String, MutableList<XmlIncludeGraphResolver.FragmentNode<FragmentCandidate>>>()
         parsed.forEach { mapper ->
             directChildren(mapper.document.documentElement)
                 .filter { it.tagName == "sql" && it.getAttribute("id").isNotBlank() }
                 .forEach { fragment ->
                     val id = fragment.getAttribute("id").trim()
-                    fragmentsByCanonicalName
-                        .getOrPut("${mapper.namespace}.$id") { mutableListOf() }
-                        .add(FragmentCandidate(mapper, fragment))
+                    val node = XmlIncludeGraphResolver.FragmentNode(
+                        identity = XmlIncludeGraphResolver.FragmentIdentity(
+                            sourceFileId = mapper.sourceFileId,
+                            namespace = mapper.namespace,
+                            fragmentId = id,
+                            databaseId = exactDatabaseId(fragment),
+                        ),
+                        payload = FragmentCandidate(mapper, fragment),
+                    )
+                    candidatesByCanonicalName
+                        .getOrPut(node.canonicalName) { mutableListOf() }
+                        .add(node)
                 }
         }
 
-        val selectedFragments = linkedMapOf<FragmentIdentity, FragmentCandidate>()
-        val queue = ArrayDeque<IncludeOwner>()
-        queue.add(IncludeOwner(rootMapper.namespace, projectedRoot))
+        val rootIncludes = descendantIncludes(projectedRoot).map { include ->
+            XmlIncludeGraphResolver.IncludeRef(
+                refid = include.getAttribute("refid"),
+                ownerFileId = rootMapper.sourceFileId,
+                ownerNamespace = rootMapper.namespace,
+                payload = include,
+            )
+        }.toList()
 
-        while (queue.isNotEmpty()) {
-            val owner = queue.removeFirst()
-            for (include in descendantIncludes(owner.element)) {
-                val refid = include.getAttribute("refid").trim()
-                if (refid.isEmpty() || PROPERTY_PLACEHOLDER_OPEN in refid) {
-                    return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
-                }
-                val canonical = if ('.' in refid) {
-                    refid
-                } else {
-                    "${owner.namespace}.$refid"
-                }
-                val candidates = fragmentsByCanonicalName[canonical].orEmpty()
-                val selected = selectFragmentVariant(candidates, effectiveDatabaseId?.value)
-                    ?: return failed(PreparationFailureKind.MYBATIS_PARSE, ROOT_STATEMENT_MISSING)
-                val id = FragmentIdentity(
-                    selected.mapper.sourceFileId,
-                    selected.mapper.namespace,
-                    selected.element.getAttribute("id").trim(),
-                    selected.element.getAttribute("databaseId").trim().ifEmpty { null },
-                )
-                if (selectedFragments.putIfAbsent(id, selected) == null) {
-                    queue.add(IncludeOwner(selected.mapper.namespace, selected.element))
-                }
-            }
+        val resolvedFragments = when (
+            val resolved = XmlIncludeGraphResolver.resolve<FragmentCandidate, Element, Unit>(
+                rootIncludes = rootIncludes,
+                candidatesByCanonicalName = candidatesByCanonicalName,
+                effectiveDatabaseId = effectiveDatabaseId,
+                includesOf = { fragmentNode ->
+                    descendantIncludes(fragmentNode.payload.element).map { include ->
+                        XmlIncludeGraphResolver.IncludeRef(
+                            refid = include.getAttribute("refid"),
+                            ownerFileId = fragmentNode.identity.sourceFileId,
+                            ownerNamespace = fragmentNode.identity.namespace,
+                            payload = include,
+                        )
+                    }.toList()
+                },
+            )
+        ) {
+            is XmlIncludeGraphResolver.ResolutionResult.Resolved ->
+                resolved.visitedFragments.map { it.payload }
+            is XmlIncludeGraphResolver.ResolutionResult.Failed ->
+                return Result.Failed(mapIncludeFailure(resolved.failure))
         }
 
-        val fragmentDocuments = selectedFragments.values
+        val fragmentDocuments = resolvedFragments
             .groupBy { it.mapper.sourceFileId }
             .entries
             .sortedBy { it.key.value }
@@ -187,7 +236,7 @@ internal object XmlMapperPreparationProjection {
                     .sortedWith(
                         compareBy(
                             { it.element.getAttribute("id") },
-                            { it.element.getAttribute("databaseId") },
+                            { exactDatabaseId(it.element).orEmpty() },
                         ),
                     )
                     .forEach { fragment ->
@@ -217,6 +266,26 @@ internal object XmlMapperPreparationProjection {
         return Result.Ready(documents)
     }
 
+    private fun mapIncludeFailure(
+        failure: XmlIncludeGraphResolver.ResolutionFailure<FragmentCandidate, Element>,
+    ): PreparationFailure = when (failure) {
+        is XmlIncludeGraphResolver.ResolutionFailure.UnsupportedReference ->
+            PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+        is XmlIncludeGraphResolver.ResolutionFailure.MissingFragment,
+        is XmlIncludeGraphResolver.ResolutionFailure.AmbiguousFragment,
+        -> PreparationFailure(PreparationFailureKind.MYBATIS_PARSE, ROOT_STATEMENT_MISSING)
+        is XmlIncludeGraphResolver.ResolutionFailure.DatabaseIdAuthorityUnavailable ->
+            PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, DATABASE_ID_AUTHORITY_UNAVAILABLE)
+        is XmlIncludeGraphResolver.ResolutionFailure.DatabaseIdMappingUnproven ->
+            PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, DATABASE_ID_MAPPING_UNPROVEN)
+        is XmlIncludeGraphResolver.ResolutionFailure.DependencyCycle ->
+            PreparationFailure(PreparationFailureKind.MYBATIS_PARSE, INCLUDE_CYCLE)
+        is XmlIncludeGraphResolver.ResolutionFailure.BudgetExceeded ->
+            PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.reason)
+        is XmlIncludeGraphResolver.ResolutionFailure.NodeRejected<*> ->
+            PreparationFailure(PreparationFailureKind.PREPARATION_INVARIANT, PROJECTION_INVARIANT)
+    }
+
     private fun runtimeMappingFailure(
         documents: List<ProjectedDocument>,
     ): PreparationFailure? {
@@ -244,7 +313,11 @@ internal object XmlMapperPreparationProjection {
             )
         }
         val parameterType = statement.getAttribute("parameterType").trim()
-        if (parameterType.isNotEmpty() && !MyBatisParameterMappingCapabilityAdmission.isSafeJavaType(parameterType)) {
+        if (
+            parameterType.isNotEmpty() &&
+            !MyBatisParameterMappingCapabilityAdmission.isSafeJavaType(parameterType) &&
+            !isNormalizableDtoParameterType(parameterType)
+        ) {
             return PreparationFailure(
                 PreparationFailureKind.UNSUPPORTED_SEMANTIC,
                 CLASS_LOADING_UNSUPPORTED,
@@ -258,6 +331,27 @@ internal object XmlMapperPreparationProjection {
         }
         return null
     }
+
+    private fun normalizeDtoParameterType(projectedRoot: Element) {
+        if (!projectedRoot.hasAttribute("parameterType")) return
+        val parameterType = projectedRoot.getAttribute("parameterType").trim()
+        if (
+            parameterType.isNotEmpty() &&
+            !MyBatisParameterMappingCapabilityAdmission.isSafeJavaType(parameterType) &&
+            isNormalizableDtoParameterType(parameterType)
+        ) {
+            projectedRoot.setAttribute("parameterType", "map")
+        }
+    }
+
+    internal fun isNormalizableDtoParameterType(parameterType: String): Boolean {
+        val trimmed = parameterType.trim()
+        if (!validJavaTypeIdentifier.matches(trimmed)) return false
+        return forbiddenDtoParameterTypePrefixes.none { trimmed.startsWith(it) }
+    }
+
+    private fun exactDatabaseId(element: Element): String? =
+        if (element.hasAttribute("databaseId")) element.getAttribute("databaseId") else null
 
     private fun securityFailure(content: String): PreparationFailure? {
         if (content.contains("<!ENTITY", ignoreCase = true)) {
@@ -274,35 +368,6 @@ internal object XmlMapperPreparationProjection {
             )
         }
         return null
-    }
-
-    private fun selectVariant(elements: List<Element>, databaseId: String?): Element? {
-        val exact = if (databaseId == null) {
-            emptyList()
-        } else {
-            elements.filter { it.getAttribute("databaseId").trim() == databaseId }
-        }
-        if (exact.size == 1) return exact.single()
-        if (exact.size > 1) return null
-
-        val defaults = elements.filter { it.getAttribute("databaseId").isBlank() }
-        return defaults.singleOrNull()
-    }
-
-    private fun selectFragmentVariant(
-        candidates: List<FragmentCandidate>,
-        databaseId: String?,
-    ): FragmentCandidate? {
-        val exact = if (databaseId == null) {
-            emptyList()
-        } else {
-            candidates.filter { it.element.getAttribute("databaseId").trim() == databaseId }
-        }
-        if (exact.size == 1) return exact.single()
-        if (exact.size > 1) return null
-
-        val defaults = candidates.filter { it.element.getAttribute("databaseId").isBlank() }
-        return defaults.singleOrNull()
     }
 
     private fun parse(content: String): Document {
@@ -402,18 +467,6 @@ internal object XmlMapperPreparationProjection {
 
     private data class FragmentCandidate(
         val mapper: ParsedMapper,
-        val element: Element,
-    )
-
-    private data class FragmentIdentity(
-        val sourceFileId: SourceFileId,
-        val namespace: String,
-        val id: String,
-        val databaseId: String?,
-    )
-
-    private data class IncludeOwner(
-        val namespace: String,
         val element: Element,
     )
 }

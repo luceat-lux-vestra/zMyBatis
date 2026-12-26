@@ -1,0 +1,424 @@
+package com.algorist.zMyBatis.sandbox;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.mapping.BoundSql;
+import org.apache.ibatis.mapping.MappedStatement;
+import org.apache.ibatis.mapping.SqlSource;
+import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver;
+import org.apache.ibatis.session.Configuration;
+import org.junit.Test;
+
+/**
+ * PoC #2 verification suite: proves {@link SlotTrackingLanguageDriver} and
+ * {@link SlotTrackingXmlScriptBuilder} achieve byte-exact SQL parity with stock MyBatis 3.6.0
+ * across nested {@code <foreach>}, {@code <trim>}/{@code <where>}/{@code <set>}, {@code <bind>},
+ * {@code <choose>}, {@code <include>}, static {@code RawSqlSource}, and bare dynamic
+ * {@code TextSqlNode}, while accurately recording {@code bindMarkerOffsets} and runtime-observed
+ * {@code ${...}} expressions with dynamic fail-closed PUA sentinel allocation.
+ */
+public class SlotTrackingLanguageDriverTest {
+    private static final String XML_HEADER =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+            + "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\" "
+            + "\"https://mybatis.org/dtd/mybatis-3-mapper.dtd\">\n";
+
+    @Test
+    public void nestedForeachTrimWhereSetBindChooseAndIncludeMatchStockByteForByte() throws Exception {
+        String mapperXml = XML_HEADER
+            + "<mapper namespace=\"demo.OrderMapper\">\n"
+            + "  <sql id=\"cols\">o.id, o.status, o.payload</sql>\n"
+            + "  <select id=\"search\">\n"
+            + "    SELECT <include refid=\"cols\"/> FROM orders o\n"
+            + "    <bind name=\"pattern\" value=\"'%' + prefix + '%'\"/>\n"
+            + "    <where>\n"
+            + "      <if test=\"groups != null\">\n"
+            + "        AND (\n"
+            + "        <foreach collection=\"groups\" item=\"grp\" separator=\" OR \">\n"
+            + "          o.group_id IN\n"
+            + "          <foreach collection=\"grp\" item=\"gid\" open=\"(\" separator=\",\" close=\")\">\n"
+            + "            #{gid}\n"
+            + "          </foreach>\n"
+            + "        </foreach>\n"
+            + "        )\n"
+            + "      </if>\n"
+            + "      <choose>\n"
+            + "        <when test=\"usePattern\">\n"
+            + "          AND o.code LIKE #{pattern}\n"
+            + "        </when>\n"
+            + "        <otherwise>\n"
+            + "          AND o.code = #{fallback}\n"
+            + "        </otherwise>\n"
+            + "      </choose>\n"
+            + "      AND o.payload ? 'flag' AND o.path = 'C:\\' AND o.owner_id = #{ownerId}\n"
+            + "    </where>\n"
+            + "  </select>\n"
+            + "</mapper>\n";
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("prefix", "ORD");
+        params.put("groups", List.of(List.of(10, 20), List.of(30)));
+        params.put("usePattern", Boolean.TRUE);
+        params.put("fallback", "NONE");
+        params.put("ownerId", 99L);
+
+        // Stock MyBatis 3.6.0 oracle
+        BoundSql stock = stockXmlBoundSql(mapperXml, "demo.OrderMapper.search", params);
+
+        // Isolated sandbox agent with SlotTrackingLanguageDriver
+        Map<String, Object> result = invokeSandboxXml(
+            List.of("demo/OrderMapper.xml"),
+            List.of(mapperXml),
+            "demo/OrderMapper.xml",
+            "demo.OrderMapper.search",
+            "SELECT",
+            "MULTI",
+            params,
+            null
+        );
+
+        assertEquals("READY", result.get("status"));
+        assertEquals(XMLLanguageDriver.class.getName(), result.get("languageDriverIdentity"));
+        String trackedSql = (String) result.get("sql");
+        assertEquals(stock.getSql(), trackedSql);
+
+        int[] offsets = (int[]) result.get("bindMarkerOffsets");
+        assertNotNull(offsets);
+        // 3 foreach ids + 1 bound pattern + 1 ownerId = 5 bindings (JSONB '?' must NOT be counted!)
+        assertEquals(5, stock.getParameterMappings().size());
+        assertEquals(5, offsets.length);
+        for (int offset : offsets) {
+            assertEquals('?', trackedSql.charAt(offset));
+        }
+        int jsonbQuestionMark = trackedSql.indexOf("o.payload ? 'flag'") + "o.payload ".length();
+        for (int offset : offsets) {
+            assertFalse("JSONB '?' must not appear in bindMarkerOffsets", offset == jsonbQuestionMark);
+        }
+
+        @SuppressWarnings("unchecked")
+        List<String> observedRaw = (List<String>) result.get("observedRawExpressions");
+        assertTrue(observedRaw.isEmpty());
+    }
+
+    @Test
+    public void setTagStripsTrailingCommaWithoutCorruptingSlotOffsets() throws Exception {
+        String mapperXml = XML_HEADER
+            + "<mapper namespace=\"demo.UserMapper\">\n"
+            + "  <update id=\"updateUser\">\n"
+            + "    UPDATE users\n"
+            + "    <set>\n"
+            + "      <if test=\"name != null\">name = #{name},</if>\n"
+            + "      <if test=\"email != null\">email = #{email},</if>\n"
+            + "    </set>\n"
+            + "    WHERE id = #{id}\n"
+            + "  </update>\n"
+            + "</mapper>\n";
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("name", "Alice");
+        params.put("email", "alice@example.com");
+        params.put("id", 7L);
+
+        BoundSql stock = stockXmlBoundSql(mapperXml, "demo.UserMapper.updateUser", params);
+        Map<String, Object> result = invokeSandboxXml(
+            List.of("demo/UserMapper.xml"),
+            List.of(mapperXml),
+            "demo/UserMapper.xml",
+            "demo.UserMapper.updateUser",
+            "UPDATE",
+            "MULTI",
+            params,
+            null
+        );
+
+        assertEquals("READY", result.get("status"));
+        String trackedSql = (String) result.get("sql");
+        assertEquals(stock.getSql(), trackedSql);
+        int[] offsets = (int[]) result.get("bindMarkerOffsets");
+        assertEquals(3, offsets.length);
+        for (int offset : offsets) {
+            assertEquals('?', trackedSql.charAt(offset));
+        }
+    }
+
+    @Test
+    public void staticRawSqlSourceXmlAndJavaScriptTrackExactOffsets() throws Exception {
+        String staticXml = XML_HEADER
+            + "<mapper namespace=\"demo.StaticMapper\">\n"
+            + "  <select id=\"find\">SELECT data ? 'k', #{a}, #{b} FROM items WHERE id = #{c}</select>\n"
+            + "</mapper>\n";
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("a", 1);
+        params.put("b", 2);
+        params.put("c", 3);
+
+        BoundSql stockXml = stockXmlBoundSql(staticXml, "demo.StaticMapper.find", params);
+        Map<String, Object> xmlResult = invokeSandboxXml(
+            List.of("demo/StaticMapper.xml"),
+            List.of(staticXml),
+            "demo/StaticMapper.xml",
+            "demo.StaticMapper.find",
+            "SELECT",
+            "MULTI",
+            params,
+            null
+        );
+        assertEquals("READY", xmlResult.get("status"));
+        assertEquals(stockXml.getSql(), xmlResult.get("sql"));
+        int[] xmlOffsets = (int[]) xmlResult.get("bindMarkerOffsets");
+        assertEquals(3, xmlOffsets.length);
+        String xmlSql = (String) xmlResult.get("sql");
+        assertEquals(xmlSql.indexOf("?, ?"), xmlOffsets[0]);
+        assertEquals(xmlSql.indexOf("?, ?") + 3, xmlOffsets[1]);
+        assertEquals(xmlSql.lastIndexOf('?'), xmlOffsets[2]);
+
+        // Static Java annotation script (non-<script>)
+        String script = "SELECT data ? 'k', #{a}, #{b} FROM items WHERE id = #{c}";
+        BoundSql stockScript = stockScriptBoundSql(script, params);
+        Map<String, Object> scriptResult = invokeSandboxScript(script, "MULTI", params, null);
+        assertEquals("READY", scriptResult.get("status"));
+        assertEquals(stockScript.getSql(), scriptResult.get("sql"));
+        assertArrayEquals(xmlOffsets, (int[]) scriptResult.get("bindMarkerOffsets"));
+    }
+
+    @Test
+    public void dynamicPuaSentinelAvoidsSourceAndInputCollisionsAndFailsClosedWhenExhausted() throws Exception {
+        String sourceWithFixedPua = "SELECT '\uE000\uE001', #{a}, #{b} FROM t WHERE tag = ${rawTag}";
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("a", "\uE000\uE001");
+        params.put("b", 42);
+        params.put("rawTag", "'\uE002\uE003'");
+
+        BoundSql stock = stockScriptBoundSql(sourceWithFixedPua, params);
+        Map<String, Object> result = invokeSandboxScript(sourceWithFixedPua, "MULTI", params, null);
+
+        assertEquals("READY", result.get("status"));
+        String trackedSql = (String) result.get("sql");
+        assertEquals(stock.getSql(), trackedSql);
+        assertTrue(trackedSql.contains("\uE000\uE001"));
+        assertTrue(trackedSql.contains("\uE002\uE003"));
+        int[] offsets = (int[]) result.get("bindMarkerOffsets");
+        assertEquals(2, offsets.length);
+        for (int offset : offsets) {
+            assertEquals('?', trackedSql.charAt(offset));
+        }
+
+        // Exhaust every PUA character U+E000..U+F8FF -> must fail closed!
+        StringBuilder allPua = new StringBuilder(6400);
+        for (int c = 0xE000; c <= 0xF8FF; c++) {
+            allPua.append((char) c);
+        }
+        Map<String, Object> exhausted = invokeSandboxScript(
+            "SELECT '" + allPua + "', #{id}",
+            "SINGLE",
+            1L,
+            "java.lang.Long"
+        );
+        assertEquals("FAILED", exhausted.get("status"));
+        assertEquals("INVARIANT", exhausted.get("failureStage"));
+        assertEquals("mybatis-slot-tracking-sentinel-exhausted", exhausted.get("diagnosticType"));
+    }
+
+    @Test
+    public void runtimeRawExpressionsRecordParameterlessAndNestedInsideBoundPlaceholder() throws Exception {
+        // 1. Parameterless ${'1'}
+        Map<String, Object> parameterless = invokeSandboxScript(
+            "SELECT ${'1'}, #{id}",
+            "SINGLE",
+            10L,
+            "java.lang.Long"
+        );
+        assertEquals("READY", parameterless.get("status"));
+        assertEquals("SELECT 1, ?", parameterless.get("sql"));
+        assertArrayEquals(new int[] {10}, (int[]) parameterless.get("bindMarkerOffsets"));
+        assertEquals(List.of("'1'"), parameterless.get("observedRawExpressions"));
+
+        // 2. #{${field}} records raw expression AND tracks resolved bind slot
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("field", "userId");
+        params.put("userId", 55L);
+        Map<String, Object> nested = invokeSandboxScript(
+            "SELECT * FROM users WHERE id = #{${field}}",
+            "MULTI",
+            params,
+            null
+        );
+        assertEquals("READY", nested.get("status"));
+        assertEquals("SELECT * FROM users WHERE id = ?", nested.get("sql"));
+        assertArrayEquals(new int[] {31}, (int[]) nested.get("bindMarkerOffsets"));
+        assertEquals(List.of("field"), nested.get("observedRawExpressions"));
+
+        // 3. Inactive branch does NOT record unexecuted ${...}
+        Map<String, Object> inactiveParams = new LinkedHashMap<>();
+        inactiveParams.put("flag", Boolean.FALSE);
+        inactiveParams.put("id", 9L);
+        Map<String, Object> inactive = invokeSandboxScript(
+            "<script>SELECT #{id} <if test=\"flag\">, ${'1'}</if></script>",
+            "MULTI",
+            inactiveParams,
+            null
+        );
+        assertEquals("READY", inactive.get("status"));
+        @SuppressWarnings("unchecked")
+        List<String> inactiveRaw = (List<String>) inactive.get("observedRawExpressions");
+        assertTrue(inactiveRaw.isEmpty());
+    }
+
+    @Test
+    public void runtimeSynthesizedSentinelCollisionFailsClosed() throws Exception {
+        // Source contains only ASCII escape text '\uE000' (not the U+E000 code unit itself), so
+        // the allocator picks U+E000/U+E001, and OGNL decodes the escape into U+E000 at runtime.
+        // Slot tracking must detect the collision in rendered output and fail closed.
+        Map<String, Object> result = invokeSandboxScript(
+            "SELECT ${'\\uE000'}, #{id}",
+            "SINGLE",
+            1L,
+            "java.lang.Long"
+        );
+        assertEquals("FAILED", result.get("status"));
+        assertEquals("INVARIANT", result.get("failureStage"));
+        assertEquals("mybatis-slot-tracking-sentinel-collision", result.get("diagnosticType"));
+    }
+
+    private static BoundSql stockXmlBoundSql(String mapperXml, String statementId, Object param) {
+        Configuration config = new Configuration();
+        XMLMapperBuilder builder = new XMLMapperBuilder(
+            new ByteArrayInputStream(mapperXml.getBytes(StandardCharsets.UTF_8)),
+            config,
+            "stock.xml",
+            config.getSqlFragments()
+        );
+        builder.parse();
+        MappedStatement ms = config.getMappedStatement(statementId);
+        return ms.getBoundSql(param);
+    }
+
+    private static BoundSql stockScriptBoundSql(String script, Object param) {
+        Configuration config = new Configuration();
+        SqlSource source = new XMLLanguageDriver().createSqlSource(
+            config,
+            script,
+            param == null ? null : param.getClass()
+        );
+        return source.getBoundSql(param);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> invokeSandboxScript(
+            String script,
+            String payloadKind,
+            Object rawPayload,
+            String singleTypeName) throws Exception {
+        try (URLClassLoader loader = createSandboxLoader()) {
+            Class<?> agentClass = Class.forName(
+                "com.algorist.zMyBatis.sandbox.MyBatisSandboxAgent",
+                true,
+                loader
+            );
+            Method method = agentClass.getMethod(
+                "prepareScript",
+                String.class,
+                String.class,
+                Object.class,
+                String.class,
+                String.class,
+                Map.class
+            );
+            Thread thread = Thread.currentThread();
+            ClassLoader previous = thread.getContextClassLoader();
+            thread.setContextClassLoader(loader);
+            try {
+                return (Map<String, Object>) method.invoke(
+                    null,
+                    script,
+                    payloadKind,
+                    rawPayload,
+                    singleTypeName,
+                    null,
+                    Map.of()
+                );
+            } finally {
+                thread.setContextClassLoader(previous);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> invokeSandboxXml(
+            List<String> resources,
+            List<String> contents,
+            String rootResource,
+            String statementId,
+            String commandType,
+            String payloadKind,
+            Object rawPayload,
+            String singleTypeName) throws Exception {
+        try (URLClassLoader loader = createSandboxLoader()) {
+            Class<?> agentClass = Class.forName(
+                "com.algorist.zMyBatis.sandbox.MyBatisSandboxAgent",
+                true,
+                loader
+            );
+            Method method = agentClass.getMethod(
+                "prepareXml",
+                List.class,
+                List.class,
+                String.class,
+                String.class,
+                String.class,
+                String.class,
+                Object.class,
+                String.class,
+                String.class,
+                Map.class
+            );
+            Thread thread = Thread.currentThread();
+            ClassLoader previous = thread.getContextClassLoader();
+            thread.setContextClassLoader(loader);
+            try {
+                return (Map<String, Object>) method.invoke(
+                    null,
+                    resources,
+                    contents,
+                    rootResource,
+                    statementId,
+                    commandType,
+                    payloadKind,
+                    rawPayload,
+                    singleTypeName,
+                    null,
+                    Map.of()
+                );
+            } finally {
+                thread.setContextClassLoader(previous);
+            }
+        }
+    }
+
+    private static URLClassLoader createSandboxLoader() throws Exception {
+        URL myBatisUrl = Configuration.class.getProtectionDomain().getCodeSource().getLocation();
+        URL agentUrl = SandboxAgentAnchor.class.getProtectionDomain().getCodeSource().getLocation();
+        assertNotNull(myBatisUrl);
+        assertNotNull(agentUrl);
+        assertTrue(new File(myBatisUrl.toURI()).exists());
+        assertTrue(new File(agentUrl.toURI()).exists());
+        return new URLClassLoader(
+            new URL[] {myBatisUrl, agentUrl},
+            ClassLoader.getPlatformClassLoader()
+        );
+    }
+}

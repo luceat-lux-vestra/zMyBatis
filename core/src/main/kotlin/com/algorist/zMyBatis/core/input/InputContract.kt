@@ -48,6 +48,8 @@ enum class InputShape {
 
 enum class InputScalarType {
     STRING,
+    CHAR,
+    ENUM,
     BOOLEAN,
     INTEGER,
     DECIMAL,
@@ -55,6 +57,7 @@ enum class InputScalarType {
     TIME,
     DATE_TIME,
     INSTANT,
+    OFFSET_DATE_TIME,
     UUID,
     UNKNOWN,
 }
@@ -70,6 +73,7 @@ data class ExpectedInputType(
     val scalarType: InputScalarType = InputScalarType.UNKNOWN,
     val javaTypeIdentity: JavaTypeIdentity? = null,
     val nullability: InputNullability = InputNullability.UNKNOWN,
+    val enumConstants: List<String>? = null,
 ) {
     init {
         val temporalTypes = setOf(
@@ -77,6 +81,7 @@ data class ExpectedInputType(
             InputScalarType.TIME,
             InputScalarType.DATE_TIME,
             InputScalarType.INSTANT,
+            InputScalarType.OFFSET_DATE_TIME,
         )
         when (shape) {
             InputShape.SCALAR -> require(scalarType !in temporalTypes) {
@@ -95,6 +100,17 @@ data class ExpectedInputType(
             InputShape.UNKNOWN,
             -> require(scalarType == InputScalarType.UNKNOWN) {
                 "structured or unknown input shapes cannot declare a scalar type"
+            }
+        }
+        if (enumConstants != null) {
+            require(shape == InputShape.SCALAR && scalarType == InputScalarType.ENUM) {
+                "enum constants require SCALAR ENUM expected input type"
+            }
+            require(enumConstants.all { it.isNotBlank() }) {
+                "enum constant names must not be blank"
+            }
+            require(enumConstants.distinct().size == enumConstants.size) {
+                "enum constant names must not be duplicated"
             }
         }
     }

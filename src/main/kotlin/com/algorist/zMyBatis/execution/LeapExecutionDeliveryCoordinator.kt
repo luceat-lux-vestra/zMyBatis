@@ -37,6 +37,7 @@ internal class LeapExecutionDeliveryCoordinator(project: Project) {
     private val consoleAdapter = DatabaseToolsConsoleAdapter.getInstance(project)
     private val approvalAdapter = LeapExecutionApprovalAdapter(project)
     private val candidateAdapter = LeapExecutionCandidateAdapter(project)
+    private val lexicalValidator = DatabaseToolsSqlLexicalContextValidator(project)
     private val nativeBackend = NativeConsoleSqlTextBackend(consoleAdapter)
 
     fun execute(
@@ -134,7 +135,7 @@ internal class LeapExecutionDeliveryCoordinator(project: Project) {
             return
         }
 
-        val artifact = when (val materialization = NativeExecutionPlanMaterializer.materialize(plan)) {
+        val artifact = when (val materialization = NativeExecutionPlanMaterializer.materialize(plan, lexicalValidator)) {
             is PreparedPlanSqlMaterializationResult.Ready -> materialization.artifact
             is PreparedPlanSqlMaterializationResult.Failed -> {
                 onFailure(LeapExecutionDeliveryFailure.MaterializationFailed(materialization.failure))
@@ -334,7 +335,8 @@ internal fun planMatchesResolvedTarget(
     target: ResolvedExecutionTarget,
 ): Boolean =
     plan.executionTargetId == target.targetId &&
-        plan.databaseId == target.effectiveDatabaseId?.value
+        plan.databaseId == target.effectiveDatabaseId?.value &&
+        plan.sqlDialect == target.sqlDialect
 
 internal sealed interface LeapExecutionDeliveryFailure {
     data object InvocationInvalidated : LeapExecutionDeliveryFailure

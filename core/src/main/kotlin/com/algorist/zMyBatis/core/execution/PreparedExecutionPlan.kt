@@ -20,7 +20,7 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 private val PREPARED_PLAN_SHA_256_HEX = Regex("[0-9a-f]{64}")
-private const val PREPARED_PLAN_FINGERPRINT_VERSION = "zmybatis-prepared-execution-plan-v1"
+private const val PREPARED_PLAN_FINGERPRINT_VERSION = "zmybatis-prepared-execution-plan-v2"
 private const val DATABASE_ID_MISMATCH = "prepared-execution-plan-database-id-mismatch"
 
 @JvmInline
@@ -68,9 +68,11 @@ class PreparedExecutionPlan internal constructor(
     val preparationMetadata: PreparationMetadata,
     val executionTargetId: ExecutionTargetId,
     val databaseId: String?,
+    val sqlDialect: SqlDialect,
     val sqlWithPlaceholders: String,
     orderedBindings: List<PreparedBinding>,
     rawInterpolations: List<PreparedRawInterpolation>,
+    bindMarkerOffsets: List<Int>?,
     val safetyFlags: PreparedExecutionPlanSafetyFlags,
     val fingerprint: PreparedExecutionPlanFingerprint,
 ) {
@@ -79,6 +81,7 @@ class PreparedExecutionPlan internal constructor(
     )
     private val bindingSnapshot = orderedBindings.toList()
     private val rawInterpolationSnapshot = rawInterpolations.toList()
+    private val bindMarkerOffsetSnapshot = bindMarkerOffsets?.toList()
 
     init {
         require(statementId.sourceFileId in sourceRevisionSnapshot) {
@@ -96,6 +99,21 @@ class PreparedExecutionPlan internal constructor(
         require(databaseId == preparationMetadata.databaseId) {
             "prepared execution plan database id must match preparation metadata"
         }
+        if (bindMarkerOffsetSnapshot != null) {
+            require(bindMarkerOffsetSnapshot.size == bindingSnapshot.size) {
+                "prepared execution plan bind marker offset count must match ordered binding count"
+            }
+            require(
+                bindMarkerOffsetSnapshot.all { offset ->
+                    offset in sqlWithPlaceholders.indices && sqlWithPlaceholders[offset] == '?'
+                },
+            ) {
+                "prepared execution plan bind marker offsets must index '?'"
+            }
+            require(bindMarkerOffsetSnapshot.zipWithNext().all { (left, right) -> left < right }) {
+                "prepared execution plan bind marker offsets must be strictly increasing"
+            }
+        }
     }
 
     val sourceRevisions: Map<SourceFileId, SourceRevision>
@@ -107,6 +125,9 @@ class PreparedExecutionPlan internal constructor(
     val rawInterpolations: List<PreparedRawInterpolation>
         get() = rawInterpolationSnapshot.toList()
 
+    val bindMarkerOffsets: List<Int>?
+        get() = bindMarkerOffsetSnapshot?.toList()
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is PreparedExecutionPlan) return false
@@ -117,9 +138,11 @@ class PreparedExecutionPlan internal constructor(
             preparationMetadata == other.preparationMetadata &&
             executionTargetId == other.executionTargetId &&
             databaseId == other.databaseId &&
+            sqlDialect == other.sqlDialect &&
             sqlWithPlaceholders == other.sqlWithPlaceholders &&
             bindingSnapshot == other.bindingSnapshot &&
             rawInterpolationSnapshot == other.rawInterpolationSnapshot &&
+            bindMarkerOffsetSnapshot == other.bindMarkerOffsetSnapshot &&
             safetyFlags == other.safetyFlags &&
             fingerprint == other.fingerprint
     }
@@ -131,9 +154,11 @@ class PreparedExecutionPlan internal constructor(
         result = 31 * result + preparationMetadata.hashCode()
         result = 31 * result + executionTargetId.hashCode()
         result = 31 * result + databaseId.hashCode()
+        result = 31 * result + sqlDialect.hashCode()
         result = 31 * result + sqlWithPlaceholders.hashCode()
         result = 31 * result + bindingSnapshot.hashCode()
         result = 31 * result + rawInterpolationSnapshot.hashCode()
+        result = 31 * result + bindMarkerOffsetSnapshot.hashCode()
         result = 31 * result + safetyFlags.hashCode()
         result = 31 * result + fingerprint.hashCode()
         return result
@@ -172,9 +197,11 @@ object PreparedExecutionPlanner {
                 preparationMetadata = prepared.preparationMetadata,
                 executionTargetId = target.targetId,
                 databaseId = databaseId,
+                sqlDialect = target.sqlDialect,
                 sqlWithPlaceholders = prepared.sqlWithPlaceholders,
                 orderedBindings = prepared.orderedBindings,
                 rawInterpolations = prepared.rawInterpolations,
+                bindMarkerOffsets = prepared.bindMarkerOffsets,
                 safetyFlags = safetyFlags,
                 fingerprint = fingerprint,
             ),
@@ -208,8 +235,18 @@ private fun fingerprint(
     digest.field(target.targetId.dataSourceId.value)
     digest.field(target.targetId.schema.value)
     digest.nullableField(target.effectiveDatabaseId?.value)
+    digest.field(target.sqlDialect.name)
 
     digest.field(prepared.sqlWithPlaceholders)
+
+    val offsets = prepared.bindMarkerOffsets
+    if (offsets == null) {
+        digest.field("<offsets-absent>")
+    } else {
+        digest.field("<offsets>")
+        digest.field(offsets.size.toString())
+        offsets.forEach { digest.field(it.toString()) }
+    }
 
     digest.field(prepared.orderedBindings.size.toString())
     prepared.orderedBindings.forEach { binding ->
@@ -392,6 +429,10 @@ private fun MessageDigest.inputValue(value: InputValue) {
         }
         is InputValue.InstantValue -> {
             field("instant")
+            field(value.value.toString())
+        }
+        is InputValue.OffsetDateTimeValue -> {
+            field("offset-date-time")
             field(value.value.toString())
         }
         is InputValue.UuidValue -> {

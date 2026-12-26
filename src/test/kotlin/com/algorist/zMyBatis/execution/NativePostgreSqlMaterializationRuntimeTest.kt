@@ -163,6 +163,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 orderedBindings = bindings,
                 rawInterpolations = captured.rawInterpolations,
                 preparationMetadata = captured.preparationMetadata,
+                bindMarkerOffsets = sql.indices.filter { sql[it] == '?' },
             )
             val dbDataSource = resolveDbDataSource(project, fixture.dataSource)
             val target = materializationTarget(dbDataSource)
@@ -171,7 +172,12 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 is PreparedExecutionPlanResult.Failed ->
                     error("native PostgreSQL materialized plan creation failed: ${frozen.failure.code}")
             }
-            val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan)) {
+            val artifact = when (
+                val materialized = NativeExecutionPlanMaterializer.materialize(
+                    plan,
+                    DatabaseToolsSqlLexicalContextValidator(project),
+                )
+            ) {
                 is PreparedPlanSqlMaterializationResult.Ready -> materialized.artifact
                 is PreparedPlanSqlMaterializationResult.Failed ->
                     error(
@@ -247,7 +253,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 is PreparedExecutionPlanResult.Ready -> frozen.plan
                 is PreparedExecutionPlanResult.Failed -> error("differential plan failed: ${frozen.failure.code}")
             }
-            val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan)) {
+            val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan, DatabaseToolsSqlLexicalContextValidator(project))) {
                 is PreparedPlanSqlMaterializationResult.Ready -> materialized.artifact
                 is PreparedPlanSqlMaterializationResult.Failed ->
                     error("differential materialization failed: ${materialized.failure.code}")
@@ -395,7 +401,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                             is PreparedExecutionPlanResult.Ready -> frozen.plan
                             is PreparedExecutionPlanResult.Failed -> error("plan: ${frozen.failure.code}")
                         }
-                        val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan)) {
+                        val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan, DatabaseToolsSqlLexicalContextValidator(project))) {
                             is PreparedPlanSqlMaterializationResult.Ready -> materialized.artifact
                             is PreparedPlanSqlMaterializationResult.Failed -> error("materialization: ${materialized.failure.code}")
                         }

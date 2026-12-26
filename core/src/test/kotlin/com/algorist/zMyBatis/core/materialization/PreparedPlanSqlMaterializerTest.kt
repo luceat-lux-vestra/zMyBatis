@@ -7,6 +7,7 @@ import com.algorist.zMyBatis.core.execution.PreparedExecutionPlan
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
 import com.algorist.zMyBatis.core.execution.ResolvedExecutionTarget
+import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.execution.StableDataSourceId
 import com.algorist.zMyBatis.core.input.InputEvidence
 import com.algorist.zMyBatis.core.input.InputKind
@@ -27,14 +28,22 @@ import com.algorist.zMyBatis.core.source.StatementKind
 import com.algorist.zMyBatis.core.source.XmlStatementId
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreparedPlanSqlMaterializerTest {
+    private val acceptAllValidator = SqlLexicalContextValidator { _, _, _ ->
+        SqlLexicalContextValidationResult.VALID
+    }
+
     @Test
     fun materializesBigintVarcharAndTypedNullInExactBindingOrder() {
         val plan = plan(
@@ -46,7 +55,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
 
-        val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan))
+        val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
 
         assertEquals(
             "SELECT CAST('41' AS bigint)::BIGINT AS id, CAST(E'O''Reilly\\\\path' AS varchar)::VARCHAR AS label, CAST(NULL AS varchar)::VARCHAR AS nullable_value",
@@ -58,11 +67,13 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
-    fun skipsQuotedCommentAndPostgreSqlOperatorQuestionMarks() {
+    fun usesSlotTrackedOffsetsWithoutTouchingQuotedOrOperatorQuestionMarks() {
         val sql = "SELECT '?' AS literal, payload ? 'key' AS has_key, ?::BIGINT AS id /* ? */ -- ?\n"
+        val bindOffset = sql.indexOf("?::BIGINT")
         val artifact = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan(sql = sql, bindings = listOf(bigint(0, 73))),
+                plan(sql = sql, bindings = listOf(bigint(0, 73)), bindMarkerOffsets = listOf(bindOffset)),
+                acceptAllValidator,
             ),
         )
 
@@ -73,11 +84,65 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
-    fun zeroBindingPlanRemainsExactText() {
-        val sql = "SELECT payload ? 'key' AS has_key, '?' AS literal"
-        val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan(sql = sql)))
+    fun defaultLexicalValidatorFailsClosedForBoundPlansWhileZeroBindingPlansPassThrough() {
+        val zeroBindingSql = "SELECT payload ? 'key' AS has_key, '?' AS literal"
+        val zeroBindingArtifact = ready(
+            NativeExecutionPlanMaterializer.materialize(plan(sql = zeroBindingSql)),
+        )
+        assertEquals(zeroBindingSql, zeroBindingArtifact.executionSql)
 
-        assertEquals(sql, artifact.executionSql)
+        val boundResult = NativeExecutionPlanMaterializer.materialize(
+            plan(sql = "SELECT ?", bindings = listOf(bigint(0, 1))),
+        )
+        assertFailure(
+            boundResult,
+            PreparedPlanSqlMaterializationFailureKind.PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
+            "prepared-plan-sql-placeholder-topology-unsupported",
+        )
+    }
+
+    @Test
+    fun lexicalValidatorRejectionFailsClosed() {
+        val result = NativeExecutionPlanMaterializer.materialize(
+            plan(sql = "SELECT '?'", bindings = listOf(bigint(0, 1))),
+            SqlLexicalContextValidator { _, _, _ -> SqlLexicalContextValidationResult.REJECTED },
+        )
+        assertFailure(
+            result,
+            PreparedPlanSqlMaterializationFailureKind.PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
+            "prepared-plan-sql-placeholder-topology-unsupported",
+        )
+    }
+
+    @Test
+    fun missingBindMarkerOffsetsFailClosed() {
+        val result = NativeExecutionPlanMaterializer.materialize(
+            plan(sql = "SELECT ?", bindings = listOf(bigint(0, 1)), bindMarkerOffsets = null),
+            acceptAllValidator,
+        )
+        assertFailure(
+            result,
+            PreparedPlanSqlMaterializationFailureKind.PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
+            "prepared-plan-sql-placeholder-topology-unsupported",
+        )
+    }
+
+    @Test
+    fun ansiDialectFailsClosedForBoundPlans() {
+        val result = NativeExecutionPlanMaterializer.materialize(
+            plan(
+                sql = "SELECT ?",
+                bindings = listOf(bigint(0, 1)),
+                databaseId = null,
+                sqlDialect = SqlDialect.ANSI,
+            ),
+            acceptAllValidator,
+        )
+        assertFailure(
+            result,
+            PreparedPlanSqlMaterializationFailureKind.DIALECT_UNSUPPORTED,
+            "prepared-plan-sql-dialect-unsupported",
+        )
     }
 
     @Test
@@ -136,7 +201,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
 
-        val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan))
+        val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
 
         assertEquals(
             """
@@ -163,15 +228,18 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun bigintPreservesTypeWithoutContextIncludingSignedBoundaries() {
         for (value in listOf(42L, -42L, Long.MIN_VALUE, Long.MAX_VALUE)) {
-            val artifact = ready(NativeExecutionPlanMaterializer.materialize(
-                plan(sql = "SELECT pg_typeof(?)::text", bindings = listOf(bigint(0, value))),
-            ))
+            val artifact = ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan(sql = "SELECT pg_typeof(?)::text", bindings = listOf(bigint(0, value))),
+                    acceptAllValidator,
+                ),
+            )
             assertEquals("SELECT pg_typeof(CAST('$value' AS bigint))::text", artifact.executionSql)
         }
     }
 
     @Test
-    fun admittedScalarTypesRemainExplicitWithoutSqlContext() {
+    fun admittedScalarTypesRemainExplicitAndProtectNegativeTokenBoundaries() {
         val bindings = listOf(
             binding(0, InputValue.IntegerValue(BigInteger.valueOf(-128)), "java.lang.Byte", "TINYINT", "org.apache.ibatis.type.ByteTypeHandler"),
             binding(1, InputValue.IntegerValue(BigInteger.valueOf(32767)), "java.lang.Short", "SMALLINT", "org.apache.ibatis.type.ShortTypeHandler"),
@@ -182,14 +250,201 @@ class PreparedPlanSqlMaterializerTest {
             binding(6, InputValue.DecimalValue(BigDecimal("13.7500")), "java.math.BigDecimal", "DECIMAL", "org.apache.ibatis.type.BigDecimalTypeHandler"),
             varchar(7, "O'Reilly\\path"),
         )
-        val artifact = ready(NativeExecutionPlanMaterializer.materialize(
-            plan(sql = "SELECT ?, ?, ?, ?, ?, ?, ?, ?", bindings = bindings),
-        ))
+        val artifact = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan(sql = "SELECT ?, ?, ?, ?, ?, ?, ?, ?", bindings = bindings),
+                acceptAllValidator,
+            ),
+        )
         assertEquals(
-            "SELECT CAST('-128' AS smallint), CAST('32767' AS smallint), -2147483648, " +
+            "SELECT CAST('-128' AS smallint), CAST('32767' AS smallint), CAST('-2147483648' AS integer), " +
                 "CAST('0.1' AS real), CAST('0.1' AS double precision), CAST('42' AS numeric), " +
                 "CAST('13.7500' AS numeric), CAST(E'O''Reilly\\\\path' AS varchar)",
             artifact.executionSql,
+        )
+    }
+
+    @Test
+    fun negativeNumericSubstitutionNeverFormsLineCommentAcrossDialects() {
+        val negativeInt = binding(
+            0,
+            InputValue.IntegerValue(BigInteger.valueOf(-5)),
+            "java.lang.Integer",
+            null,
+            "org.apache.ibatis.type.IntegerTypeHandler",
+        )
+        val expectedByDialect = mapOf(
+            SqlDialect.POSTGRESQL to "SELECT balance-CAST('-5' AS integer) FROM accounts WHERE id = 1",
+            SqlDialect.MYSQL to "SELECT balance-(-5) FROM accounts WHERE id = 1",
+            SqlDialect.ORACLE to "SELECT balance-(-5) FROM accounts WHERE id = 1",
+            SqlDialect.MSSQL to "SELECT balance-(-5) FROM accounts WHERE id = 1",
+            SqlDialect.H2 to "SELECT balance-(-5) FROM accounts WHERE id = 1",
+            SqlDialect.SQLITE to "SELECT balance-(-5) FROM accounts WHERE id = 1",
+        )
+        expectedByDialect.forEach { (dialect, expectedSql) ->
+            val artifact = ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan(
+                        sql = "SELECT balance-? FROM accounts WHERE id = 1",
+                        bindings = listOf(negativeInt),
+                        databaseId = null,
+                        sqlDialect = dialect,
+                    ),
+                    acceptAllValidator,
+                ),
+            )
+            assertEquals(dialect.name, expectedSql, artifact.executionSql)
+        }
+    }
+
+    @Test
+    fun untypedJdbcTypeNullResolvesDeterministicallyAcrossAllSixDialects() {
+        val uuid = UUID.fromString("123e4567-e89b-12d3-a456-426614174000")
+        val instant = Instant.parse("2026-11-18T03:00:17Z")
+        val offsetDateTime = OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 0, ZoneOffset.ofHours(9))
+        val bindings = listOf(
+            binding(0, InputValue.Text("a\\b"), "java.lang.String", null, "org.apache.ibatis.type.StringTypeHandler"),
+            binding(1, InputValue.BooleanValue(true), "java.lang.Boolean", null, "org.apache.ibatis.type.BooleanTypeHandler"),
+            binding(2, InputValue.UuidValue(uuid), "java.util.UUID", null, "org.apache.ibatis.type.ObjectTypeHandler"),
+            binding(3, InputValue.ArrayValue(listOf(InputValue.IntegerValue(BigInteger.valueOf(10)))), "byte[]", null, "org.apache.ibatis.type.ByteArrayTypeHandler"),
+            binding(4, InputValue.Text("A"), "java.lang.Character", null, "org.apache.ibatis.type.CharacterTypeHandler"),
+            binding(5, InputValue.NullValue, "java.lang.Object", null, "org.apache.ibatis.type.ObjectTypeHandler", effectiveJdbcType = "OTHER"),
+        )
+
+        val mysql = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "MySQL", sqlDialect = SqlDialect.MYSQL),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals(
+            "SELECT CONVERT(X'615c62' USING utf8mb4), TRUE, '$uuid', X'0a', 'A', NULL",
+            mysql.executionSql,
+        )
+
+        val oracle = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "Oracle", sqlDialect = SqlDialect.ORACLE),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals(
+            "SELECT 'a\\b', 1, '$uuid', HEXTORAW('0a'), 'A', NULL",
+            oracle.executionSql,
+        )
+
+        val mssql = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "Microsoft SQL Server", sqlDialect = SqlDialect.MSSQL),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals(
+            "SELECT N'a\\b', CAST(1 AS bit), CAST('$uuid' AS uniqueidentifier), 0x0a, N'A', NULL",
+            mssql.executionSql,
+        )
+
+        val h2 = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "H2", sqlDialect = SqlDialect.H2),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals(
+            "SELECT 'a\\b', TRUE, CAST('$uuid' AS uuid), X'0a', 'A', NULL",
+            h2.executionSql,
+        )
+
+        val sqlite = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "SQLite", sqlDialect = SqlDialect.SQLITE),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals(
+            "SELECT 'a\\b', 1, '$uuid', X'0a', 'A', NULL",
+            sqlite.executionSql,
+        )
+
+        val temporalBindings = listOf(
+            binding(0, InputValue.InstantValue(instant), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
+            binding(1, InputValue.OffsetDateTimeValue(offsetDateTime), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+        )
+        assertEquals(
+            "SELECT TIMESTAMPTZ '2026-11-18T03:00:17Z', TIMESTAMPTZ '2026-11-18T12:34:56+09:00'",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "PostgreSQL", SqlDialect.POSTGRESQL), acceptAllValidator)).executionSql,
+        )
+        assertEquals(
+            "SELECT TIMESTAMP '2026-11-18 03:00:17', TIMESTAMP '2026-11-18 03:34:56'",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "MySQL", SqlDialect.MYSQL), acceptAllValidator)).executionSql,
+        )
+        assertEquals(
+            "SELECT TIMESTAMP '2026-11-18 03:00:17 +00:00', TIMESTAMP '2026-11-18 12:34:56 +09:00'",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "Oracle", SqlDialect.ORACLE), acceptAllValidator)).executionSql,
+        )
+        assertEquals(
+            "SELECT CAST('2026-11-18T03:00:17+00:00' AS datetimeoffset), CAST('2026-11-18T12:34:56+09:00' AS datetimeoffset)",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+        )
+        assertEquals(
+            "SELECT TIMESTAMP WITH TIME ZONE '2026-11-18 03:00:17+00:00', TIMESTAMP WITH TIME ZONE '2026-11-18 12:34:56+09:00'",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "H2", SqlDialect.H2), acceptAllValidator)).executionSql,
+        )
+    }
+
+    @Test
+    fun sqliteTemporalTypesAndOracleTimeFailClosed() {
+        val sqliteCases = listOf(
+            binding(0, InputValue.DateValue(LocalDate.of(2026, 11, 18)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
+            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
+            binding(0, InputValue.InstantValue(Instant.parse("2026-11-18T03:00:17Z")), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 0, ZoneOffset.UTC)), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+        )
+        sqliteCases.forEach { temporal ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(temporal), "SQLite", SqlDialect.SQLITE),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
+                "prepared-plan-sql-binding-metadata-unsupported",
+            )
+        }
+
+        val oracleTime = binding(
+            0,
+            InputValue.TimeValue(LocalTime.of(12, 34, 56)),
+            "java.time.LocalTime",
+            null,
+            "org.apache.ibatis.type.LocalTimeTypeHandler",
+        )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?", listOf(oracleTime), "Oracle", SqlDialect.ORACLE),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
+            "prepared-plan-sql-binding-metadata-unsupported",
+        )
+    }
+
+    @Test
+    fun mssqlDecimalPrecisionOverflowFailsClosed() {
+        val overflow = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("9".repeat(39))),
+            "java.math.BigDecimal",
+            null,
+            "org.apache.ibatis.type.BigDecimalTypeHandler",
+        )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?", listOf(overflow), "Microsoft SQL Server", SqlDialect.MSSQL),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            "prepared-plan-sql-binding-value-unsupported",
         )
     }
 
@@ -201,6 +456,7 @@ class PreparedPlanSqlMaterializerTest {
                     sql = "SELECT pg_typeof(?)::text",
                     bindings = listOf(typedNull(0, "VARCHAR")),
                 ),
+                acceptAllValidator,
             ),
         )
 
@@ -226,6 +482,7 @@ class PreparedPlanSqlMaterializerTest {
                         ),
                     ),
                 ),
+                acceptAllValidator,
             ),
         )
 
@@ -236,36 +493,13 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
-    fun rejectsUnsupportedInstantUntilTimestampTimezoneSemanticsAreProven() {
-        val result = NativeExecutionPlanMaterializer.materialize(
-            plan(
-                sql = "SELECT ?::timestamp",
-                bindings = listOf(
-                    binding(
-                        0,
-                        InputValue.InstantValue(java.time.Instant.parse("2026-11-18T03:00:17Z")),
-                        "java.time.Instant",
-                        "TIMESTAMP",
-                        "org.apache.ibatis.type.InstantTypeHandler",
-                    ),
-                ),
-            ),
-        )
-
-        assertFailure(
-            result,
-            PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
-            "prepared-plan-sql-binding-metadata-unsupported",
-        )
-    }
-
-    @Test
     fun rejectsInvalidUtf16AndBinaryValuesOutsideSignedByteRange() {
         val invalidText = NativeExecutionPlanMaterializer.materialize(
             plan(
                 sql = "SELECT ?::varchar",
                 bindings = listOf(varchar(0, "\uD800")),
             ),
+            acceptAllValidator,
         )
         assertFailure(
             invalidText,
@@ -288,27 +522,12 @@ class PreparedPlanSqlMaterializerTest {
                     ),
                 ),
             ),
+            acceptAllValidator,
         )
         assertFailure(
             invalidBinary,
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
             "prepared-plan-sql-binding-value-unsupported",
-        )
-    }
-
-    @Test
-    fun markerCountMustMatchOrderedBindingCount() {
-        val result = NativeExecutionPlanMaterializer.materialize(
-            plan(
-                sql = "SELECT ?::BIGINT",
-                bindings = listOf(bigint(0, 1), varchar(1, "extra")),
-            ),
-        )
-
-        assertFailure(
-            result,
-            PreparedPlanSqlMaterializationFailureKind.PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
-            "prepared-plan-sql-placeholder-topology-unsupported",
         )
     }
 
@@ -328,6 +547,7 @@ class PreparedPlanSqlMaterializerTest {
                     ),
                 ),
             ),
+            acceptAllValidator,
         )
 
         val failure = assertFailure(
@@ -353,6 +573,7 @@ class PreparedPlanSqlMaterializerTest {
                     ),
                 ),
             ),
+            acceptAllValidator,
         )
 
         assertFailure(
@@ -372,27 +593,30 @@ class PreparedPlanSqlMaterializerTest {
             "org.apache.ibatis.type.BigIntegerTypeHandler",
         )
         val sql = "SELECT pg_typeof(?)::text"
-        val materialized = NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(stock)))
+        val materialized = NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(stock)), acceptAllValidator)
         assertEquals(
             "SELECT pg_typeof(CAST('${Long.MAX_VALUE}' AS numeric))::text",
-            (materialized as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql,
+            ready(materialized).executionSql,
         )
         val unsupported = listOf(
-            stock.metadata.copy(jdbcTypeIdentity = null),
+            stock.metadata.copy(jdbcTypeIdentity = null), // jdbcType=null while effectiveJdbcType=BIGINT -> drift
             stock.metadata.copy(effectiveJdbcTypeIdentity = "DECIMAL"),
             stock.metadata.copy(mappingJavaTypeIdentity = "java.lang.Object"),
             stock.metadata.copy(typeHandlerIdentity = "org.apache.ibatis.type.ObjectTypeHandler"),
         )
         unsupported.forEach { metadata ->
             assertFailure(
-                NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(stock.copy(metadata = metadata)))),
+                NativeExecutionPlanMaterializer.materialize(
+                    plan(sql, listOf(stock.copy(metadata = metadata))),
+                    acceptAllValidator,
+                ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
                 "prepared-plan-sql-binding-metadata-unsupported",
             )
         }
         val overflow = stock.copy(value = InputValue.IntegerValue(BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE)))
         assertFailure(
-            NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(overflow))),
+            NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(overflow)), acceptAllValidator),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
             "prepared-plan-sql-binding-value-unsupported",
         )
@@ -401,7 +625,9 @@ class PreparedPlanSqlMaterializerTest {
     private fun plan(
         sql: String,
         bindings: List<PreparedBinding> = emptyList(),
-        databaseId: String = "PostgreSQL",
+        databaseId: String? = "PostgreSQL",
+        sqlDialect: SqlDialect = SqlDialect.fromConventionalDatabaseId(databaseId?.let(::MyBatisDatabaseId)),
+        bindMarkerOffsets: List<Int>? = defaultOffsetsFor(sql, bindings.size),
     ): PreparedExecutionPlan {
         val file = SourceFileId("vfs:/Mapper.xml")
         val prepared = PreparedExecution(
@@ -417,21 +643,32 @@ class PreparedPlanSqlMaterializerTest {
                 languageDriverIdentity = "org.apache.ibatis.scripting.xmltags.XMLLanguageDriver",
                 databaseId = databaseId,
             ),
+            bindMarkerOffsets = bindMarkerOffsets,
         )
         val target = ResolvedExecutionTarget(
-            ExecutionTargetDescriptor(
+            descriptor = ExecutionTargetDescriptor(
                 ExecutionTargetId(
                     StableDataSourceId("fixture-ds"),
                     ExplicitSchemaIdentity("public"),
                 ),
                 "fixture",
             ),
-            MyBatisDatabaseId(databaseId),
+            effectiveDatabaseId = databaseId?.let(::MyBatisDatabaseId),
+            sqlDialect = sqlDialect,
         )
         return when (val result = PreparedExecutionPlanner.freeze(prepared, target)) {
             is PreparedExecutionPlanResult.Ready -> result.plan
             is PreparedExecutionPlanResult.Failed -> error("fixture plan failed: ${result.failure.code}")
         }
+    }
+
+    private fun defaultOffsetsFor(sql: String, bindingCount: Int): List<Int> {
+        if (bindingCount == 0) return emptyList()
+        val offsets = sql.indices.filter { sql[it] == '?' }
+        require(offsets.size == bindingCount) {
+            "fixture SQL must provide explicit bindMarkerOffsets when '?' count (${offsets.size}) != bindings ($bindingCount)"
+        }
+        return offsets
     }
 
     private fun bigint(index: Int, value: Long): PreparedBinding =
@@ -465,8 +702,9 @@ class PreparedPlanSqlMaterializerTest {
         index: Int,
         value: InputValue,
         javaType: String,
-        jdbcType: String,
+        jdbcType: String?,
         handler: String,
+        effectiveJdbcType: String? = jdbcType,
     ): PreparedBinding {
         val file = SourceFileId("vfs:/Mapper.xml")
         val revision = SourceRevision("r1")
@@ -490,7 +728,7 @@ class PreparedPlanSqlMaterializerTest {
                 declaredJavaTypeIdentity = JavaTypeIdentity(javaType),
                 mappingJavaTypeIdentity = javaType,
                 jdbcTypeIdentity = jdbcType,
-                effectiveJdbcTypeIdentity = jdbcType,
+                effectiveJdbcTypeIdentity = effectiveJdbcType,
                 typeHandlerIdentity = handler,
                 parameterMode = "IN",
                 numericScale = null,

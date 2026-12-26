@@ -149,7 +149,7 @@ class LeapExecutionDeliveryCoordinatorTest {
         val firstAdmission = coordinator.indexOf("val initialTarget = when (")
         val candidate = coordinator.indexOf("candidateAdapter.requestCandidate(")
         val continuation = coordinator.indexOf("private fun continueWithCandidate(")
-        val materialization = coordinator.indexOf("NativeExecutionPlanMaterializer.materialize(plan)", continuation)
+        val materialization = coordinator.indexOf("NativeExecutionPlanMaterializer.materialize(plan, lexicalValidator)", continuation)
         val approval = coordinator.indexOf("approvalAdapter.requestApproval(", materialization)
         val approvedDelivery = coordinator.indexOf("private fun deliverApproved(")
         val secondAdmission = coordinator.indexOf("val deliveryTarget = when (", approvedDelivery)

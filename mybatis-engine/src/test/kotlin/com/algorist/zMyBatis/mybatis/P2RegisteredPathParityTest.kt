@@ -453,6 +453,7 @@ class P2RegisteredPathParityTest {
         is InputValue.TimeValue -> value.value
         is InputValue.DateTimeValue -> value.value
         is InputValue.InstantValue -> value.value
+        is InputValue.OffsetDateTimeValue -> value.value
         is InputValue.UuidValue -> value.value
         is InputValue.ObjectValue -> value.entries.mapValues { canonicalInputValue(it.value) }
         is InputValue.MapValue -> value.entries.mapValues { canonicalInputValue(it.value) }

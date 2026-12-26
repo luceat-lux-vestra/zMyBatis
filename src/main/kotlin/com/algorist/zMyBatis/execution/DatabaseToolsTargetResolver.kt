@@ -2,6 +2,7 @@ package com.algorist.zMyBatis.execution
 
 import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
 import com.algorist.zMyBatis.core.execution.ResolvedExecutionTarget
+import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.execution.TargetResolutionFailure
 import com.algorist.zMyBatis.core.execution.TargetResolutionFailureKind
 import com.algorist.zMyBatis.core.source.ConventionalMyBatisDatabaseIds
@@ -89,7 +90,29 @@ internal object ExactTargetSelectionPolicy {
 internal fun classifyDatabaseToolsDatabaseId(dbms: Dbms?): MyBatisDatabaseId? = when (dbms) {
     Dbms.POSTGRES -> MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.POSTGRESQL)
     Dbms.ORACLE -> MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.ORACLE)
+    Dbms.MYSQL -> MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.MYSQL)
+    Dbms.MARIA -> MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.MARIADB)
+    Dbms.MSSQL, Dbms.AZURE, Dbms.MSSQL_LOCALDB ->
+        MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.MSSQL)
+    Dbms.H2 -> MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.H2)
+    Dbms.SQLITE -> MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.SQLITE)
     else -> null
+}
+
+/**
+ * Maps Database Tools [Dbms] to a target [SqlDialect] using JetBrains' built-in family
+ * classification (`isPostgres`, `isMysql`, `isOracle`, `isMicrosoft`, `isH2`, `isSqlite`) rather
+ * than manually enumerating vendor derivatives.
+ */
+internal fun classifyDatabaseToolsSqlDialect(dbms: Dbms?): SqlDialect = when {
+    dbms == null -> SqlDialect.ANSI
+    dbms.isPostgres -> SqlDialect.POSTGRESQL
+    dbms.isMysql -> SqlDialect.MYSQL
+    dbms.isOracle -> SqlDialect.ORACLE
+    dbms.isMicrosoft -> SqlDialect.MSSQL
+    dbms.isH2 -> SqlDialect.H2
+    dbms.isSqlite -> SqlDialect.SQLITE
+    else -> SqlDialect.ANSI
 }
 
 internal fun resolveDatabaseToolsDatabaseId(
@@ -100,6 +123,16 @@ internal fun resolveDatabaseToolsDatabaseId(
     throw ex
 } catch (_: Exception) {
     null
+}
+
+internal fun resolveDatabaseToolsSqlDialect(
+    dbmsLookup: () -> Dbms?,
+): SqlDialect = try {
+    classifyDatabaseToolsSqlDialect(dbmsLookup())
+} catch (ex: ProcessCanceledException) {
+    throw ex
+} catch (_: Exception) {
+    SqlDialect.ANSI
 }
 
 internal fun databaseToolsStableDataSourceId(dataSource: DbDataSource): String? = try {
@@ -164,6 +197,7 @@ internal class DatabaseToolsTargetResolver(
                 resolvedTarget = ResolvedExecutionTarget(
                     descriptor = selected.resolvedTarget.descriptor,
                     effectiveDatabaseId = resolveDatabaseToolsDatabaseId { selected.dataSource.dbms },
+                    sqlDialect = resolveDatabaseToolsSqlDialect { selected.dataSource.dbms },
                 ),
                 dataSource = selected.dataSource,
                 schema = selected.schema,

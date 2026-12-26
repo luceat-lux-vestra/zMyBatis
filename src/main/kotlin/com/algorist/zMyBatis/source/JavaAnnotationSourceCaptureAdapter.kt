@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.source
 import com.algorist.zMyBatis.core.source.CapturedStatement
 import com.algorist.zMyBatis.core.source.JavaAnnotationStatementVariantsCapture
 import com.algorist.zMyBatis.core.source.JavaAnnotationStatementVariant
+import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
 import com.algorist.zMyBatis.core.source.JavaStatementId
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
@@ -25,6 +26,7 @@ import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiEnumConstant
 import com.intellij.psi.PsiExpression
 import com.intellij.psi.PsiField
 import com.intellij.psi.PsiJavaFile
@@ -236,6 +238,7 @@ object JavaAnnotationSourceCaptureAdapter {
                 sourceName = parameter.name.takeIf { it.isNotBlank() },
                 typeIdentity = parameterTypeIdentities[index],
                 myBatisParamAlias = paramAlias,
+                enumMetadata = enumMetadata(parameter.type),
             )
         }
 
@@ -363,6 +366,16 @@ object JavaAnnotationSourceCaptureAdapter {
         if (!isResolvableType(type)) return null
         val canonicalText = type.canonicalText.takeIf(String::isNotBlank) ?: return null
         return JavaTypeIdentity(canonicalText)
+    }
+
+    private fun enumMetadata(type: PsiType): JavaEnumMetadata? {
+        val psiClass = (type as? PsiClassType)?.resolve() ?: return null
+        if (!psiClass.isEnum) return null
+        val constants = psiClass.fields
+            .filterIsInstance<PsiEnumConstant>()
+            .mapNotNull { it.name.takeIf(String::isNotBlank) }
+            .distinct()
+        return JavaEnumMetadata(constants)
     }
 
     private fun isResolvableType(type: PsiType): Boolean = when (type) {

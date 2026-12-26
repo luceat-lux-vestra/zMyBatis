@@ -1,8 +1,30 @@
 package com.algorist.zMyBatis.source
 
+import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
+import com.algorist.zMyBatis.core.input.InputCodec
+import com.algorist.zMyBatis.core.input.InputCodecFailureKind
+import com.algorist.zMyBatis.core.input.InputDecodeResult
+import com.algorist.zMyBatis.core.input.InputEnvironment
+import com.algorist.zMyBatis.core.input.InputEnvironmentResult
+import com.algorist.zMyBatis.core.input.InputScalarType
+import com.algorist.zMyBatis.core.input.InputShape
+import com.algorist.zMyBatis.core.input.InputValue
+import com.algorist.zMyBatis.core.input.ProvidedInput
+import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
+import com.algorist.zMyBatis.core.preparation.PreparationRequestResult
+import com.algorist.zMyBatis.core.preparation.PreparationResult
+import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
+import com.algorist.zMyBatis.core.source.CapturedStatement
+import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.SourceFileId
+import com.algorist.zMyBatis.core.source.SourceRange
 import com.algorist.zMyBatis.core.source.SourceRevision
+import com.algorist.zMyBatis.core.source.SourceSnapshot
+import com.algorist.zMyBatis.core.source.StatementKind
+import com.algorist.zMyBatis.core.source.StatementSourceGraph
 import com.algorist.zMyBatis.core.source.XmlStatementId
+import com.algorist.zMyBatis.mybatis.MyBatisInvocationContractFactory
+import com.algorist.zMyBatis.mybatis.XmlMapperPreparationEngine
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
@@ -505,6 +527,79 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
             ),
             XmlMapperMethodCaptureFailure.MISSING_METHOD,
         )
+    }
+
+    fun testEnumParameterCapturesConstantMetadataAndPreparesWithoutClassloadingUserEnum() {
+        myFixture.addFileToProject(
+            "fixture/OrderStatus.java",
+            """
+            package fixture;
+
+            public enum OrderStatus {
+                OPEN,
+                CLOSED
+            }
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(
+            "fixture/OrderMapper.java",
+            """
+            package fixture;
+
+            import org.apache.ibatis.annotations.Param;
+
+            interface OrderMapper {
+                Object findByStatus(@Param("status") OrderStatus status);
+            }
+            """.trimIndent(),
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+
+        val stmtId = statementId("fixture.OrderMapper", "findByStatus")
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, stmtId))
+        val param = capture.parameters.single()
+        assertEquals("fixture.OrderStatus", param.typeIdentity.value)
+        assertEquals(JavaEnumMetadata(listOf("OPEN", "CLOSED")), param.enumMetadata)
+
+        val xmlContent = """
+            <?xml version="1.0" encoding="UTF-8" ?>
+            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+            <mapper namespace="fixture.OrderMapper">
+                <select id="findByStatus">SELECT * FROM orders WHERE status = #{status}</select>
+            </mapper>
+        """.trimIndent()
+        val xmlSnapshot = SourceSnapshot(stmtId.sourceFileId, SourceRevision("xml-r1"), xmlContent)
+        val graph = StatementSourceGraph(
+            CapturedStatement(stmtId, StatementKind.SELECT, SourceRange(0, xmlContent.length)),
+            listOf(xmlSnapshot),
+            emptyList(),
+        )
+        val source = XmlMapperPreparationSource(graph, mapperMethod = capture)
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val requirement = contract.requirements.single()
+        assertEquals(InputShape.SCALAR, requirement.expectedType.shape)
+        assertEquals(InputScalarType.ENUM, requirement.expectedType.scalarType)
+        assertEquals(listOf("OPEN", "CLOSED"), requirement.expectedType.enumConstants)
+
+        val invalidDecode = InputCodec.decode("UNKNOWN", requirement)
+        assertTrue(invalidDecode is InputDecodeResult.Failure)
+        assertEquals(InputCodecFailureKind.INVALID_ENUM, (invalidDecode as InputDecodeResult.Failure).failure.kind)
+
+        val validDecode = InputCodec.decode("OPEN", requirement) as InputDecodeResult.Success
+        assertEquals(InputValue.Text("OPEN"), validDecode.value)
+
+        val env = (
+            InputEnvironment.validate(
+                contract,
+                listOf(ProvidedInput(requirement.id, validDecode.value, ExecutionInputOrigin.USER_ENTERED)),
+            ) as InputEnvironmentResult.Success
+            ).environment
+        val request = (MyBatisPreparationRequest.create(source, contract, env) as PreparationRequestResult.Ready).request
+        val prepared = XmlMapperPreparationEngine.prepare(request)
+        assertTrue("Expected enum preparation success, got $prepared", prepared is PreparationResult.Success)
+        val execution = (prepared as PreparationResult.Success).execution
+        assertEquals("SELECT * FROM orders WHERE status = ?", execution.sqlWithPlaceholders.trim())
+        assertEquals(InputValue.Text("OPEN"), execution.orderedBindings.single().value)
     }
 
     private fun statementId(namespace: String, methodName: String) = XmlStatementId(

@@ -147,11 +147,15 @@ internal object MyBatisInvocationParameterObjectFactory {
                 else -> null
             }
             if (wrapper == null) {
+                val singleType = when {
+                    resolvedParameterType != null -> resolvedParameterType
+                    parameter.enumMetadata != null -> MyBatisParameterType.Single(String::class.java)
+                    else -> MyBatisParameterType.Single(Map::class.java)
+                }
                 return Result.Success(
                     Ready(
                         parameterObject = value,
-                        parameterType = resolvedParameterType
-                            ?: MyBatisParameterType.Single(Map::class.java),
+                        parameterType = singleType,
                         aliasToRequirementId = emptyMap(),
                         directRequirementId = requirement.id,
                     ),

@@ -253,16 +253,27 @@ class XmlMapperPreparationProjectionParityTest {
     }
 
     @Test
-    fun selectedApplicationParameterTypeRemainsTypedRefusalInP1() {
-        val fixture = inlineFixture(
+    fun selectedDtoParameterTypeNormalizesToMapWhileReflectiveParameterTypeRemainsRefused() {
+        val dtoFixture = inlineFixture(
             mapperDocument(
                 "example.Mapper",
                 """<select id="find" parameterType="example.Payload">SELECT #{value}</select>""",
             ),
         )
+        val projected = ready(dtoFixture, null)
+        val rootContent = projected.documents.single { it.rootStatementDocument }.content
+        assertTrue(rootContent.contains("parameterType=\"map\""))
+        assertFalse(rootContent.contains("example.Payload"))
+
+        val reflectiveFixture = inlineFixture(
+            mapperDocument(
+                "example.Mapper",
+                """<select id="find" parameterType="java.lang.Runtime">SELECT #{value}</select>""",
+            ),
+        )
         val result = XmlMapperPreparationProjection.project(
-            fixture.source,
-            fixture.statementId,
+            reflectiveFixture.source,
+            reflectiveFixture.statementId,
             null,
         )
         assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
