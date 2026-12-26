@@ -308,40 +308,49 @@ public class SlotTrackingLanguageDriverTest {
         nestedSafeList.add(scalarArray);
         nestedSafeList.add("c");
 
-        // 1. Initial scan marks JDK-owned scalar containers DTO-free.
+        // 1. Initial scan marks JDK-owned scalar containers DTO-free and records one walk.
+        assertEquals(0, tracker.dtoContainerWalks());
         assertFalse(SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(nestedSafeList, tracker));
+        assertEquals(1, tracker.dtoContainerWalks());
         assertTrue(tracker.isKnownDtoFree(nestedSafeList));
         assertTrue(tracker.isKnownDtoFree(scalarArray));
 
-        // 2. Sibling/parent container holding both a cached container and a SandboxDtoMap is NOT masked.
+        // 2. Repeated scans short-circuit via the cache without walking again.
+        assertFalse(SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(nestedSafeList, tracker));
+        assertFalse(SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(scalarArray, tracker));
+        assertEquals(1, tracker.dtoContainerWalks());
+
+        // 3. Sibling/parent container holding both a cached container and a SandboxDtoMap is NOT masked.
         SandboxDtoMap dto = new SandboxDtoMap(1, false);
         dto.put("id", 42);
         List<Object> dtoBearingParent = new ArrayList<>();
         dtoBearingParent.add(scalarArray);
         dtoBearingParent.add(dto);
         assertTrue(SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(dtoBearingParent, tracker));
+        assertEquals(2, tracker.dtoContainerWalks());
         assertFalse(tracker.isKnownDtoFree(dtoBearingParent));
 
-        // 3. Non-JDK containers are never cached.
+        // 4. Non-JDK containers and non-JDK component arrays are never cached.
         Iterable<Object> customIterable = () -> List.<Object>of("x").iterator();
         assertFalse(SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(customIterable, tracker));
         assertFalse(tracker.isKnownDtoFree(customIterable));
+        SlotTrackingLanguageDriverTest[] nonJdkArray = new SlotTrackingLanguageDriverTest[0];
+        assertFalse(SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(nonJdkArray, tracker));
+        assertFalse(tracker.isKnownDtoFree(nonJdkArray));
 
-        // 4. White-box proof that the cache actually short-circuits repeated walks and reset() clears it.
-        scalarArray[0] = dto;
-        assertFalse(
-            "Cached container should short-circuit without re-walking",
-            SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(scalarArray, tracker)
-        );
+        // 5. reset() clears both the cache and walk counter so subsequent scans re-walk fresh data.
         tracker.reset();
+        assertEquals(0, tracker.dtoContainerWalks());
         assertFalse(tracker.isKnownDtoFree(scalarArray));
         assertFalse(tracker.isKnownDtoFree(nestedSafeList));
+        scalarArray[0] = dto;
         assertTrue(
             "After reset(), rescanning must detect the DTO",
             SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(scalarArray, tracker)
         );
+        assertEquals(1, tracker.dtoContainerWalks());
 
-        // 5. End-to-end sandbox check: caching safeItems inside <foreach> never masks a sibling DTO array.
+        // 6. End-to-end sandbox check: caching safeItems inside <foreach> never masks a sibling DTO array.
         Map<String, Object> dtoPayload = new LinkedHashMap<>();
         dtoPayload.put("id", 7);
         Map<String, Object> params = new LinkedHashMap<>();

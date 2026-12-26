@@ -343,6 +343,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         if (tracker.isKnownDtoFree(root)) {
             return false;
         }
+        tracker.recordDtoContainerWalk();
         Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         Deque<Object> stack = new ArrayDeque<>();
         stack.push(root);
@@ -413,15 +414,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
     }
 
     private static boolean isCacheableJdkContainer(Object value) {
-        Class<?> cls = value.getClass();
-        if (cls.isArray()) {
-            return !cls.getComponentType().isPrimitive();
-        }
-        if (!isCompositeContainer(value)) {
-            return false;
-        }
-        ClassLoader loader = cls.getClassLoader();
-        return loader == null || loader == ClassLoader.getPlatformClassLoader();
+        return isCompositeContainer(value) && SandboxParameterBuilder.isJdkOwned(value.getClass());
     }
 
     @SuppressWarnings("unchecked")

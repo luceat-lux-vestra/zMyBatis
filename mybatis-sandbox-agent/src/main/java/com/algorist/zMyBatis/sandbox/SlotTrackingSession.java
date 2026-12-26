@@ -142,6 +142,7 @@ final class SlotTrackingSession {
         private final Deque<List<String>> scopeStack = new ArrayDeque<>();
         private final Set<Object> dtoFreeContainers =
             Collections.newSetFromMap(new IdentityHashMap<>());
+        private int dtoContainerWalks = 0;
 
         SlotTracker(SlotSentinelAllocator.SlotSentinels sentinels) {
             this.sentinels = sentinels;
@@ -156,6 +157,7 @@ final class SlotTrackingSession {
             this.scopeStack.clear();
             this.scopeStack.push(new ArrayList<>());
             this.dtoFreeContainers.clear();
+            this.dtoContainerWalks = 0;
         }
 
         boolean isKnownDtoFree(Object container) {
@@ -164,6 +166,14 @@ final class SlotTrackingSession {
 
         void markDtoFree(Object container) {
             dtoFreeContainers.add(container);
+        }
+
+        void recordDtoContainerWalk() {
+            dtoContainerWalks++;
+        }
+
+        int dtoContainerWalks() {
+            return dtoContainerWalks;
         }
 
         void pushScope() {
