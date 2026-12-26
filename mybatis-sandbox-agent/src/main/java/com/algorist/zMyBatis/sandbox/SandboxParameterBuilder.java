@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.sandbox;
 import java.lang.reflect.Array;
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,7 +43,7 @@ final class SandboxParameterBuilder {
             Class<?> parameterType = singleParameterTypeName == null
                 ? null
                 : resolveJdkType(singleParameterTypeName);
-            Object materialized = materializeInbound(rawPayload);
+            Object materialized = materializeInbound(rawPayload, new IdentityHashMap<>());
             return new BuiltParameter(materialized, parameterType);
         }
         if (KIND_MULTI.equals(payloadKind)) {
@@ -52,21 +53,27 @@ final class SandboxParameterBuilder {
             if (!isJdkOwned(entries.getClass())) {
                 throw new IllegalArgumentException("mybatis-sandbox-multi-payload-not-jdk-owned");
             }
+            IdentityHashMap<Object, Object> memo = new IdentityHashMap<>();
             MapperMethod.ParamMap<Object> paramMap = new MapperMethod.ParamMap<>();
             for (Map.Entry<?, ?> entry : entries.entrySet()) {
                 if (!(entry.getKey() instanceof String key)) {
                     throw new IllegalArgumentException("mybatis-sandbox-multi-key-not-string");
                 }
-                paramMap.put(key, materializeInbound(entry.getValue()));
+                paramMap.put(key, materializeInbound(entry.getValue(), memo));
             }
             return new BuiltParameter(paramMap, MapperMethod.ParamMap.class);
         }
         throw new IllegalArgumentException("mybatis-sandbox-unknown-payload-kind");
     }
 
-    private static Object materializeInbound(Object value) {
+    private static Object materializeInbound(
+            Object value,
+            IdentityHashMap<Object, Object> memo) {
         if (value == null) {
             return null;
+        }
+        if (memo.containsKey(value)) {
+            return memo.get(value);
         }
         if (value instanceof AbstractMap.SimpleImmutableEntry<?, ?> envelope
                 && (DTO_ENVELOPE_MARKER.equals(envelope.getKey())
@@ -74,25 +81,31 @@ final class SandboxParameterBuilder {
                 && envelope.getValue() instanceof Map<?, ?> rawDto) {
             boolean ambiguousNested = NESTED_DTO_ENVELOPE_MARKER.equals(envelope.getKey());
             SandboxDtoMap dto = new SandboxDtoMap(rawDto.size(), ambiguousNested);
+            memo.put(value, dto);
             for (Map.Entry<?, ?> entry : rawDto.entrySet()) {
                 if (!(entry.getKey() instanceof String key)) {
                     throw new IllegalArgumentException("mybatis-sandbox-dto-key-not-string");
                 }
-                dto.put(key, materializeInbound(entry.getValue()));
+                dto.put(key, materializeInbound(entry.getValue(), memo));
             }
             return dto;
         }
         if (value instanceof Map<?, ?> rawMap) {
             Map<Object, Object> copy = new LinkedHashMap<>(rawMap.size());
+            memo.put(value, copy);
             for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
-                copy.put(entry.getKey(), materializeInbound(entry.getValue()));
+                copy.put(
+                    materializeInbound(entry.getKey(), memo),
+                    materializeInbound(entry.getValue(), memo)
+                );
             }
             return copy;
         }
         if (value instanceof List<?> rawList) {
             List<Object> copy = new ArrayList<>(rawList.size());
+            memo.put(value, copy);
             for (Object item : rawList) {
-                copy.add(materializeInbound(item));
+                copy.add(materializeInbound(item, memo));
             }
             return copy;
         }
@@ -100,8 +113,9 @@ final class SandboxParameterBuilder {
         if (type.isArray() && !type.getComponentType().isPrimitive()) {
             int len = Array.getLength(value);
             Object copy = Array.newInstance(type.getComponentType(), len);
+            memo.put(value, copy);
             for (int i = 0; i < len; i++) {
-                Array.set(copy, i, materializeInbound(Array.get(value, i)));
+                Array.set(copy, i, materializeInbound(Array.get(value, i), memo));
             }
             return copy;
         }

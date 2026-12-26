@@ -265,23 +265,31 @@ class XmlMapperPreparationProjectionParityTest {
         assertTrue(rootContent.contains("parameterType=\"map\""))
         assertFalse(rootContent.contains("example.Payload"))
 
-        val reflectiveFixture = inlineFixture(
-            mapperDocument(
-                "example.Mapper",
-                """<select id="find" parameterType="java.lang.Runtime">SELECT #{value}</select>""",
-            ),
-        )
-        val result = XmlMapperPreparationProjection.project(
-            reflectiveFixture.source,
-            reflectiveFixture.statementId,
-            null,
-        )
-        assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
-        result as XmlMapperPreparationProjection.Result.Failed
-        assertEquals(
-            "xml-preparation-runtime-class-loading-unsupported",
-            result.failure.code,
-        )
+        listOf(
+            "java.lang.Runtime",
+            "java.lang.ProcessBuilder.Redirect",
+            "org.w3c.dom.Document",
+            "org.xml.sax.XMLReader",
+            "org.ietf.jgss.GSSName",
+        ).forEach { jdkType ->
+            val reflectiveFixture = inlineFixture(
+                mapperDocument(
+                    "example.Mapper",
+                    """<select id="find" parameterType="$jdkType">SELECT #{value}</select>""",
+                ),
+            )
+            val result = XmlMapperPreparationProjection.project(
+                reflectiveFixture.source,
+                reflectiveFixture.statementId,
+                null,
+            )
+            assertTrue("Expected $jdkType to be refused, got $result", result is XmlMapperPreparationProjection.Result.Failed)
+            result as XmlMapperPreparationProjection.Result.Failed
+            assertEquals(
+                "xml-preparation-runtime-class-loading-unsupported",
+                result.failure.code,
+            )
+        }
     }
 
     @Test

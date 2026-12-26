@@ -35,10 +35,12 @@ object MyBatisPreparationEngine {
         StaticRawSubstitutionAdmission.failureOrNull(script, request)?.let {
             return PreparationResult.Failed(it)
         }
+        val enumContext = DynamicOgnlSafetyAdmission.EnumRelationalContext.fromRequest(request)
         if (containsDynamicScript(script)) {
             DynamicOgnlSafetyAdmission.failureForScript(
                 script,
                 databaseIdAvailable = request.effectiveDatabaseId != null,
+                enumContext = enumContext,
             )?.let {
                 return PreparationResult.Failed(it)
             }
@@ -47,6 +49,7 @@ object MyBatisPreparationEngine {
             DynamicOgnlSafetyAdmission.failureForExpressions(
                 rawExpressions,
                 databaseIdAvailable = request.effectiveDatabaseId != null,
+                enumContext = enumContext,
             )?.let {
                 return PreparationResult.Failed(it)
             }

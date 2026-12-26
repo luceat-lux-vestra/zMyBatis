@@ -101,19 +101,18 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                     index,
                     tracker
                 );
-                wrapped.add(
-                    new ForEachSqlNode(
-                        configuration,
-                        iterationBody,
-                        collection,
-                        nullable,
-                        index,
-                        item,
-                        open,
-                        close,
-                        separator
-                    )
+                ForEachSqlNode trackedForEach = new ForEachSqlNode(
+                    configuration,
+                    iterationBody,
+                    collection,
+                    nullable,
+                    index,
+                    item,
+                    open,
+                    close,
+                    separator
                 );
+                wrapped.add(new SlotTrackingForEachSqlNode(trackedForEach, collection));
             } else if (child instanceof TrimSqlNode trimNode) {
                 wrapped.add(new SlotTrackingScopedSqlNode(trimNode, tracker));
             } else {
@@ -228,6 +227,25 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
      * iteration so an earlier iteration's constant bind cannot mask a later iteration's item or
      * accumulate quadratically across iterations.
      */
+    private static final class SlotTrackingForEachSqlNode implements SqlNode {
+        private final ForEachSqlNode delegate;
+        private final String collectionExpression;
+
+        SlotTrackingForEachSqlNode(ForEachSqlNode delegate, String collectionExpression) {
+            this.delegate = delegate;
+            this.collectionExpression = collectionExpression;
+        }
+
+        @Override
+        public boolean apply(DynamicContext context) {
+            Object collectionValue = OgnlCache.getValue(collectionExpression, context.getBindings());
+            if (collectionValue instanceof SandboxDtoMap) {
+                throw new SandboxDtoMap.DtoForEachIterationUnsupportedException();
+            }
+            return delegate.apply(context);
+        }
+    }
+
     private static final class SlotTrackingForEachIterationNode implements SqlNode {
         private final SqlNode contents;
         private final String collectionExpression;

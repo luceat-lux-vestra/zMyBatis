@@ -376,6 +376,121 @@ public class SlotTrackingLanguageDriverTest {
         assertEquals("DTO_RAW_INTERPOLATION_UNSUPPORTED", rejected.get("failureStage"));
     }
 
+    @Test
+    public void foreachOverSandboxDtoMapFailsClosedWhileGenuineMapIterates() throws Exception {
+        Map<String, Object> dtoPayload = new LinkedHashMap<>();
+        dtoPayload.put("a", 1);
+        dtoPayload.put("b", 2);
+        Object dtoEnvelope = new AbstractMap.SimpleImmutableEntry<>(
+            SandboxParameterBuilder.DTO_ENVELOPE_MARKER,
+            dtoPayload
+        );
+        Map<String, Object> dtoRejected = invokeSandboxScript(
+            "<script>SELECT <foreach collection=\"_parameter\" item=\"v\" separator=\",\">1</foreach></script>",
+            "SINGLE",
+            dtoEnvelope,
+            "java.util.Map"
+        );
+        assertEquals("FAILED", dtoRejected.get("status"));
+        assertEquals("DTO_FOREACH_ITERATION_UNSUPPORTED", dtoRejected.get("failureStage"));
+
+        String mapScript =
+            "<script>SELECT <foreach collection=\"_parameter\" item=\"v\" separator=\",\">#{v}</foreach></script>";
+        BoundSql stockMap = stockScriptBoundSql(mapScript, dtoPayload);
+        Map<String, Object> genuineMapResult = invokeSandboxScript(
+            mapScript,
+            "SINGLE",
+            dtoPayload,
+            "java.util.Map"
+        );
+        assertEquals("READY", genuineMapResult.get("status"));
+        assertEquals(stockMap.getSql(), genuineMapResult.get("sql"));
+    }
+
+    @Test
+    public void sharedParameterAliasIdentityPreservedAcrossMultiParamMaterialization() throws Exception {
+        List<String[]> sharedRows = new ArrayList<>();
+        sharedRows.add(new String[] {"x", "y"});
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("rows", sharedRows);
+        params.put("param1", sharedRows);
+
+        String script = "<script>SELECT 1 <if test=\"rows == param1\">WHERE 1 = 1</if></script>";
+        BoundSql stock = stockScriptBoundSql(script, params);
+        Map<String, Object> result = invokeSandboxScript(script, "MULTI", params, null);
+        assertEquals("READY", result.get("status"));
+        assertEquals(stock.getSql(), result.get("sql"));
+        assertTrue(((String) result.get("sql")).contains("WHERE 1 = 1"));
+    }
+
+    @Test
+    public void trimLocalBindDoesNotLeakToEnclosingContextMatchingStockMyBatis360() throws Exception {
+        String mapperXml = XML_HEADER
+            + "<mapper namespace=\"demo.TrimScopeMapper\">\n"
+            + "  <select id=\"q1\"><trim><bind name=\"col\" value=\"userId\"/></trim> SELECT ${col}</select>\n"
+            + "  <select id=\"q2\"><trim><bind name=\"col\" value=\"'safe'\"/></trim> SELECT ${col}</select>\n"
+            + "</mapper>\n";
+
+        Map<String, Object> p1 = new LinkedHashMap<>();
+        p1.put("userId", "from_user");
+        BoundSql stock1 = stockXmlBoundSql(mapperXml, "demo.TrimScopeMapper.q1", p1);
+        Map<String, Object> sandbox1 = invokeSandboxXml(
+            List.of("demo/TrimScopeMapper.xml"),
+            List.of(mapperXml),
+            "demo/TrimScopeMapper.xml",
+            "demo.TrimScopeMapper.q1",
+            "SELECT",
+            "SINGLE",
+            p1,
+            "java.util.Map"
+        );
+        assertEquals("READY", sandbox1.get("status"));
+        assertEquals("SELECT", stock1.getSql());
+        assertEquals(stock1.getSql(), sandbox1.get("sql"));
+
+        // With MULTI (MapperMethod.ParamMap), <bind name="col"> inside <trim> is NOT visible after
+        // </trim>, so ${col} fails with BindingException in stock MyBatis 3.6.0 and the sandbox alike.
+        boolean multiThrewBinding = false;
+        try {
+            invokeSandboxXml(
+                List.of("demo/TrimScopeMapper.xml"),
+                List.of(mapperXml),
+                "demo/TrimScopeMapper.xml",
+                "demo.TrimScopeMapper.q1",
+                "SELECT",
+                "MULTI",
+                p1,
+                null
+            );
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            multiThrewBinding = e.getCause() != null
+                && "org.apache.ibatis.binding.BindingException".equals(e.getCause().getClass().getName());
+        }
+        assertTrue("Expected MULTI ParamMap lookup of trimmed-away bind 'col' to throw BindingException", multiThrewBinding);
+
+        Map<String, Object> p2 = new LinkedHashMap<>();
+        p2.put("col", "CALLER_COL");
+        BoundSql stock2 = stockXmlBoundSql(mapperXml, "demo.TrimScopeMapper.q2", p2);
+        Map<String, Object> sandbox2 = invokeSandboxXml(
+            List.of("demo/TrimScopeMapper.xml"),
+            List.of(mapperXml),
+            "demo/TrimScopeMapper.xml",
+            "demo.TrimScopeMapper.q2",
+            "SELECT",
+            "MULTI",
+            p2,
+            null
+        );
+        assertEquals("READY", sandbox2.get("status"));
+        assertEquals("SELECT CALLER_COL", stock2.getSql());
+        assertEquals(stock2.getSql(), sandbox2.get("sql"));
+        // Observed raw origin for ${col} after </trim> must NOT carry the trimmed-away 'safe' bind.
+        @SuppressWarnings("unchecked")
+        List<List<String>> origins = (List<List<String>>) sandbox2.get("observedRawOrigins");
+        assertEquals(1, origins.size());
+        assertTrue(origins.get(0).isEmpty());
+    }
+
     private static BoundSql stockXmlBoundSql(String mapperXml, String statementId, Object param) {
         Configuration config = new Configuration();
         XMLMapperBuilder builder = new XMLMapperBuilder(

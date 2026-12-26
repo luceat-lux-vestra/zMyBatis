@@ -94,6 +94,9 @@ public final class MyBatisSandboxAgent {
             if (hasDtoRawInterpolationFailure(failure)) {
                 return failure("DTO_RAW_INTERPOLATION_UNSUPPORTED", null);
             }
+            if (hasDtoForEachIterationFailure(failure)) {
+                return failure("DTO_FOREACH_ITERATION_UNSUPPORTED", null);
+            }
             throw failure;
         }
         if (boundSql == null) {
@@ -223,6 +226,9 @@ public final class MyBatisSandboxAgent {
         } catch (Throwable failure) {
             if (hasDtoRawInterpolationFailure(failure)) {
                 return failure("DTO_RAW_INTERPOLATION_UNSUPPORTED", null);
+            }
+            if (hasDtoForEachIterationFailure(failure)) {
+                return failure("DTO_FOREACH_ITERATION_UNSUPPORTED", null);
             }
             throw failure;
         }
@@ -550,10 +556,18 @@ public final class MyBatisSandboxAgent {
     }
 
     private static boolean hasDtoRawInterpolationFailure(Throwable failure) {
+        return hasCauseOfType(failure, SandboxDtoMap.DtoRawInterpolationUnsupportedException.class);
+    }
+
+    private static boolean hasDtoForEachIterationFailure(Throwable failure) {
+        return hasCauseOfType(failure, SandboxDtoMap.DtoForEachIterationUnsupportedException.class);
+    }
+
+    private static boolean hasCauseOfType(Throwable failure, Class<? extends Throwable> expected) {
         Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         Throwable current = failure;
         while (current != null && visited.add(current)) {
-            if (current instanceof SandboxDtoMap.DtoRawInterpolationUnsupportedException) {
+            if (expected.isInstance(current)) {
                 return true;
             }
             current = current.getCause();

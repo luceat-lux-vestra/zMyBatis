@@ -279,7 +279,7 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialect.MYSQL to "SELECT balance-(-5) FROM accounts WHERE id = 1",
             SqlDialect.ORACLE to "SELECT balance-(-5) FROM accounts WHERE id = 1",
             SqlDialect.MSSQL to "SELECT balance-(-5) FROM accounts WHERE id = 1",
-            SqlDialect.H2 to "SELECT balance-(-5) FROM accounts WHERE id = 1",
+            SqlDialect.H2 to "SELECT balance-CAST('-5' AS INTEGER) FROM accounts WHERE id = 1",
             SqlDialect.SQLITE to "SELECT balance-(-5) FROM accounts WHERE id = 1",
         )
         expectedByDialect.forEach { (dialect, expectedSql) ->
@@ -693,6 +693,65 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
         assertEquals("SELECT 1.5f, 1-(-1.5f), 1.0E200d, 1-(-1.5d), 1-(-0.0f), 1-(-0.0d) FROM dual", result.executionSql)
+    }
+
+    @Test
+    fun h2NumericBindingsUseExplicitTypePreservingCasts() {
+        val bindings = listOf(
+            binding(0, InputValue.IntegerValue(BigInteger.valueOf(127)), "java.lang.Byte", null, "org.apache.ibatis.type.ByteTypeHandler"),
+            binding(1, InputValue.IntegerValue(BigInteger.valueOf(32767)), "java.lang.Short", null, "org.apache.ibatis.type.ShortTypeHandler"),
+            binding(2, InputValue.IntegerValue(BigInteger.valueOf(2147483647)), "java.lang.Long", null, "org.apache.ibatis.type.LongTypeHandler"),
+            binding(3, InputValue.IntegerValue(BigInteger("123456789012345678901234567890")), "java.math.BigInteger", null, "org.apache.ibatis.type.BigIntegerTypeHandler"),
+            binding(4, InputValue.DecimalValue(BigDecimal("1.5")), "java.lang.Float", null, "org.apache.ibatis.type.FloatTypeHandler"),
+            binding(5, InputValue.DecimalValue(BigDecimal("1.0E200")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
+            binding(6, InputValue.DecimalValue(BigDecimal("1")), "java.math.BigDecimal", null, "org.apache.ibatis.type.BigDecimalTypeHandler"),
+            binding(7, InputValue.DecimalValue(BigDecimal("1.50")), "java.math.BigDecimal", null, "org.apache.ibatis.type.BigDecimalTypeHandler"),
+            binding(8, InputValue.DecimalValue(BigDecimal("1E+3")), "java.math.BigDecimal", null, "org.apache.ibatis.type.BigDecimalTypeHandler"),
+        )
+        val result = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?, ?, ? + 1, ?, ?, ?, ? / 2, ?, ?", bindings, "H2", SqlDialect.H2),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals(
+            "SELECT CAST('127' AS TINYINT), CAST('32767' AS SMALLINT), CAST('2147483647' AS BIGINT) + 1, CAST('123456789012345678901234567890' AS NUMERIC(30, 0)), CAST('1.5' AS REAL), CAST('1.0E200' AS DOUBLE PRECISION), CAST('1' AS NUMERIC(1, 0)) / 2, CAST('1.50' AS NUMERIC(3, 2)), CAST('1000' AS NUMERIC(4, 0))",
+            result.executionSql,
+        )
+    }
+
+    @Test
+    fun oracleBinaryRejectsValuesAbove2000BytesAndAllows2000ByteBoundary() {
+        val atBoundary = binding(
+            0,
+            InputValue.ArrayValue(List(2000) { InputValue.IntegerValue(BigInteger.valueOf(0x0a)) }),
+            "byte[]",
+            null,
+            "org.apache.ibatis.type.ByteArrayTypeHandler",
+        )
+        val readySql = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ? FROM dual", listOf(atBoundary), "Oracle", SqlDialect.ORACLE),
+                acceptAllValidator,
+            ),
+        ).executionSql
+        assertEquals("SELECT HEXTORAW('${"0a".repeat(2000)}') FROM dual", readySql)
+
+        val aboveBoundary = binding(
+            0,
+            InputValue.ArrayValue(List(2001) { InputValue.IntegerValue(BigInteger.valueOf(0x0a)) }),
+            "byte[]",
+            null,
+            "org.apache.ibatis.type.ByteArrayTypeHandler",
+        )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ? FROM dual", listOf(aboveBoundary), "Oracle", SqlDialect.ORACLE),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            "prepared-plan-sql-binding-value-unsupported",
+        )
     }
 
     @Test

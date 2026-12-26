@@ -443,8 +443,22 @@ internal object SqlDialectLiteralRenderer {
                     RenderResult.Ready(safeNumericToken(text, isNegative))
                 }
             }
-            SqlDialect.MYSQL, SqlDialect.H2 ->
+            SqlDialect.MYSQL ->
                 RenderResult.Ready(safeNumericToken(text, isNegative))
+            SqlDialect.H2 -> when (semanticType) {
+                SemanticType.BYTE -> RenderResult.Ready("CAST('$text' AS TINYINT)")
+                SemanticType.SHORT -> RenderResult.Ready("CAST('$text' AS SMALLINT)")
+                SemanticType.INTEGER -> RenderResult.Ready("CAST('$text' AS INTEGER)")
+                SemanticType.LONG -> RenderResult.Ready("CAST('$text' AS BIGINT)")
+                SemanticType.BIG_INTEGER -> {
+                    val digits = value.abs().toString().length.coerceAtLeast(1)
+                    if (digits > H2_MAX_NUMERIC_PRECISION) {
+                        RenderResult.ValueUnsupported
+                    } else {
+                        RenderResult.Ready("CAST('$text' AS NUMERIC($digits, 0))")
+                    }
+                }
+            }
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
@@ -493,18 +507,21 @@ internal object SqlDialectLiteralRenderer {
                 SemanticType.FLOAT -> RenderResult.Ready("CAST(${value.toFloat()} AS real)")
                 SemanticType.DOUBLE -> RenderResult.Ready("CAST(${value.toDouble()} AS float)")
                 SemanticType.BIG_DECIMAL -> {
-                    val normalized = if (value.scale() < 0) value.setScale(0) else value
-                    val scale = normalized.scale()
-                    val digits = normalized.unscaledValue().abs().toString().length
-                    val precision = maxOf(digits, scale).coerceAtLeast(1)
-                    if (precision > MSSQL_MAX_DECIMAL_PRECISION || scale > MSSQL_MAX_DECIMAL_PRECISION) {
-                        RenderResult.ValueUnsupported
-                    } else {
-                        RenderResult.Ready("CAST('${normalized.toPlainString()}' AS decimal($precision, $scale))")
-                    }
+                    val (formatted, precision, scale) = boundedDecimalFormat(value, MSSQL_MAX_DECIMAL_PRECISION)
+                        ?: return RenderResult.ValueUnsupported
+                    RenderResult.Ready("CAST('$formatted' AS decimal($precision, $scale))")
                 }
             }
-            SqlDialect.MYSQL, SqlDialect.H2, SqlDialect.SQLITE ->
+            SqlDialect.H2 -> when (semanticType) {
+                SemanticType.FLOAT -> RenderResult.Ready("CAST('${value.toFloat()}' AS REAL)")
+                SemanticType.DOUBLE -> RenderResult.Ready("CAST('${value.toDouble()}' AS DOUBLE PRECISION)")
+                SemanticType.BIG_DECIMAL -> {
+                    val (formatted, precision, scale) = boundedDecimalFormat(value, H2_MAX_NUMERIC_PRECISION)
+                        ?: return RenderResult.ValueUnsupported
+                    RenderResult.Ready("CAST('$formatted' AS NUMERIC($precision, $scale))")
+                }
+            }
+            SqlDialect.MYSQL, SqlDialect.SQLITE ->
                 RenderResult.Ready(safeNumericToken(plain, isNegative))
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
@@ -584,6 +601,9 @@ internal object SqlDialectLiteralRenderer {
     }
 
     private fun renderBinary(dialect: SqlDialect, value: InputValue.ArrayValue): RenderResult {
+        if (dialect == SqlDialect.ORACLE && value.elements.size > ORACLE_MAX_RAW_BYTES) {
+            return RenderResult.ValueUnsupported
+        }
         val hex = StringBuilder(value.elements.size * 2)
         for (element in value.elements) {
             val integer = (element as? InputValue.IntegerValue)?.value
@@ -849,6 +869,25 @@ internal object SqlDialectLiteralRenderer {
         return parts.joinToString(" || ")
     }
 
+    private fun boundedDecimalFormat(value: BigDecimal, maxPrecision: Int): Triple<String, Int, Int>? {
+        val normalized = if (value.scale() < 0) {
+            if (value.signum() == 0) {
+                BigDecimal.ZERO
+            } else {
+                val expandedDigits = value.precision().toLong() - value.scale().toLong()
+                if (expandedDigits > maxPrecision.toLong()) return null
+                value.setScale(0)
+            }
+        } else {
+            value
+        }
+        val scale = normalized.scale()
+        val digits = normalized.unscaledValue().abs().toString().length
+        val precision = maxOf(digits, scale).coerceAtLeast(1)
+        if (precision > maxPrecision || scale > maxPrecision) return null
+        return Triple(normalized.toPlainString(), precision, scale)
+    }
+
     private fun isRepresentableInOracleNumber(value: BigDecimal): Boolean {
         val stripped = value.stripTrailingZeros()
         if (stripped.signum() == 0) return true
@@ -920,10 +959,12 @@ internal object SqlDialectLiteralRenderer {
     private const val MSSQL_MAX_DECIMAL_PRECISION = 38
     private const val MSSQL_MAX_OFFSET_SECONDS = 14 * 3600
     private const val MSSQL_MIN_NANO_STEP = 100
+    private const val H2_MAX_NUMERIC_PRECISION = 100_000
     private const val ORACLE_MAX_NUMBER_DIGITS = 38
     private const val ORACLE_MIN_NUMBER_EXPONENT = -130
     private const val ORACLE_MAX_NUMBER_EXPONENT = 125
     private const val ORACLE_MAX_VARCHAR2_BYTES = 4000
+    private const val ORACLE_MAX_RAW_BYTES = ORACLE_MAX_VARCHAR2_BYTES / 2
     private const val MYSQL_MIN_UNIXTIME_SEC = 0L
     private const val MYSQL_MAX_UNIXTIME_SEC = 2_147_483_647L
     private const val HEX_DIGITS = "0123456789abcdef"

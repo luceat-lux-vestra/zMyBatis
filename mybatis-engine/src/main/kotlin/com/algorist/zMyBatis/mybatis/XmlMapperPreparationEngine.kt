@@ -60,6 +60,7 @@ object XmlMapperPreparationEngine {
         DynamicOgnlSafetyAdmission.failureForMapperDocuments(
             projection.documents.map { it.content },
             databaseIdAvailable = request.effectiveDatabaseId != null,
+            enumContext = DynamicOgnlSafetyAdmission.EnumRelationalContext.fromRequest(request),
         )?.let { return PreparationResult.Failed(it) }
 
         val dynamicDocuments = projection.documents.filter { document ->

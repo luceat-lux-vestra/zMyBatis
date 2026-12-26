@@ -63,13 +63,12 @@ internal object XmlMapperPreparationProjection {
     private val validJavaTypeIdentifier = Regex(
         """^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*$""",
     )
-    private val forbiddenDtoParameterTypePrefixes = listOf(
-        "java.",
-        "javax.",
+    private val bootModulePackages: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ModuleLayer.boot().modules().flatMapTo(HashSet()) { it.packages }
+    }
+
+    private val forbiddenNonJdkFrameworkPrefixes = listOf(
         "jakarta.",
-        "sun.",
-        "com.sun.",
-        "jdk.",
         "org.apache.ibatis.",
     )
 
@@ -352,7 +351,25 @@ internal object XmlMapperPreparationProjection {
     internal fun isNormalizableDtoParameterType(parameterType: String): Boolean {
         val trimmed = parameterType.trim()
         if (!validJavaTypeIdentifier.matches(trimmed)) return false
-        return forbiddenDtoParameterTypePrefixes.none { trimmed.startsWith(it) }
+        if (forbiddenNonJdkFrameworkPrefixes.any { trimmed.startsWith(it) }) return false
+        if (isJdkBootOrPlatformType(trimmed)) return false
+        return true
+    }
+
+    private fun isJdkBootOrPlatformType(typeName: String): Boolean {
+        var dot = typeName.lastIndexOf('.')
+        while (dot > 0) {
+            if (typeName.substring(0, dot) in bootModulePackages) {
+                return true
+            }
+            dot = typeName.lastIndexOf('.', dot - 1)
+        }
+        return try {
+            Class.forName(typeName, false, ClassLoader.getPlatformClassLoader())
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun exactDatabaseId(element: Element): String? =

@@ -169,7 +169,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             Triple(ConventionalMyBatisDatabaseIds.MSSQL, SqlDialect.MSSQL,
                 "SELECT id FROM orders WHERE status = N'OPEN' AND balance = balance-CAST('-5' AS decimal(1, 0)) AND owner_id = CAST('$ownerId' AS uniqueidentifier)"),
             Triple(ConventionalMyBatisDatabaseIds.H2, SqlDialect.H2,
-                "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-(-5) AND owner_id = CAST('$ownerId' AS uuid)"),
+                "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-CAST('-5' AS NUMERIC(1, 0)) AND owner_id = CAST('$ownerId' AS uuid)"),
             Triple(ConventionalMyBatisDatabaseIds.SQLITE, SqlDialect.SQLITE,
                 "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-(-5) AND owner_id = '$ownerId'"),
         )
@@ -634,6 +634,156 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val rawRes = XmlMapperPreparationEngine.prepare(rawReq)
         assertTrue(rawRes is PreparationResult.Failed)
         assertEquals("mybatis-enum-raw-to-string-unsupported", (rawRes as PreparationResult.Failed).failure.code)
+    }
+
+    fun testEnumRelationalComparisonsFailClosedWhileEqualityAndUnrelatedComparisonsSucceed() {
+        val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val leftEnum = JavaMethodParameterMetadata(
+            index = 0,
+            sourceName = "left",
+            typeIdentity = JavaTypeIdentity("com.acme.Status"),
+            myBatisParamAlias = "left",
+            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+        )
+        val rightEnum = JavaMethodParameterMetadata(
+            index = 1,
+            sourceName = "right",
+            typeIdentity = JavaTypeIdentity("com.acme.Status"),
+            myBatisParamAlias = "right",
+            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+        )
+        val limitParam = parameter(2, "limit", "java.lang.Integer", "limit")
+
+        // Relational comparisons involving enum operands (direct, keyword, _parameter, or via <bind>) must fail closed
+        listOf(
+            """<select id="find">SELECT 1 <if test="left > right">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="left &lt;= 'ZEBRA'">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="left gt right">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="_parameter.left >= _parameter.right">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="s" value="left"/>SELECT 1 <if test="s > right">WHERE 1 = 1</if></select>""",
+        ).forEach { body ->
+            val src = xmlSource(body = body, parameters = listOf(leftEnum, rightEnum, limitParam))
+            val contract = MyBatisInvocationContractFactory.build(src)
+            val env = environment(
+                contract,
+                listOf(
+                    contract.requirements[0].id to InputValue.Text("ALPHA"),
+                    contract.requirements[1].id to InputValue.Text("ZEBRA"),
+                    contract.requirements[2].id to InputValue.IntegerValue(BigInteger.TEN),
+                ),
+            )
+            val req = (MyBatisPreparationRequest.create(src, contract, env, pgTarget.effectiveDatabaseId) as PreparationRequestResult.Ready).request
+            val res = XmlMapperPreparationEngine.prepare(req)
+            assertTrue("Expected enum relational comparison to fail closed for $body, got $res", res is PreparationResult.Failed)
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (res as PreparationResult.Failed).failure.kind)
+            assertEquals("mybatis-enum-relational-comparison-unsupported", res.failure.code)
+        }
+
+        // Single direct (unannotated) enum parameter relational comparison must also fail closed
+        val singleEnum = JavaMethodParameterMetadata(
+            index = 0,
+            sourceName = "status",
+            typeIdentity = JavaTypeIdentity("com.acme.Status"),
+            myBatisParamAlias = null,
+            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+        )
+        val singleRelSrc = xmlSource(
+            body = """<select id="find">SELECT 1 <if test="_parameter > 'ALPHA'">WHERE 1 = 1</if></select>""",
+            parameters = listOf(singleEnum),
+        )
+        val singleRelContract = MyBatisInvocationContractFactory.build(singleRelSrc)
+        val singleRelEnv = environment(singleRelContract, listOf(singleRelContract.requirements.single().id to InputValue.Text("ZEBRA")))
+        val singleRelReq = (MyBatisPreparationRequest.create(singleRelSrc, singleRelContract, singleRelEnv, pgTarget.effectiveDatabaseId) as PreparationRequestResult.Ready).request
+        val singleRelRes = XmlMapperPreparationEngine.prepare(singleRelReq)
+        assertTrue(singleRelRes is PreparationResult.Failed)
+        assertEquals("mybatis-enum-relational-comparison-unsupported", (singleRelRes as PreparationResult.Failed).failure.code)
+
+        // Name-based equality (== / !=) and unrelated relational comparisons remain supported
+        val eqSrc = xmlSource(
+            body = """<select id="find">SELECT 1 <if test="left == 'ALPHA' and left != right and limit > 5">WHERE status = #{left}</if></select>""",
+            parameters = listOf(leftEnum, rightEnum, limitParam),
+        )
+        val eqContract = MyBatisInvocationContractFactory.build(eqSrc)
+        val eqEnv = environment(
+            eqContract,
+            listOf(
+                eqContract.requirements[0].id to InputValue.Text("ALPHA"),
+                eqContract.requirements[1].id to InputValue.Text("ZEBRA"),
+                eqContract.requirements[2].id to InputValue.IntegerValue(BigInteger.TEN),
+            ),
+        )
+        val eqPrepared = prepareXml(eqSrc, eqContract, eqEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT 1 WHERE status = ?", normalize(eqPrepared.sqlWithPlaceholders))
+    }
+
+    fun testDtoForeachRefusedAndSharedAliasIdentityAndTrimBindScopeEnforcedEndToEnd() {
+        val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+
+        // 1. <foreach> over a reconstructed DTO must fail closed (stock MyBatis rejects non-iterable DTOs)
+        val dtoForeachSrc = xmlSource(
+            body = """<select id="find" parameterType="com.acme.Query">SELECT <foreach collection="_parameter" item="v" separator=",">1</foreach></select>""",
+            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+        )
+        val dtoForeachContract = MyBatisInvocationContractFactory.build(dtoForeachSrc)
+        val dtoForeachEnv = environment(
+            dtoForeachContract,
+            listOf(
+                dtoForeachContract.requirements.single().id to InputValue.ObjectValue(
+                    mapOf("a" to InputValue.IntegerValue(BigInteger.ONE), "b" to InputValue.IntegerValue(BigInteger.TWO)),
+                ),
+            ),
+        )
+        val dtoForeachReq = (MyBatisPreparationRequest.create(dtoForeachSrc, dtoForeachContract, dtoForeachEnv, pgTarget.effectiveDatabaseId) as PreparationRequestResult.Ready).request
+        val dtoForeachRes = XmlMapperPreparationEngine.prepare(dtoForeachReq)
+        assertTrue(dtoForeachRes is PreparationResult.Failed)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (dtoForeachRes as PreparationResult.Failed).failure.kind)
+        assertEquals("mybatis-dto-foreach-iteration-unsupported", dtoForeachRes.failure.code)
+
+        // 2. Shared identity across aliases (rows == param1 with List<String[]>) must evaluate true
+        val sharedAliasSrc = xmlSource(
+            body = """<select id="find">SELECT 1 <if test="rows == param1">WHERE 1 = 1</if></select>""",
+            parameters = listOf(parameter(0, "rows", "java.util.List<java.lang.String[]>", "rows")),
+        )
+        val sharedAliasContract = MyBatisInvocationContractFactory.build(sharedAliasSrc)
+        val sharedAliasEnv = environment(
+            sharedAliasContract,
+            listOf(
+                sharedAliasContract.requirements.single().id to InputValue.ListValue(
+                    listOf(InputValue.ArrayValue(listOf(InputValue.Text("x"), InputValue.Text("y")))),
+                ),
+            ),
+        )
+        val sharedAliasPrepared = prepareXml(sharedAliasSrc, sharedAliasContract, sharedAliasEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT 1 WHERE 1 = 1", normalize(sharedAliasPrepared.sqlWithPlaceholders))
+
+        // 3. <trim><bind name="col" value="'safe'"/></trim> does NOT shadow caller @Param("col") in MyBatis 3.6.0
+        //    (TrimSqlNode$FilteredDynamicContext copies bindings into a child ContextMap). Because the static
+        //    contract scanner treats `col` as a local bind name and withholds caller raw approval, runtime
+        //    SlotTrackingScopedSqlNode pops the trim scope so unapproved caller `${col}` fails closed instead
+        //    of silently bypassing raw-input approval as RUNTIME_OBSERVED.
+        val trimScopeSrc = xmlSource(
+            body = """<select id="find"><trim><bind name="col" value="'safe'"/></trim> SELECT ${raw("col")} FROM t WHERE id = #{id}</select>""",
+            parameters = listOf(
+                parameter(0, "col", "java.lang.String", "col"),
+                parameter(1, "id", "java.lang.Long", "id"),
+            ),
+        )
+        val trimScopeContract = MyBatisInvocationContractFactory.build(trimScopeSrc)
+        val trimScopeEnv = environment(
+            trimScopeContract,
+            listOf(
+                trimScopeContract.requirements[0].id to InputValue.Text("id"),
+                trimScopeContract.requirements[1].id to InputValue.IntegerValue(BigInteger.ONE),
+            ),
+        )
+        val trimScopeReq = (
+            MyBatisPreparationRequest.create(trimScopeSrc, trimScopeContract, trimScopeEnv, pgTarget.effectiveDatabaseId)
+                as PreparationRequestResult.Ready
+            ).request
+        val trimScopeRes = XmlMapperPreparationEngine.prepare(trimScopeReq)
+        assertTrue("Expected unapproved caller raw interpolation after </trim> to fail closed, got $trimScopeRes", trimScopeRes is PreparationResult.Failed)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (trimScopeRes as PreparationResult.Failed).failure.kind)
+        assertEquals("xml-preparation-raw-input-unsupported", trimScopeRes.failure.code)
     }
 
     private fun xmlSource(

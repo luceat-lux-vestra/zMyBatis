@@ -47,4 +47,12 @@ final class SandboxDtoMap extends LinkedHashMap<String, Object> {
             super("mybatis-dto-raw-interpolation-unsupported");
         }
     }
+
+    static final class DtoForEachIterationUnsupportedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        DtoForEachIterationUnsupportedException() {
+            super("mybatis-dto-foreach-iteration-unsupported");
+        }
+    }
 }
