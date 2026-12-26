@@ -16,8 +16,13 @@ dependencies {
     implementation(project(":core"))
     implementation(libs.mybatis)
     implementation(kotlin("stdlib"))
+    runtimeOnly(project(":mybatis-sandbox-agent"))
 
     testImplementation(libs.junit)
+}
+
+tasks.named("check") {
+    dependsOn(":mybatis-sandbox-agent:check")
 }
 
 

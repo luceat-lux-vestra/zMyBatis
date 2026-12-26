@@ -49,23 +49,6 @@ internal object XmlMapperPreparationProjection {
     private val safeMapperDoctype = Regex(
         """(?is)<!DOCTYPE\s+mapper\s+PUBLIC\s+["']-//mybatis\.org//DTD Mapper 3\.0//EN["']\s+["']https?://mybatis\.org/dtd/mybatis-3-mapper\.dtd["']\s*>""",
     )
-    private val runtimeMappingOption = Regex("""(?i)\b(javaType|typeHandler)\s*=\s*([A-Za-z0-9_.$]+)""")
-    private val safeParameterTypeAliases = setOf(
-        "_byte", "_char", "_character", "_long", "_short", "_int", "_integer",
-        "_double", "_float", "_boolean",
-        "byte", "char", "character", "long", "short", "int", "integer",
-        "double", "float", "boolean",
-        "string", "byte[]", "char[]", "object",
-        "date", "decimal", "bigdecimal", "biginteger",
-        "map", "hashmap", "list", "arraylist", "collection", "iterator",
-    )
-    private val safeParameterTypePrefixes = listOf(
-        "java.lang.",
-        "java.math.",
-        "java.time.",
-        "java.sql.",
-        "java.util.",
-    )
 
     data class ProjectedDocument(
         val sourceFileId: SourceFileId,
@@ -238,20 +221,16 @@ internal object XmlMapperPreparationProjection {
         documents: List<ProjectedDocument>,
     ): PreparationFailure? {
         for ((_, _, content) in documents) {
-            for (match in runtimeMappingOption.findAll(content)) {
-                val option = match.groupValues[1].lowercase()
-                val value = match.groupValues[2]
-                val safe = when (option) {
-                    "javatype" -> safeParameterType(value)
-                    "typehandler" -> value.startsWith("org.apache.ibatis.type.")
-                    else -> false
-                }
-                if (!safe) {
-                    return PreparationFailure(
-                        PreparationFailureKind.UNSUPPORTED_SEMANTIC,
-                        CLASS_LOADING_UNSUPPORTED,
-                    )
-                }
+            when (val violation = MyBatisParameterMappingCapabilityAdmission.inspectSourceText(content)) {
+                null -> Unit
+                MyBatisParameterMappingCapabilityAdmission.Violation.OptionBudgetExceeded ->
+                    return MyBatisParameterMappingCapabilityAdmission.failureForViolation(violation)
+                MyBatisParameterMappingCapabilityAdmission.Violation.CustomTypeHandler,
+                MyBatisParameterMappingCapabilityAdmission.Violation.UnsupportedJavaType,
+                -> return PreparationFailure(
+                    PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                    CLASS_LOADING_UNSUPPORTED,
+                )
             }
         }
         return null
@@ -265,7 +244,7 @@ internal object XmlMapperPreparationProjection {
             )
         }
         val parameterType = statement.getAttribute("parameterType").trim()
-        if (parameterType.isNotEmpty() && !safeParameterType(parameterType)) {
+        if (parameterType.isNotEmpty() && !MyBatisParameterMappingCapabilityAdmission.isSafeJavaType(parameterType)) {
             return PreparationFailure(
                 PreparationFailureKind.UNSUPPORTED_SEMANTIC,
                 CLASS_LOADING_UNSUPPORTED,
@@ -278,12 +257,6 @@ internal object XmlMapperPreparationProjection {
             )
         }
         return null
-    }
-
-    private fun safeParameterType(value: String): Boolean {
-        val normalized = value.trim()
-        return normalized.lowercase() in safeParameterTypeAliases ||
-            safeParameterTypePrefixes.any(normalized::startsWith)
     }
 
     private fun securityFailure(content: String): PreparationFailure? {

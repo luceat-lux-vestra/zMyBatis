@@ -788,8 +788,14 @@ class XmlMapperForeachPreparationTest {
 
     @Test
     fun mappingSnapshotPropagatesWrappedFatalAndCancellationWhileRejectingOrdinaryLookupFailure() {
-        val location = Configuration::class.java.protectionDomain.codeSource.location
-        URLClassLoader(arrayOf(location), ClassLoader.getPlatformClassLoader()).use { loader ->
+        val myBatisLocation = Configuration::class.java.protectionDomain.codeSource.location
+        val agentAnchor = Class.forName(
+            "com.algorist.zMyBatis.sandbox.SandboxAgentAnchor",
+            false,
+            XmlMapperForeachPreparationTest::class.java.classLoader,
+        )
+        val agentLocation = agentAnchor.protectionDomain.codeSource.location
+        URLClassLoader(arrayOf(myBatisLocation, agentLocation), ClassLoader.getPlatformClassLoader()).use { loader ->
             val configurationClass = Class.forName("org.apache.ibatis.session.Configuration", true, loader)
             val configuration = configurationClass.getDeclaredConstructor().newInstance()
             val builderClass = Class.forName("org.apache.ibatis.mapping.ParameterMapping\$Builder", true, loader)
@@ -797,19 +803,46 @@ class XmlMapperForeachPreparationTest {
                 .newInstance(configuration, "id", Long::class.javaObjectType)
             val mappings = listOf(builderClass.getMethod("build").invoke(builder))
             val boundSqlClass = Class.forName("org.apache.ibatis.mapping.BoundSql", true, loader)
+            val agentClass = Class.forName("com.algorist.zMyBatis.sandbox.MyBatisSandboxAgent", true, loader)
+            val agentSnapshot = agentClass.getDeclaredMethod(
+                "snapshotMappings",
+                ClassLoader::class.java,
+                configurationClass,
+                boundSqlClass,
+                Any::class.java,
+                List::class.java,
+                Map::class.java,
+            ).apply { isAccessible = true }
+
             for (failure in listOf(AssertionError("fatal lookup"), LinkageError("linkage lookup"), CancellationException("cancelled lookup"), IllegalStateException("ordinary lookup"))) {
                 val values = object : HashMap<String, Any?>() {
                     override fun get(key: String): Any? = throw failure
                 }
                 val boundSql = boundSqlClass.getConstructor(configurationClass, String::class.java, List::class.java, Any::class.java)
                     .newInstance(configuration, "SELECT ?", mappings, values)
-                val result = runCatching {
+
+                // Exercise the shipping MyBatisSandboxAgent snapshot path.
+                val agentResult = runCatching {
+                    agentSnapshot.invoke(null, loader, configuration, boundSql, values, mappings, emptyMap<String, String>())
+                }
+                if (failure is Exception && failure !is CancellationException) {
+                    @Suppress("UNCHECKED_CAST")
+                    val snapshots = agentResult.getOrThrow() as List<Map<String, Any?>>
+                    assertEquals(false, snapshots.single()["valueReady"])
+                } else {
+                    val thrown = agentResult.exceptionOrNull()
+                    assertTrue(thrown is java.lang.reflect.InvocationTargetException)
+                    assertSame(failure, (thrown as java.lang.reflect.InvocationTargetException).targetException)
+                }
+
+                // Keep legacy compatibility facade verified until PR 3 removes it.
+                val legacyResult = runCatching {
                     IsolatedDynamicMyBatisPreparation.snapshotMappings(loader, configuration, boundSql, values, mappings, emptyMap())
                 }
                 if (failure is Exception && failure !is CancellationException) {
-                    assertTrue(result.getOrThrow().single().runtimeValue is MyBatisRuntimeValueSnapshot.Failed)
+                    assertTrue(legacyResult.getOrThrow().single().runtimeValue is MyBatisRuntimeValueSnapshot.Failed)
                 } else {
-                    assertSame(failure, result.exceptionOrNull())
+                    assertSame(failure, legacyResult.exceptionOrNull())
                 }
             }
         }

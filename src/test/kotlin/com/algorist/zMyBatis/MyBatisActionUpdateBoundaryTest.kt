@@ -64,7 +64,7 @@ class MyBatisActionUpdateBoundaryTest {
     @Test
     fun `invocation refusal diagnostic exposes only typed metadata`() {
         val action = source("src/main/kotlin/com/algorist/zMyBatis/MyBatisExecuteAction.kt")
-        val diagnosticStart = action.indexOf("private fun leapActionFailureDiagnosticCode(")
+        val diagnosticStart = action.indexOf("fun leapActionFailureDiagnosticCode(")
         val presenterStart = action.indexOf("private object LeapActionFailurePresenter", diagnosticStart)
 
         assertTrue(diagnosticStart >= 0 && presenterStart > diagnosticStart)
@@ -74,6 +74,7 @@ class MyBatisActionUpdateBoundaryTest {
             "source-selection-cancelled",
             "project-xml-expansion-cancelled",
             "candidate-preparation-cancelled",
+            "candidate-preparation-task-failed:",
             "input-contract-blocked:",
             "missing-persisted-target",
             "persisted-target-changed",
@@ -115,6 +116,7 @@ class MyBatisActionUpdateBoundaryTest {
         assertTrue(action.contains("LeapActionFailurePresenter.present(project, failure)"))
         assertTrue(action.contains("title = \"zMyBatis: Execution Context Unavailable\""))
         assertTrue(action.contains("title = \"zMyBatis: Mapper Source Resolution Interrupted\""))
+        assertTrue(action.contains("title = \"zMyBatis: Execution Preparation Interrupted\""))
         assertTrue(action.contains("title = \"zMyBatis: Execution Refused\""))
         assertTrue(action.contains("title = \"zMyBatis: Database Console Unavailable\""))
         assertTrue(action.contains("title = \"zMyBatis: Database Console Selection Unavailable\""))

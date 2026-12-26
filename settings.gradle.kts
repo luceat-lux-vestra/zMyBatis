@@ -5,4 +5,5 @@ plugins {
 rootProject.name = "zMyBatis"
 
 include(":core")
+include(":mybatis-sandbox-agent")
 include(":mybatis-engine")

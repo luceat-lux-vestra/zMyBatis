@@ -1,23 +1,14 @@
 package com.algorist.zMyBatis.mybatis
 
-import java.lang.reflect.InvocationTargetException
-import java.net.URLClassLoader
 import java.util.ArrayDeque
-import org.apache.ibatis.session.Configuration
 
 /**
- * Parses and structurally inspects OGNL in a disposable MyBatis classloader without evaluating it.
+ * Inspects parsed OGNL ASTs using the single reusable isolated parser ([StaticOgnlAstParser]).
  *
- * Keeping even parsing inside the child avoids depending on parent OGNL static configuration such
- * as expressionMaxLength. Only node type names and JDK String constants cross the boundary.
+ * Expressions are never evaluated here; only AST node shapes, capability boundaries, and resource
+ * limits are enforced before stock MyBatis runs inside the Layer 2 sandbox.
  */
 internal object IsolatedOgnlAstAdmission {
-    private const val OGNL = "org.apache.ibatis.ognl.Ognl"
-    private const val EXPRESSION_SYNTAX = "org.apache.ibatis.ognl.ExpressionSyntaxException"
-    private const val MAX_EXPRESSION_LENGTH = 65_536
-    private const val MAX_AST_NODES = 131_072
-    private const val MAX_AST_DEPTH = 256
-
     private val allowedNodeTypes = setOf(
         "ASTAdd",
         "ASTAnd",
@@ -38,6 +29,7 @@ internal object IsolatedOgnlAstAdmission {
         "ASTRemainder",
         "ASTSubtract",
     )
+
     private val deniedCapabilityNodeTypes = setOf(
         "ASTStaticMethod",
         "ASTStaticField",
@@ -48,22 +40,42 @@ internal object IsolatedOgnlAstAdmission {
         "ASTVarRef",
         "ASTThisVarRef",
         "ASTRootVarRef",
+        "ASTProject",
+        "ASTSelect",
+        "ASTSelectFirst",
+        "ASTSelectLast",
+        "ASTSequence",
+        "ASTInstanceof",
     )
-    private val platformLoader = ClassLoader.getPlatformClassLoader()
+
+    private val deniedPropertyNames = setOf(
+        "class",
+        "getClass",
+        "classLoader",
+        "protectionDomain",
+        "declaringClass",
+    )
 
     fun inspect(
         expressions: List<String>,
         allowedRootProperties: Set<String>,
-    ): Result = inspectParsed(expressions, includeExpressionInFailure = false) { _, root ->
+    ): Result = StaticOgnlAstParser.parseAndInspect(
+        expressions = expressions,
+        includeExpressionInFailure = false,
+    ) { _, root ->
         inspectTree(root, allowedRootProperties)
     }
 
     /**
-     * P2 safety-only admission. Standard property/operator semantics remain owned by stock MyBatis;
-     * only explicit code-execution/context-mutation capabilities and resource budgets are refused.
+     * Capability-only static pre-admission (Defense Layer 1). Standard property/operator semantics
+     * remain owned by stock MyBatis; executable, reflective, class-loading, dynamic-indexing, and
+     * context-mutation constructs are refused before evaluation.
      */
     fun inspectCapabilities(expressions: List<String>): Result =
-        inspectParsed(expressions, includeExpressionInFailure = false) { _, root ->
+        StaticOgnlAstParser.parseAndInspect(
+            expressions = expressions,
+            includeExpressionInFailure = false,
+        ) { _, root ->
             inspectCapabilityTree(root)
         }
 
@@ -75,85 +87,23 @@ internal object IsolatedOgnlAstAdmission {
     fun inspectExactRootProperty(
         expression: String,
         expectedProperty: String,
-    ): Result = inspectParsed(listOf(expression), includeExpressionInFailure = true) { _, root ->
+    ): Result = StaticOgnlAstParser.parseAndInspect(
+        expressions = listOf(expression),
+        includeExpressionInFailure = true,
+    ) { _, root ->
         inspectExactRootPropertyNode(root, expectedProperty)
     }
 
     /**
-     * Batch form used by foreach admission. All expressions are parsed inside one disposable
-     * MyBatis classloader so a large number of sibling foreach nodes cannot create one loader per
-     * collection expression.
+     * Batch form used by foreach admission.
      */
     fun inspectExactRootProperties(expressions: Collection<String>): Result =
-        inspectParsed(expressions.distinct(), includeExpressionInFailure = true) { expression, root ->
+        StaticOgnlAstParser.parseAndInspect(
+            expressions = expressions.distinct(),
+            includeExpressionInFailure = true,
+        ) { expression, root ->
             inspectExactRootPropertyNode(root, expression)
         }
-
-    private fun inspectParsed(
-        expressions: List<String>,
-        includeExpressionInFailure: Boolean,
-        inspector: (String, Any) -> Result,
-    ): Result {
-        if (expressions.isEmpty()) return Result.Admitted
-        val oversized = expressions.firstOrNull { it.length > MAX_EXPRESSION_LENGTH }
-        if (oversized != null) {
-            return Result.Unsupported(
-                nodeType = "OGNL[expression-length]",
-                expression = oversized.takeIf { includeExpressionInFailure },
-            )
-        }
-
-        val myBatisLocation = MyBatisRuntimeArtifact.resolve(Configuration::class.java)
-            ?: return Result.Invariant("mybatis-code-source-unavailable")
-        if (myBatisLocation.protocol != "file") {
-            return Result.Invariant("mybatis-code-source-non-local")
-        }
-
-        return try {
-            URLClassLoader(arrayOf(myBatisLocation), platformLoader).use { loader ->
-                val ognlClass = Class.forName(OGNL, true, loader)
-                if (ognlClass.classLoader !== loader) {
-                    return Result.Invariant("mybatis-ognl-parser-not-isolated")
-                }
-                val parseExpression = ognlClass.getMethod("parseExpression", String::class.java)
-
-                for (expression in expressions) {
-                    val root = try {
-                        parseExpression.invoke(null, expression)
-                    } catch (failure: InvocationTargetException) {
-                        val target = failure.targetException ?: failure
-                        if (target is StackOverflowError) {
-                            return Result.Unsupported(
-                                nodeType = "OGNL[parser-depth]",
-                                expression = expression.takeIf { includeExpressionInFailure },
-                            )
-                        }
-                        rethrowFatal(target)
-                        return if (target.javaClass.name == EXPRESSION_SYNTAX) {
-                            Result.Malformed(
-                                diagnosticType = target.javaClass.name,
-                                expression = expression.takeIf { includeExpressionInFailure },
-                            )
-                        } else {
-                            Result.Invariant(target.javaClass.name)
-                        }
-                    }
-                    if (root == null || root.javaClass.classLoader !== loader) {
-                        return Result.Invariant("mybatis-ognl-ast-not-isolated")
-                    }
-                    val inspected = inspector(expression, root)
-                    if (inspected !is Result.Admitted) return inspected
-                }
-                Result.Admitted
-            }
-        } catch (failure: Throwable) {
-            if (throwableChain(failure).any { it is StackOverflowError }) {
-                return Result.Unsupported("OGNL[parser-depth]")
-            }
-            rethrowFatal(failure)
-            Result.Invariant(deepestDiagnosticType(failure))
-        }
-    }
 
     private fun inspectExactRootPropertyNode(
         root: Any,
@@ -162,16 +112,21 @@ internal object IsolatedOgnlAstAdmission {
         if (root.javaClass.simpleName != "ASTProperty") {
             return Result.Unsupported("ASTProperty[exact-root-required]", expectedProperty)
         }
-        val indexed = root.javaClass.getMethod("isIndexedAccess").invoke(root) as Boolean
-        if (indexed) return Result.Unsupported("ASTProperty[indexed]", expectedProperty)
-        if (childCount(root) != 1) return Result.Unsupported("ASTProperty[shape]", expectedProperty)
-        val constant = child(root, 0)
+        if (StaticOgnlAstParser.isIndexedAccess(root)) {
+            return Result.Unsupported("ASTProperty[indexed]", expectedProperty)
+        }
+        if (StaticOgnlAstParser.childCount(root) != 1) {
+            return Result.Unsupported("ASTProperty[shape]", expectedProperty)
+        }
+        val constant = StaticOgnlAstParser.child(root, 0)
         if (constant.javaClass.simpleName != "ASTConst") {
             return Result.Unsupported("ASTProperty[dynamic]", expectedProperty)
         }
-        val property = constant.javaClass.getMethod("getValue").invoke(constant) as? String
+        val property = StaticOgnlAstParser.constValue(constant) as? String
             ?: return Result.Unsupported("ASTProperty[dynamic]", expectedProperty)
-        if (property == "class") return Result.Unsupported("ASTProperty[class]", expectedProperty)
+        if (property in deniedPropertyNames) {
+            return Result.Unsupported("ASTProperty[class]", expectedProperty)
+        }
         return if (property == expectedProperty) {
             Result.Admitted
         } else {
@@ -185,11 +140,11 @@ internal object IsolatedOgnlAstAdmission {
         var visitedNodes = 0
 
         while (pending.isNotEmpty()) {
-            if (++visitedNodes > MAX_AST_NODES) {
+            if (++visitedNodes > StaticOgnlAstParser.MAX_AST_NODES) {
                 return Result.Unsupported("OGNL[ast-node-budget]")
             }
             val (node, depth) = pending.removeLast()
-            if (depth > MAX_AST_DEPTH) {
+            if (depth > StaticOgnlAstParser.MAX_AST_DEPTH) {
                 return Result.Unsupported("OGNL[ast-depth]")
             }
 
@@ -197,26 +152,77 @@ internal object IsolatedOgnlAstAdmission {
             if (nodeType in deniedCapabilityNodeTypes) {
                 return Result.Unsupported(nodeType)
             }
-            if (nodeType == "ASTProperty") {
-                val count = childCount(node)
-                if (count == 1) {
-                    val constant = child(node, 0)
-                    if (constant.javaClass.simpleName == "ASTConst") {
-                        val property = constant.javaClass.getMethod("getValue").invoke(constant) as? String
-                        if (property == "class" || property == "getClass") {
-                            return Result.Unsupported("ASTProperty[class]")
-                        }
-                    }
+
+            if (nodeType == "ASTMap") {
+                if (hasExplicitMapClassName(node)) {
+                    return Result.Unsupported("ASTMap[class]")
                 }
             }
 
-            val count = childCount(node)
+            if (nodeType == "ASTProperty") {
+                inspectCapabilityProperty(node)?.let { return it }
+            }
+
+            val count = StaticOgnlAstParser.childCount(node)
             for (index in count - 1 downTo 0) {
-                pending.addLast(child(node, index) to depth + 1)
+                pending.addLast(StaticOgnlAstParser.child(node, index) to depth + 1)
             }
         }
 
         return Result.Admitted
+    }
+
+    private fun inspectCapabilityProperty(node: Any): Result? {
+        val count = StaticOgnlAstParser.childCount(node)
+        if (count != 1) {
+            return Result.Unsupported("ASTProperty[shape]")
+        }
+        val child0 = StaticOgnlAstParser.child(node, 0)
+        val indexed = StaticOgnlAstParser.isIndexedAccess(node)
+
+        if (indexed) {
+            if (child0.javaClass.simpleName != "ASTConst") {
+                return Result.Unsupported("ASTProperty[dynamic-index]")
+            }
+            val indexValue = StaticOgnlAstParser.constValue(child0)
+            return when (indexValue) {
+                is String ->
+                    if (indexValue in deniedPropertyNames) {
+                        Result.Unsupported("ASTProperty[class]")
+                    } else {
+                        null
+                    }
+                is Int, is Long, is Short, is Byte, is Char -> null
+                else -> Result.Unsupported("ASTProperty[dynamic-index]")
+            }
+        }
+
+        if (child0.javaClass.simpleName != "ASTConst") {
+            return Result.Unsupported("ASTProperty[dynamic]")
+        }
+        val property = StaticOgnlAstParser.constValue(child0) as? String
+            ?: return Result.Unsupported("ASTProperty[dynamic]")
+        if (property in deniedPropertyNames) {
+            return Result.Unsupported("ASTProperty[class]")
+        }
+        return null
+    }
+
+    /**
+     * In MyBatis 3.6.0 shaded OGNL, `ASTMap` supports `#@ClassName@{...}` which invokes
+     * `OgnlRuntime.classForName(ctx, className).newInstance()` before casting to `Map`.
+     * Fail closed whenever `className` is non-null or inaccessible.
+     */
+    private fun hasExplicitMapClassName(node: Any): Boolean {
+        val field = try {
+            node.javaClass.getDeclaredField("className")
+        } catch (_: NoSuchFieldException) {
+            return true
+        }
+        if (!field.trySetAccessible()) {
+            return true
+        }
+        return field.get(node) != null
     }
 
     private fun inspectTree(
@@ -228,12 +234,12 @@ internal object IsolatedOgnlAstAdmission {
         var visitedNodes = 0
 
         while (pending.isNotEmpty()) {
-            if (++visitedNodes > MAX_AST_NODES) {
+            if (++visitedNodes > StaticOgnlAstParser.MAX_AST_NODES) {
                 return Result.Unsupported("OGNL[ast-node-budget]")
             }
 
             val current = pending.removeLast()
-            if (current.depth > MAX_AST_DEPTH) {
+            if (current.depth > StaticOgnlAstParser.MAX_AST_DEPTH) {
                 return Result.Unsupported("OGNL[ast-depth]")
             }
 
@@ -242,25 +248,29 @@ internal object IsolatedOgnlAstAdmission {
             if (nodeType !in allowedNodeTypes) return Result.Unsupported(nodeType)
 
             if (nodeType == "ASTProperty") {
-                val indexed = node.javaClass.getMethod("isIndexedAccess").invoke(node) as Boolean
-                if (indexed) return Result.Unsupported("ASTProperty[indexed]")
-                val count = childCount(node)
-                if (count != 1) return Result.Unsupported("ASTProperty[shape]")
-                val constant = child(node, 0)
+                if (StaticOgnlAstParser.isIndexedAccess(node)) {
+                    return Result.Unsupported("ASTProperty[indexed]")
+                }
+                if (StaticOgnlAstParser.childCount(node) != 1) {
+                    return Result.Unsupported("ASTProperty[shape]")
+                }
+                val constant = StaticOgnlAstParser.child(node, 0)
                 if (constant.javaClass.simpleName != "ASTConst") {
                     return Result.Unsupported("ASTProperty[dynamic]")
                 }
-                val property = constant.javaClass.getMethod("getValue").invoke(constant) as? String
+                val property = StaticOgnlAstParser.constValue(constant) as? String
                     ?: return Result.Unsupported("ASTProperty[dynamic]")
-                if (property == "class") return Result.Unsupported("ASTProperty[class]")
+                if (property in deniedPropertyNames) {
+                    return Result.Unsupported("ASTProperty[class]")
+                }
                 if (current.rootProperty && property !in allowedRootProperties) {
                     return Result.UnprovenProperty(property)
                 }
             }
 
-            val count = childCount(node)
+            val count = StaticOgnlAstParser.childCount(node)
             for (index in count - 1 downTo 0) {
-                val currentChild = child(node, index)
+                val currentChild = StaticOgnlAstParser.child(node, index)
                 val childIsProperty = currentChild.javaClass.simpleName == "ASTProperty"
                 val childIsRoot = if (nodeType == "ASTChain") {
                     index == 0 && childIsProperty
@@ -278,30 +288,6 @@ internal object IsolatedOgnlAstAdmission {
         }
 
         return Result.Admitted
-    }
-
-    private fun childCount(node: Any): Int =
-        node.javaClass.getMethod("jjtGetNumChildren").invoke(node) as Int
-
-    private fun child(node: Any, index: Int): Any =
-        node.javaClass
-            .getMethod("jjtGetChild", Int::class.javaPrimitiveType)
-            .invoke(node, index)
-            ?: error("OGNL AST child is unavailable")
-
-    private fun throwableChain(failure: Throwable): List<Throwable> =
-        generateSequence(failure) { it.cause }.toList()
-
-    private fun deepestDiagnosticType(failure: Throwable): String =
-        throwableChain(failure).lastOrNull()?.javaClass?.name ?: failure.javaClass.name
-
-    private fun rethrowFatal(failure: Throwable) {
-        val fatal = throwableChain(failure)
-            .firstOrNull {
-                (it is VirtualMachineError && it !is StackOverflowError) ||
-                    it.javaClass.name == "java.lang.ThreadDeath"
-            }
-        if (fatal != null) throw fatal
     }
 
     private data class PendingNode(

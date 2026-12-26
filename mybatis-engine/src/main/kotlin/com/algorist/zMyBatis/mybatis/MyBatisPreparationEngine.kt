@@ -19,8 +19,6 @@ object MyBatisPreparationEngine {
     private const val DYNAMIC_NUMERIC_CHARACTER_REFERENCE =
         "java-annotation-dynamic-numeric-character-reference-unsupported"
 
-    private val rawInterpolationExpression = Regex("""\$\{([^}]*)}""")
-
     fun prepare(request: MyBatisPreparationRequest): PreparationResult {
         val source = request.source as? PreparationSource.JavaAnnotation
             ?: return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_SOURCE)
@@ -46,10 +44,7 @@ object MyBatisPreparationEngine {
                 return PreparationResult.Failed(it)
             }
         } else {
-            val rawExpressions = rawInterpolationExpression.findAll(script)
-                .map { it.groupValues[1].trim() }
-                .filter(String::isNotEmpty)
-                .toList()
+            val rawExpressions = DynamicOgnlSafetyAdmission.extractRawExpressions(script)
             DynamicOgnlSafetyAdmission.failureForExpressions(
                 rawExpressions,
                 databaseIdAvailable = request.effectiveDatabaseId != null,
@@ -67,15 +62,16 @@ object MyBatisPreparationEngine {
         }
 
         val boundSql = when (
-            val isolated = IsolatedDynamicMyBatisPreparation.prepareInvocation(
+            val isolated = IsolatedMyBatisSandbox.prepareScript(
                 script = script,
-                payload = payload,
+                parameterType = payload.parameterType,
+                parameterObject = payload.parameterObject,
                 databaseId = request.effectiveDatabaseId?.value,
                 foreachLocals = foreachLocals,
             )
         ) {
-            is IsolatedDynamicMyBatisPreparation.Result.Ready -> isolated.boundSql
-            is IsolatedDynamicMyBatisPreparation.Result.Failed ->
+            is IsolatedMyBatisSandbox.Result.Ready -> isolated.boundSql
+            is IsolatedMyBatisSandbox.Result.Failed ->
                 return PreparationResult.Failed(isolated.failure)
         }
 
