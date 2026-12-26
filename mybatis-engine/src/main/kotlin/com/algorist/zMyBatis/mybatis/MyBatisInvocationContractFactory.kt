@@ -229,7 +229,11 @@ object MyBatisInvocationContractFactory {
     private fun mapperMethodExpectedType(
         parameter: JavaMethodParameterMetadata,
     ): ExpectedInputType {
-        val expected = JavaParameterTypeContract.expectedType(parameter.typeIdentity, InputKind.BOUND)
+        val expected = JavaParameterTypeContract.expectedType(
+            parameter.typeIdentity,
+            InputKind.BOUND,
+            parameter.enumMetadata,
+        )
         val rawType = parameter.typeIdentity.value.substringBefore('<').trim()
         return if (rawType in JAVA_PRIMITIVE_TYPES) {
             expected

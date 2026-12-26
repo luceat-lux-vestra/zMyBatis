@@ -270,12 +270,14 @@ class PreparedExecution(
     orderedBindings: List<PreparedBinding>,
     rawInterpolations: List<PreparedRawInterpolation>,
     val preparationMetadata: PreparationMetadata,
+    bindMarkerOffsets: List<Int>? = if (orderedBindings.isEmpty()) emptyList() else null,
 ) {
     private val sourceRevisionSnapshot = LinkedHashMap(
         sourceRevisions.entries.sortedBy { it.key.value }.associate { it.toPair() },
     )
     private val bindingSnapshot = orderedBindings.toList()
     private val rawInterpolationSnapshot = rawInterpolations.toList()
+    private val bindMarkerOffsetSnapshot = bindMarkerOffsets?.toList()
 
     init {
         require(statementId.sourceFileId in sourceRevisionSnapshot) {
@@ -288,6 +290,21 @@ class PreparedExecution(
         require(rawInterpolationSnapshot.map { it.requirementId }.distinct().size == rawInterpolationSnapshot.size) {
             "raw interpolation requirements must not be duplicated"
         }
+        if (bindMarkerOffsetSnapshot != null) {
+            require(bindMarkerOffsetSnapshot.size == bindingSnapshot.size) {
+                "bind marker offset count must match ordered binding count"
+            }
+            require(
+                bindMarkerOffsetSnapshot.all { offset ->
+                    offset in sqlWithPlaceholders.indices && sqlWithPlaceholders[offset] == '?'
+                },
+            ) {
+                "every bind marker offset must index '?' in sqlWithPlaceholders"
+            }
+            require(bindMarkerOffsetSnapshot.zipWithNext().all { (left, right) -> left < right }) {
+                "bind marker offsets must be strictly increasing"
+            }
+        }
     }
 
     val sourceRevisions: Map<SourceFileId, SourceRevision>
@@ -299,6 +316,9 @@ class PreparedExecution(
     val rawInterpolations: List<PreparedRawInterpolation>
         get() = rawInterpolationSnapshot.toList()
 
+    val bindMarkerOffsets: List<Int>?
+        get() = bindMarkerOffsetSnapshot?.toList()
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is PreparedExecution) return false
@@ -309,7 +329,8 @@ class PreparedExecution(
             sqlWithPlaceholders == other.sqlWithPlaceholders &&
             bindingSnapshot == other.bindingSnapshot &&
             rawInterpolationSnapshot == other.rawInterpolationSnapshot &&
-            preparationMetadata == other.preparationMetadata
+            preparationMetadata == other.preparationMetadata &&
+            bindMarkerOffsetSnapshot == other.bindMarkerOffsetSnapshot
     }
 
     override fun hashCode(): Int {
@@ -320,6 +341,7 @@ class PreparedExecution(
         result = 31 * result + bindingSnapshot.hashCode()
         result = 31 * result + rawInterpolationSnapshot.hashCode()
         result = 31 * result + preparationMetadata.hashCode()
+        result = 31 * result + bindMarkerOffsetSnapshot.hashCode()
         return result
     }
 }

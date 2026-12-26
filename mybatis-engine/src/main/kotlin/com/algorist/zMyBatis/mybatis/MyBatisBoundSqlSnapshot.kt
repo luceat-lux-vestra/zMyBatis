@@ -16,6 +16,8 @@ internal data class MyBatisBoundSqlSnapshot(
     val sql: String,
     val mappings: List<MyBatisParameterMappingSnapshot>,
     val languageDriverIdentity: String,
+    val bindMarkerOffsets: List<Int> = emptyList(),
+    val observedRawExpressions: List<String> = emptyList(),
 )
 
 internal data class MyBatisParameterMappingSnapshot(

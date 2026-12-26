@@ -7,12 +7,15 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.OffsetDateTime
 import java.util.UUID
 
 enum class InputCodecFailureKind {
     EMPTY_INPUT,
     NULL_NOT_ALLOWED,
     INVALID_BOOLEAN,
+    INVALID_CHAR,
+    INVALID_ENUM,
     INVALID_INTEGER,
     INVALID_DECIMAL,
     INVALID_TEMPORAL,
@@ -43,7 +46,9 @@ object InputCodec {
         val expected = requirement.expectedType
         val trimmed = text.trim()
 
-        if (trimmed == "null" && expected.scalarType != InputScalarType.STRING) {
+        if (trimmed == "null" && expected.scalarType != InputScalarType.STRING &&
+            !(expected.scalarType == InputScalarType.ENUM && expected.enumConstants?.contains("null") == true)
+        ) {
             return if (expected.nullability == InputNullability.NULLABLE) {
                 InputDecodeResult.Success(InputValue.NullValue)
             } else {
@@ -52,7 +57,7 @@ object InputCodec {
         }
 
         return when (expected.shape) {
-            InputShape.SCALAR -> decodeScalar(text, trimmed, expected.scalarType)
+            InputShape.SCALAR -> decodeScalar(text, trimmed, expected)
             InputShape.TEMPORAL -> decodeTemporal(trimmed, expected.scalarType)
             InputShape.OBJECT,
             InputShape.LIST,
@@ -69,9 +74,20 @@ object InputCodec {
     private fun decodeScalar(
         original: String,
         trimmed: String,
-        scalarType: InputScalarType,
-    ): InputDecodeResult = when (scalarType) {
+        expected: ExpectedInputType,
+    ): InputDecodeResult = when (expected.scalarType) {
         InputScalarType.STRING -> InputDecodeResult.Success(InputValue.Text(original))
+        InputScalarType.CHAR -> when {
+            original.length == 1 -> InputDecodeResult.Success(InputValue.Text(original))
+            original.isEmpty() -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.EMPTY_INPUT))
+            else -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_CHAR))
+        }
+        InputScalarType.ENUM -> when {
+            trimmed.isEmpty() -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.EMPTY_INPUT))
+            expected.enumConstants != null && trimmed !in expected.enumConstants ->
+                InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_ENUM))
+            else -> InputDecodeResult.Success(InputValue.Text(trimmed))
+        }
         InputScalarType.BOOLEAN -> when (trimmed) {
             "true" -> InputDecodeResult.Success(InputValue.BooleanValue(true))
             "false" -> InputDecodeResult.Success(InputValue.BooleanValue(false))
@@ -108,7 +124,8 @@ object InputCodec {
         InputScalarType.TIME,
         InputScalarType.DATE_TIME,
         InputScalarType.INSTANT,
-        -> decodeTemporal(trimmed, scalarType)
+        InputScalarType.OFFSET_DATE_TIME,
+        -> decodeTemporal(trimmed, expected.scalarType)
         InputScalarType.UNKNOWN -> InputDecodeResult.Failure(
             InputCodecFailure(InputCodecFailureKind.UNSUPPORTED_EXPECTATION),
         )
@@ -125,6 +142,7 @@ object InputCodec {
                 InputScalarType.TIME -> InputValue.TimeValue(LocalTime.parse(text))
                 InputScalarType.DATE_TIME -> InputValue.DateTimeValue(LocalDateTime.parse(text))
                 InputScalarType.INSTANT -> InputValue.InstantValue(Instant.parse(text))
+                InputScalarType.OFFSET_DATE_TIME -> InputValue.OffsetDateTimeValue(OffsetDateTime.parse(text))
                 else -> return InputDecodeResult.Failure(
                     InputCodecFailure(InputCodecFailureKind.UNSUPPORTED_EXPECTATION),
                 )

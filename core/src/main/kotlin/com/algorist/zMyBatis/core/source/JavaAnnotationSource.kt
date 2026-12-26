@@ -1,10 +1,22 @@
 package com.algorist.zMyBatis.core.source
 
+data class JavaEnumMetadata(
+    val constantNames: List<String>,
+) {
+    init {
+        require(constantNames.all { it.isNotBlank() }) { "Java enum constant names must not be blank" }
+        require(constantNames.distinct().size == constantNames.size) {
+            "Java enum constant names must not be duplicated"
+        }
+    }
+}
+
 data class JavaMethodParameterMetadata(
     val index: Int,
     val sourceName: String?,
     val typeIdentity: JavaTypeIdentity,
     val myBatisParamAlias: String?,
+    val enumMetadata: JavaEnumMetadata? = null,
 ) {
     init {
         require(index >= 0) { "Java parameter index must not be negative" }

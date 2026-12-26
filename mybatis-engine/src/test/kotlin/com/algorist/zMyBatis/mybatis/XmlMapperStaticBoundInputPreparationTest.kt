@@ -17,6 +17,8 @@ import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
 import com.algorist.zMyBatis.core.materialization.NativeExecutionPlanMaterializer
 import com.algorist.zMyBatis.core.materialization.PreparedPlanSqlMaterializationResult
+import com.algorist.zMyBatis.core.materialization.SqlLexicalContextValidationResult
+import com.algorist.zMyBatis.core.materialization.SqlLexicalContextValidator
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationRequestResult
@@ -73,7 +75,12 @@ class XmlMapperStaticBoundInputPreparationTest {
             is PreparedExecutionPlanResult.Failed ->
                 throw AssertionError("prepared plan freeze failed: ${frozen.failure}")
         }
-        val artifact = when (val result = NativeExecutionPlanMaterializer.materialize(plan)) {
+        val artifact = when (
+            val result = NativeExecutionPlanMaterializer.materialize(
+                plan,
+                SqlLexicalContextValidator { _, _, _ -> SqlLexicalContextValidationResult.VALID },
+            )
+        ) {
             is PreparedPlanSqlMaterializationResult.Ready -> result.artifact
             is PreparedPlanSqlMaterializationResult.Failed ->
                 throw AssertionError("native materialization failed: ${result.failure}")

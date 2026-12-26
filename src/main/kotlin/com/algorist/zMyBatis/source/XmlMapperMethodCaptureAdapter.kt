@@ -1,5 +1,6 @@
 package com.algorist.zMyBatis.source
 
+import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
 import com.algorist.zMyBatis.core.source.XmlMapperMethodCapture
@@ -14,6 +15,7 @@ import com.intellij.psi.JavaPsiFacade
 import com.intellij.psi.PsiArrayType
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
+import com.intellij.psi.PsiEnumConstant
 import com.intellij.psi.PsiJavaFile
 import com.intellij.psi.PsiLiteralExpression
 import com.intellij.psi.PsiMethod
@@ -245,6 +247,7 @@ object XmlMapperMethodCaptureAdapter {
                 sourceName = parameter.name.takeIf(String::isNotBlank),
                 typeIdentity = typeIdentity,
                 myBatisParamAlias = paramAlias,
+                enumMetadata = enumMetadata(parameter.type),
             )
         }
 
@@ -303,6 +306,16 @@ object XmlMapperMethodCaptureAdapter {
     private fun parameterTypeIdentity(type: PsiType): JavaTypeIdentity? {
         if (!isResolvableType(type)) return null
         return type.canonicalText.takeIf(String::isNotBlank)?.let(::JavaTypeIdentity)
+    }
+
+    private fun enumMetadata(type: PsiType): JavaEnumMetadata? {
+        val psiClass = (type as? PsiClassType)?.resolve() ?: return null
+        if (!psiClass.isEnum) return null
+        val constants = psiClass.fields
+            .filterIsInstance<PsiEnumConstant>()
+            .mapNotNull { it.name.takeIf(String::isNotBlank) }
+            .distinct()
+        return JavaEnumMetadata(constants)
     }
 
     private fun isResolvableType(type: PsiType): Boolean = when (type) {

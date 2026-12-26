@@ -241,8 +241,18 @@ class XmlMapperPreparationEngineTest {
         )
         assertEquals("SELECT 1", normalize(success(prepare(builtInParameterType)).sqlWithPlaceholders))
 
+        val dtoParameterType = fixture(
+            file = "vfs:/parameter-type-dto.xml",
+            content = mapperDocument(
+                "example.Mapper",
+                "<select id=\"find\" parameterType=\"example.Payload\">SELECT 1</select>",
+            ),
+        )
+        assertEquals("SELECT 1", normalize(success(prepare(dtoParameterType)).sqlWithPlaceholders))
+
         listOf(
-            "parameterType=\"example.Payload\"",
+            "parameterType=\"java.lang.Runtime\"",
+            "parameterMap=\"example.ParamMap\"",
             "lang=\"example.Driver\"",
         ).forEachIndexed { index, attribute ->
             val fixture = fixture(

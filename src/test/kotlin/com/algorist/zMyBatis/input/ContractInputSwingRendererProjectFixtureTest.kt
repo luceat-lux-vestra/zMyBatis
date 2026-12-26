@@ -103,6 +103,8 @@ class ContractInputSwingRendererProjectFixtureTest : BasePlatformTestCase() {
         val inputKind = if (raw) InputKind.RAW_INTERPOLATION else InputKind.BOUND
         val expectedType = when (editorKind) {
             ContractInputEditorKind.TEXT -> ExpectedInputType(InputShape.SCALAR, InputScalarType.STRING)
+            ContractInputEditorKind.CHAR -> ExpectedInputType(InputShape.SCALAR, InputScalarType.CHAR)
+            ContractInputEditorKind.ENUM -> ExpectedInputType(InputShape.SCALAR, InputScalarType.ENUM, enumConstants = listOf("ACTIVE"))
             ContractInputEditorKind.BOOLEAN -> ExpectedInputType(InputShape.SCALAR, InputScalarType.BOOLEAN)
             ContractInputEditorKind.INTEGER -> ExpectedInputType(InputShape.SCALAR, InputScalarType.INTEGER)
             ContractInputEditorKind.DECIMAL -> ExpectedInputType(InputShape.SCALAR, InputScalarType.DECIMAL)
@@ -111,6 +113,7 @@ class ContractInputSwingRendererProjectFixtureTest : BasePlatformTestCase() {
             ContractInputEditorKind.TIME -> ExpectedInputType(InputShape.TEMPORAL, InputScalarType.TIME)
             ContractInputEditorKind.DATE_TIME -> ExpectedInputType(InputShape.TEMPORAL, InputScalarType.DATE_TIME)
             ContractInputEditorKind.INSTANT -> ExpectedInputType(InputShape.TEMPORAL, InputScalarType.INSTANT)
+            ContractInputEditorKind.OFFSET_DATE_TIME -> ExpectedInputType(InputShape.TEMPORAL, InputScalarType.OFFSET_DATE_TIME)
             ContractInputEditorKind.JSON_OBJECT -> ExpectedInputType(InputShape.OBJECT)
             ContractInputEditorKind.JSON_LIST -> ExpectedInputType(InputShape.LIST)
             ContractInputEditorKind.JSON_ARRAY -> ExpectedInputType(InputShape.ARRAY)

@@ -1,6 +1,7 @@
 package com.algorist.zMyBatis.source
 
 import com.algorist.zMyBatis.core.source.JavaAnnotationStatementVariantsCapture
+import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaStatementId
 import com.algorist.zMyBatis.core.source.StatementKind
 import com.intellij.ide.highlighter.JavaFileType
@@ -481,6 +482,42 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
             "nonString()",
             JavaAnnotationSourceCaptureFailure.UNRESOLVED_ANNOTATION_VALUE,
         )
+    }
+
+    fun testEnumParameterCapturesConstantNamesWithoutRetainingPsi() {
+        myFixture.addClass(
+            """
+            package fixture;
+
+            public enum OrderStatus {
+                OPEN,
+                PENDING,
+                CLOSED
+            }
+            """.trimIndent(),
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+
+        val mapperFile = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+
+            import org.apache.ibatis.annotations.Param;
+            import org.apache.ibatis.annotations.Select;
+
+            interface EnumMapper {
+                @Select("SELECT * FROM orders WHERE status = #{status}")
+                Object findByStatus(@Param("status") OrderStatus status);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapperFile.text, "findByStatus(", "findByStatus")
+
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        val param = capture.parameters.single()
+        assertEquals("fixture.OrderStatus", param.typeIdentity.value)
+        assertEquals(JavaEnumMetadata(listOf("OPEN", "PENDING", "CLOSED")), param.enumMetadata)
     }
 
     fun testCapturedModelRetainsNoIntellijPlatformObjects() {

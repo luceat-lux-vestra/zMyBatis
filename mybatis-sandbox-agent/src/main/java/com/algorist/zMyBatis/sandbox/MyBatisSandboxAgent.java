@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.mapping.BoundSql;
@@ -19,6 +20,7 @@ import org.apache.ibatis.mapping.SqlCommandType;
 import org.apache.ibatis.mapping.SqlSource;
 import org.apache.ibatis.reflection.MetaObject;
 import org.apache.ibatis.scripting.LanguageDriver;
+import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver;
 import org.apache.ibatis.session.Configuration;
 import org.apache.ibatis.type.JdbcType;
 import org.apache.ibatis.type.ObjectTypeHandler;
@@ -47,12 +49,25 @@ public final class MyBatisSandboxAgent {
         ClassLoader loader = MyBatisSandboxAgent.class.getClassLoader();
         OgnlSandboxGuard.install(loader);
 
+        SlotSentinelAllocator.SlotSentinels sentinels = SlotSentinelAllocator.allocate(
+            Collections.singletonList(script),
+            rawPayload
+        );
+        if (sentinels == null) {
+            return failure("INVARIANT", "mybatis-slot-tracking-sentinel-exhausted");
+        }
+        SlotTrackingSession slotSession = new SlotTrackingSession(sentinels);
         Configuration configuration = new Configuration();
+        configuration.getTypeHandlerRegistry().register(UUID.class, ObjectTypeHandler.INSTANCE);
         if (databaseId != null) {
             configuration.setDatabaseId(databaseId);
         }
+        SlotTrackingLanguageDriver trackingDriver = new SlotTrackingLanguageDriver(slotSession);
+        configuration.getLanguageRegistry().register(trackingDriver);
+        configuration.getLanguageRegistry().setDefaultDriverClass(SlotTrackingLanguageDriver.class);
+
         LanguageDriver languageDriver = configuration.getDefaultScriptingLanguageInstance();
-        if (languageDriver == null) {
+        if (!(languageDriver instanceof SlotTrackingLanguageDriver)) {
             return failure("INVARIANT", "mybatis-language-driver-unavailable");
         }
         if (languageDriver.getClass().getClassLoader() != loader) {
@@ -76,13 +91,18 @@ public final class MyBatisSandboxAgent {
         if (boundSql == null) {
             return failure("INVARIANT", "mybatis-bound-sql-unavailable");
         }
-        String sql = boundSql.getSql();
-        if (sql == null) {
+        String rawSql = boundSql.getSql();
+        if (rawSql == null) {
             return failure("INVARIANT", "mybatis-bound-sql-text-unavailable");
         }
         List<ParameterMapping> mappings = boundSql.getParameterMappings();
         if (mappings == null) {
             return failure("INVARIANT", "mybatis-parameter-mappings-unavailable");
+        }
+
+        SlotTrackingSession.ExtractionResult extracted = slotSession.extract(rawSql, mappings.size());
+        if (!extracted.success()) {
+            return failure("INVARIANT", extracted.failureCode());
         }
 
         List<Map<String, Object>> snapshots = snapshotMappings(
@@ -93,7 +113,13 @@ public final class MyBatisSandboxAgent {
             mappings,
             foreachLocalKinds
         );
-        return ready(sql, languageDriver.getClass().getName(), snapshots);
+        return ready(
+            extracted.sql(),
+            XMLLanguageDriver.class.getName(),
+            snapshots,
+            extracted.bindMarkerOffsets(),
+            extracted.observedRawExpressions()
+        );
     }
 
     public static Map<String, Object> prepareXml(
@@ -114,10 +140,23 @@ public final class MyBatisSandboxAgent {
             return failure("INVARIANT", "mybatis-xml-document-count-mismatch");
         }
 
+        SlotSentinelAllocator.SlotSentinels sentinels = SlotSentinelAllocator.allocate(
+            documentContents,
+            rawPayload
+        );
+        if (sentinels == null) {
+            return failure("INVARIANT", "mybatis-slot-tracking-sentinel-exhausted");
+        }
+        SlotTrackingSession slotSession = new SlotTrackingSession(sentinels);
+
         Configuration configuration = new Configuration();
+        configuration.getTypeHandlerRegistry().register(UUID.class, ObjectTypeHandler.INSTANCE);
         if (databaseId != null) {
             configuration.setDatabaseId(databaseId);
         }
+        SlotTrackingLanguageDriver trackingDriver = new SlotTrackingLanguageDriver(slotSession);
+        configuration.getLanguageRegistry().register(trackingDriver);
+        configuration.getLanguageRegistry().setDefaultDriverClass(SlotTrackingLanguageDriver.class);
 
         for (int i = 0; i < documentResources.size(); i++) {
             String resource = documentResources.get(i);
@@ -157,7 +196,7 @@ public final class MyBatisSandboxAgent {
         }
 
         LanguageDriver languageDriver = mappedStatement.getLang();
-        if (languageDriver == null) {
+        if (!(languageDriver instanceof SlotTrackingLanguageDriver)) {
             return failure("INVARIANT", "mybatis-language-driver-unavailable");
         }
         if (languageDriver.getClass().getClassLoader() != loader) {
@@ -174,17 +213,21 @@ public final class MyBatisSandboxAgent {
             return failure("INVARIANT", "mybatis-bound-sql-unavailable");
         }
 
-        String sql = boundSql.getSql();
-        if (sql == null) {
+        String rawSql = boundSql.getSql();
+        if (rawSql == null) {
             return failure("INVARIANT", "mybatis-bound-sql-text-unavailable");
         }
-        if (sql.isBlank()) {
-            return failure("EMPTY_SQL", null);
-        }
-
         List<ParameterMapping> mappings = boundSql.getParameterMappings();
         if (mappings == null) {
             return failure("INVARIANT", "mybatis-parameter-mappings-unavailable");
+        }
+
+        SlotTrackingSession.ExtractionResult extracted = slotSession.extract(rawSql, mappings.size());
+        if (!extracted.success()) {
+            return failure("INVARIANT", extracted.failureCode());
+        }
+        if (extracted.sql().isBlank()) {
+            return failure("EMPTY_SQL", null);
         }
 
         List<Map<String, Object>> snapshots = snapshotMappings(
@@ -195,7 +238,13 @@ public final class MyBatisSandboxAgent {
             mappings,
             foreachLocalKinds
         );
-        return ready(sql, languageDriver.getClass().getName(), snapshots);
+        return ready(
+            extracted.sql(),
+            XMLLanguageDriver.class.getName(),
+            snapshots,
+            extracted.bindMarkerOffsets(),
+            extracted.observedRawExpressions()
+        );
     }
 
     private static List<Map<String, Object>> snapshotMappings(
@@ -351,6 +400,13 @@ public final class MyBatisSandboxAgent {
             if (effectiveHandler == null && effectiveJdbcType != null) {
                 effectiveHandler = registry.getTypeHandler(effectiveJdbcType);
             }
+            if ((effectiveHandler == null
+                            || "org.apache.ibatis.type.UnknownTypeHandler".equals(effectiveHandler.getClass().getName()))
+                    && runtimeValue instanceof java.util.UUID) {
+                // Mirror stock UnknownTypeHandler.resolveTypeHandler fallback for java.util.UUID
+                // while keeping unsupported structured types (List/Map/non-byte[]) fail-closed.
+                effectiveHandler = ObjectTypeHandler.INSTANCE;
+            }
         }
 
         String effectiveJavaType;
@@ -452,12 +508,16 @@ public final class MyBatisSandboxAgent {
     private static Map<String, Object> ready(
             String sql,
             String languageDriverIdentity,
-            List<Map<String, Object>> mappings) {
+            List<Map<String, Object>> mappings,
+            int[] bindMarkerOffsets,
+            List<String> observedRawExpressions) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", "READY");
         result.put("sql", sql);
         result.put("languageDriverIdentity", languageDriverIdentity);
         result.put("mappings", mappings);
+        result.put("bindMarkerOffsets", bindMarkerOffsets);
+        result.put("observedRawExpressions", new ArrayList<>(observedRawExpressions));
         return result;
     }
 

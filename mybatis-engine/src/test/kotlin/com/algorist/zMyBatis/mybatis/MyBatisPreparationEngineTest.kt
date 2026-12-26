@@ -189,17 +189,19 @@ class MyBatisPreparationEngineTest {
     }
 
     @Test
-    fun uuidWithoutRegisteredHandlerFailsClosedUnderMyBatis360() {
+    fun uuidBindingResolvesObjectTypeHandlerAndPreservesUuidValue() {
         val uuid = UUID.fromString("123e4567-e89b-12d3-a456-426614174000")
         val result = MyBatisPreparationEngine.prepare(
             request("select #{uuid}", listOf(Parameter("java.util.UUID", "uuid", InputValue.UuidValue(uuid)))),
         )
 
-        assertTrue(result is PreparationResult.Failed)
-        val failure = (result as PreparationResult.Failed).failure
-        assertEquals(PreparationFailureKind.UNSUPPORTED_TYPE_HANDLER, failure.kind)
-        assertEquals("mybatis-custom-type-handler-unsupported", failure.code)
-        assertEquals("uuid", failure.bindingProperty)
+        assertTrue(result is PreparationResult.Success)
+        val execution = (result as PreparationResult.Success).execution
+        val binding = execution.orderedBindings.single()
+        assertEquals(InputValue.UuidValue(uuid), binding.value)
+        assertEquals("java.util.UUID", binding.metadata.mappingJavaTypeIdentity)
+        assertEquals("org.apache.ibatis.type.ObjectTypeHandler", binding.metadata.typeHandlerIdentity)
+        assertEquals(listOf(7), execution.bindMarkerOffsets)
     }
 
     @Test

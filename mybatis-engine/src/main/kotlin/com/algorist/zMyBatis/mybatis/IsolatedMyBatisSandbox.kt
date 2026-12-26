@@ -302,12 +302,28 @@ internal object IsolatedMyBatisSandbox {
                 @Suppress("UNCHECKED_CAST")
                 val rawMappings = raw["mappings"] as? List<Map<String, Any?>>
                     ?: return Result.Failed(invariantFailure("mybatis-parameter-mappings-unavailable"))
+                val rawOffsets = raw["bindMarkerOffsets"] as? IntArray
+                    ?: return Result.Failed(invariantFailure("mybatis-bind-marker-offsets-unavailable"))
+                if (rawOffsets.size != rawMappings.size) {
+                    return Result.Failed(invariantFailure("mybatis-bind-marker-offsets-count-mismatch"))
+                }
+                val rawObserved = raw["observedRawExpressions"] as? List<*>
+                    ?: return Result.Failed(invariantFailure("mybatis-observed-raw-expressions-unavailable"))
+                val observedRawExpressions = ArrayList<String>(rawObserved.size)
+                for (item in rawObserved) {
+                    if (item !is String) {
+                        return Result.Failed(invariantFailure("mybatis-observed-raw-expressions-invalid"))
+                    }
+                    observedRawExpressions += item
+                }
                 val snapshots = rawMappings.map(::decodeMappingSnapshot)
                 Result.Ready(
                     MyBatisBoundSqlSnapshot(
                         sql = sql,
                         mappings = snapshots,
                         languageDriverIdentity = languageDriverIdentity,
+                        bindMarkerOffsets = rawOffsets.toList(),
+                        observedRawExpressions = observedRawExpressions,
                     ),
                 )
             }

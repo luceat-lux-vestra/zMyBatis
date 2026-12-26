@@ -2,6 +2,7 @@ package com.algorist.zMyBatis.mybatis
 
 import com.algorist.zMyBatis.core.input.InputAlias
 import com.algorist.zMyBatis.core.input.InputRequirement
+import com.algorist.zMyBatis.core.input.InputScalarType
 import com.algorist.zMyBatis.core.input.InputShape
 import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
@@ -10,11 +11,17 @@ import com.algorist.zMyBatis.core.source.JavaTypeIdentity
 import java.lang.reflect.Array as ReflectArray
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.sql.Date as SqlDate
+import java.sql.Time as SqlTime
+import java.sql.Timestamp as SqlTimestamp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.util.ArrayDeque
+import java.util.Date as UtilDate
 import java.util.UUID
 
 internal object MyBatisValueConversion {
@@ -55,6 +62,23 @@ internal object MyBatisValueConversion {
             )
         }
 
+        if (expectedType.scalarType == InputScalarType.ENUM) {
+            return when (value) {
+                InputValue.NullValue -> RuntimeValueResult.Ready(null)
+                is InputValue.Text -> {
+                    val allowed = expectedType.enumConstants
+                    if (allowed != null && value.value !in allowed) {
+                        typeMismatch()
+                    } else {
+                        // Pass enum constant names as JDK String across the sandbox boundary so
+                        // application Enum classes are never class-loaded in the isolated loader.
+                        RuntimeValueResult.Ready(value.value)
+                    }
+                }
+                else -> typeMismatch()
+            }
+        }
+
         return if (
             expectedType.shape in setOf(InputShape.LIST, InputShape.MAP, InputShape.ARRAY) &&
             expectedType.javaTypeIdentity != null
@@ -74,6 +98,7 @@ internal object MyBatisValueConversion {
         if (value == null) return InputValue.NullValue
         return when (value) {
             is String -> InputValue.Text(value)
+            is Char -> InputValue.Text(value.toString())
             is Boolean -> InputValue.BooleanValue(value)
             is BigInteger -> InputValue.IntegerValue(value)
             is Byte -> InputValue.IntegerValue(BigInteger.valueOf(value.toLong()))
@@ -95,6 +120,13 @@ internal object MyBatisValueConversion {
             is LocalTime -> InputValue.TimeValue(value)
             is LocalDateTime -> InputValue.DateTimeValue(value)
             is Instant -> InputValue.InstantValue(value)
+            is OffsetDateTime -> InputValue.OffsetDateTimeValue(value)
+            is SqlDate -> InputValue.DateValue(value.toLocalDate())
+            is SqlTime -> InputValue.TimeValue(value.toLocalTime())
+            is SqlTimestamp -> InputValue.DateTimeValue(value.toLocalDateTime())
+            is UtilDate -> InputValue.DateTimeValue(
+                LocalDateTime.ofInstant(value.toInstant(), ZoneId.systemDefault()),
+            )
             is UUID -> InputValue.UuidValue(value)
             is Map<*, *> -> {
                 val entries = linkedMapOf<String, InputValue>()
@@ -155,6 +187,7 @@ internal object MyBatisValueConversion {
                 is InputValue.TimeValue,
                 is InputValue.DateTimeValue,
                 is InputValue.InstantValue,
+                is InputValue.OffsetDateTimeValue,
                 is InputValue.UuidValue,
                 -> Unit
             }
@@ -196,6 +229,11 @@ internal object MyBatisValueConversion {
             "java.time.LocalTime" -> LocalTime::class.java
             "java.time.LocalDateTime" -> LocalDateTime::class.java
             "java.time.Instant" -> Instant::class.java
+            "java.time.OffsetDateTime" -> OffsetDateTime::class.java
+            "java.sql.Date" -> SqlDate::class.java
+            "java.sql.Time" -> SqlTime::class.java
+            "java.sql.Timestamp" -> SqlTimestamp::class.java
+            "java.util.Date" -> UtilDate::class.java
             "java.util.List" -> List::class.java
             "java.util.Collection" -> Collection::class.java
             "java.util.Map" -> Map::class.java
@@ -210,10 +248,11 @@ internal object MyBatisValueConversion {
 
         return when (value) {
             InputValue.NullValue -> RuntimeValueResult.Ready(null)
-            is InputValue.Text -> if (rawTypeName == "java.lang.String" || rawTypeName == "String") {
-                RuntimeValueResult.Ready(value.value)
-            } else {
-                typeMismatch()
+            is InputValue.Text -> when (rawTypeName) {
+                "java.lang.String", "String" -> RuntimeValueResult.Ready(value.value)
+                "char", "java.lang.Character" ->
+                    if (value.value.length == 1) RuntimeValueResult.Ready(value.value[0]) else typeMismatch()
+                else -> typeMismatch()
             }
             is InputValue.RawText -> if (rawTypeName == "java.lang.String" || rawTypeName == "String") {
                 RuntimeValueResult.Ready(value.value)
@@ -228,18 +267,28 @@ internal object MyBatisValueConversion {
             is InputValue.DecimalValue -> decimalRuntimeValue(value.value, rawTypeName)
             is InputValue.DateValue -> when (rawTypeName) {
                 "java.time.LocalDate" -> RuntimeValueResult.Ready(value.value)
+                "java.sql.Date" -> RuntimeValueResult.Ready(SqlDate.valueOf(value.value))
                 else -> typeMismatch()
             }
             is InputValue.TimeValue -> when (rawTypeName) {
                 "java.time.LocalTime" -> RuntimeValueResult.Ready(value.value)
+                "java.sql.Time" -> RuntimeValueResult.Ready(SqlTime.valueOf(value.value))
                 else -> typeMismatch()
             }
             is InputValue.DateTimeValue -> when (rawTypeName) {
                 "java.time.LocalDateTime" -> RuntimeValueResult.Ready(value.value)
+                "java.sql.Timestamp" -> RuntimeValueResult.Ready(SqlTimestamp.valueOf(value.value))
+                "java.util.Date" -> RuntimeValueResult.Ready(
+                    UtilDate.from(value.value.atZone(ZoneId.systemDefault()).toInstant()),
+                )
                 else -> typeMismatch()
             }
             is InputValue.InstantValue -> when (rawTypeName) {
                 "java.time.Instant" -> RuntimeValueResult.Ready(value.value)
+                else -> typeMismatch()
+            }
+            is InputValue.OffsetDateTimeValue -> when (rawTypeName) {
+                "java.time.OffsetDateTime" -> RuntimeValueResult.Ready(value.value)
                 else -> typeMismatch()
             }
             is InputValue.UuidValue -> when (rawTypeName) {
@@ -459,6 +508,7 @@ internal object MyBatisValueConversion {
         is InputValue.TimeValue -> value.value
         is InputValue.DateTimeValue -> value.value
         is InputValue.InstantValue -> value.value
+        is InputValue.OffsetDateTimeValue -> value.value
         is InputValue.UuidValue -> value.value
         is InputValue.ObjectValue -> value.entries.mapValuesTo(linkedMapOf()) { toUntypedRuntimeValue(it.value) }
         is InputValue.MapValue -> value.entries.mapValuesTo(linkedMapOf()) { toUntypedRuntimeValue(it.value) }
