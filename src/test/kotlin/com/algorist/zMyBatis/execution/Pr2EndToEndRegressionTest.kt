@@ -317,6 +317,32 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             (ambiguousResult as PreparationResult.Failed).failure.kind,
         )
 
+        // Explicit indexed lookup on nested Map inside a DTO unambiguously reads the stored key
+        val indexedNestedSource = xmlSource(
+            body = """
+                <select id="find" parameterType="com.acme.Query">
+                    SELECT 1
+                    <if test="filters['size'] > 0">WHERE 1 = 1</if>
+                    <if test="filters['isEmpty'] == 'no'">AND 2 = 2</if>
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+        )
+        val indexedContract = MyBatisInvocationContractFactory.build(indexedNestedSource)
+        val indexedInput = InputValue.ObjectValue(
+            mapOf(
+                "filters" to InputValue.ObjectValue(
+                    mapOf(
+                        "size" to InputValue.IntegerValue(BigInteger.TEN),
+                        "isEmpty" to InputValue.Text("no"),
+                    ),
+                ),
+            ),
+        )
+        val indexedEnv = environment(indexedContract, listOf(indexedContract.requirements.single().id to indexedInput))
+        val indexedPrepared = prepareXml(indexedNestedSource, indexedContract, indexedEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT 1 WHERE 1 = 1 AND 2 = 2", normalize(indexedPrepared.sqlWithPlaceholders))
+
         // Genuine java.util.Map retains standard OGNL MapPropertyAccessor pseudo-properties
         val mapSource = xmlSource(
             body = """

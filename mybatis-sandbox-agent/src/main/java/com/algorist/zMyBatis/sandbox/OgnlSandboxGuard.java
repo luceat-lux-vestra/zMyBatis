@@ -13,7 +13,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.ognl.ASTProperty;
 import org.apache.ibatis.ognl.MethodAccessor;
+import org.apache.ibatis.ognl.Node;
 import org.apache.ibatis.ognl.Ognl;
 import org.apache.ibatis.ognl.OgnlContext;
 import org.apache.ibatis.ognl.OgnlException;
@@ -249,17 +251,19 @@ public final class OgnlSandboxGuard {
         }
 
         // Top-level DTO objects use field-lookup semantics rather than Map pseudo-properties.
-        // Nested untyped objects inside a DTO fail closed on the five Map pseudo-property names
-        // because they may represent either a nested DTO field or a genuine Map property.
+        // Nested untyped objects inside a DTO fail closed on non-indexed dot access to the five
+        // Map pseudo-property names (matching OGNL MapPropertyAccessor's indexedAccess rule) so
+        // explicit indexed lookups like filters['size'] continue to read the stored key.
         PropertyAccessor dtoAccessor = new PropertyAccessor() {
             @Override
             public Object getProperty(OgnlContext context, Object target, Object name) {
                 SandboxDtoMap dto = (SandboxDtoMap) target;
                 if (dto.isAmbiguousNested()
-                        && name != null
-                        && AMBIGUOUS_MAP_PSEUDO_PROPERTIES.contains(String.valueOf(name))) {
+                        && name instanceof String propertyName
+                        && !isIndexedPropertyAccess(context)
+                        && AMBIGUOUS_MAP_PSEUDO_PROPERTIES.contains(propertyName)) {
                     throw new SecurityException(
-                        "OGNL ambiguous nested DTO/Map pseudo-property access denied: " + name
+                        "OGNL ambiguous nested DTO/Map pseudo-property access denied: " + propertyName
                     );
                 }
                 return dto.get(name);
@@ -284,6 +288,21 @@ public final class OgnlSandboxGuard {
             SandboxDtoMap.class,
             new GuardedPropertyAccessor(dtoAccessor, false)
         );
+    }
+
+    private static boolean isIndexedPropertyAccess(OgnlContext context) {
+        if (context == null) {
+            return false;
+        }
+        Node current = context.getCurrentNode();
+        if (current == null) {
+            return false;
+        }
+        Node node = current.jjtGetParent();
+        if (node != null && !(node instanceof ASTProperty)) {
+            node = node.jjtGetParent();
+        }
+        return node instanceof ASTProperty property && property.isIndexedAccess();
     }
 
     private static boolean isAllowedObjectTarget(Object target) {
