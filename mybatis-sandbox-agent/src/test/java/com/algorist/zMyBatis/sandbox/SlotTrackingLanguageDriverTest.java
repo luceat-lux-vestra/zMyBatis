@@ -12,6 +12,8 @@ import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -292,6 +294,77 @@ public class SlotTrackingLanguageDriverTest {
         assertEquals("FAILED", result.get("status"));
         assertEquals("INVARIANT", result.get("failureStage"));
         assertEquals("mybatis-slot-tracking-sentinel-collision", result.get("diagnosticType"));
+    }
+
+    @Test
+    public void dtoFreeContainerCachePopulatesShortCircuitsResetsAndNeverMasksDtos() throws Exception {
+        SlotSentinelAllocator.SlotSentinels sentinels =
+            SlotSentinelAllocator.allocate(List.of("SELECT 1"), null);
+        assertNotNull(sentinels);
+        SlotTrackingSession.SlotTracker tracker = new SlotTrackingSession(sentinels).newTracker();
+
+        Object[] scalarArray = new Object[] {"a", "b"};
+        List<Object> nestedSafeList = new ArrayList<>();
+        nestedSafeList.add(scalarArray);
+        nestedSafeList.add("c");
+
+        // 1. Initial scan marks JDK-owned scalar containers DTO-free.
+        assertFalse(SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(nestedSafeList, tracker));
+        assertTrue(tracker.isKnownDtoFree(nestedSafeList));
+        assertTrue(tracker.isKnownDtoFree(scalarArray));
+
+        // 2. Sibling/parent container holding both a cached container and a SandboxDtoMap is NOT masked.
+        SandboxDtoMap dto = new SandboxDtoMap(1, false);
+        dto.put("id", 42);
+        List<Object> dtoBearingParent = new ArrayList<>();
+        dtoBearingParent.add(scalarArray);
+        dtoBearingParent.add(dto);
+        assertTrue(SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(dtoBearingParent, tracker));
+        assertFalse(tracker.isKnownDtoFree(dtoBearingParent));
+
+        // 3. Non-JDK containers are never cached.
+        Iterable<Object> customIterable = () -> List.<Object>of("x").iterator();
+        assertFalse(SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(customIterable, tracker));
+        assertFalse(tracker.isKnownDtoFree(customIterable));
+
+        // 4. White-box proof that the cache actually short-circuits repeated walks and reset() clears it.
+        scalarArray[0] = dto;
+        assertFalse(
+            "Cached container should short-circuit without re-walking",
+            SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(scalarArray, tracker)
+        );
+        tracker.reset();
+        assertFalse(tracker.isKnownDtoFree(scalarArray));
+        assertFalse(tracker.isKnownDtoFree(nestedSafeList));
+        assertTrue(
+            "After reset(), rescanning must detect the DTO",
+            SlotTrackingXmlScriptBuilder.containsSandboxDtoMap(scalarArray, tracker)
+        );
+
+        // 5. End-to-end sandbox check: caching safeItems inside <foreach> never masks a sibling DTO array.
+        Map<String, Object> dtoPayload = new LinkedHashMap<>();
+        dtoPayload.put("id", 7);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("safeItems", new Object[] {"x", "y"});
+        params.put(
+            "dtoItems",
+            new Object[] {
+                new AbstractMap.SimpleImmutableEntry<>(
+                    SandboxParameterBuilder.DTO_ENVELOPE_MARKER,
+                    dtoPayload
+                )
+            }
+        );
+        Map<String, Object> rejected = invokeSandboxScript(
+            "<script>SELECT "
+                + "<foreach collection=\"safeItems\" item=\"s\" separator=\",\">/*${safeItems}*/ #{s}</foreach>"
+                + ", ${dtoItems}</script>",
+            "MULTI",
+            params,
+            null
+        );
+        assertEquals("FAILED", rejected.get("status"));
+        assertEquals("DTO_RAW_INTERPOLATION_UNSUPPORTED", rejected.get("failureStage"));
     }
 
     private static BoundSql stockXmlBoundSql(String mapperXml, String statementId, Object param) {
