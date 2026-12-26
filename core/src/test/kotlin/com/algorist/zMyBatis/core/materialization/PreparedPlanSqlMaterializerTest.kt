@@ -683,14 +683,16 @@ class PreparedPlanSqlMaterializerTest {
             binding(1, InputValue.DecimalValue(BigDecimal("-1.5")), "java.lang.Float", null, "org.apache.ibatis.type.FloatTypeHandler"),
             binding(2, InputValue.DecimalValue(BigDecimal("1.0E200")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
             binding(3, InputValue.DecimalValue(BigDecimal("-1.5")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
+            binding(4, InputValue.DecimalValue(BigDecimal("-1e-50")), "java.lang.Float", null, "org.apache.ibatis.type.FloatTypeHandler"),
+            binding(5, InputValue.DecimalValue(BigDecimal("-1e-400")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
         )
         val result = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, 1-?, ?, 1-? FROM dual", bindings, "Oracle", SqlDialect.ORACLE),
+                plan("SELECT ?, 1-?, ?, 1-?, 1-?, 1-? FROM dual", bindings, "Oracle", SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
         )
-        assertEquals("SELECT 1.5f, 1-(-1.5f), 1.0E200d, 1-(-1.5d) FROM dual", result.executionSql)
+        assertEquals("SELECT 1.5f, 1-(-1.5f), 1.0E200d, 1-(-1.5d), 1-(-0.0f), 1-(-0.0d) FROM dual", result.executionSql)
     }
 
     @Test

@@ -474,12 +474,12 @@ internal object SqlDialectLiteralRenderer {
                 // BINARY_DOUBLE independent of session NLS_NUMERIC_CHARACTERS and without NUMBER
                 // exponent overflow.
                 SemanticType.FLOAT -> {
-                    val f = value.toFloat()
-                    RenderResult.Ready(safeNumericToken("${f}f", f < 0f))
+                    val token = "${value.toFloat()}f"
+                    RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
                 }
                 SemanticType.DOUBLE -> {
-                    val d = value.toDouble()
-                    RenderResult.Ready(safeNumericToken("${d}d", d < 0.0))
+                    val token = "${value.toDouble()}d"
+                    RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
                 }
                 SemanticType.BIG_DECIMAL -> {
                     if (!isRepresentableInOracleNumber(value)) {
@@ -815,7 +815,7 @@ internal object SqlDialectLiteralRenderer {
     }
 
     private fun safeNumericToken(text: String, isNegative: Boolean): String =
-        if (isNegative) "($text)" else text
+        if (isNegative || text.startsWith("-")) "($text)" else text
 
     private fun singleQuoted(value: String): String = buildString(value.length + 2) {
         append('\'')
