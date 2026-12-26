@@ -94,7 +94,12 @@ object XmlMapperPreparationEngine {
             projection.documents.map { it.content },
         )
 
-        val payload = when (val result = MyBatisInvocationParameterObjectFactory.create(request)) {
+        val payload = when (
+            val result = MyBatisInvocationParameterObjectFactory.create(
+                request,
+                tagDtoObjects = projection.normalizedDtoParameterType || source.mapperMethod != null,
+            )
+        ) {
             is MyBatisInvocationParameterObjectFactory.Result.Success -> result.payload
             is MyBatisInvocationParameterObjectFactory.Result.Failed ->
                 return PreparationResult.Failed(result.failure)
@@ -141,6 +146,7 @@ object XmlMapperPreparationEngine {
         val rawInterpolations = when (
             val recorded = RuntimeRawInterpolationRecorder.record(
                 observedRawExpressions = boundSql.observedRawExpressions,
+                observedRawOrigins = boundSql.observedRawOrigins,
                 request = request,
                 payload = payload,
                 missingRawInputCode = RAW_INPUT_UNSUPPORTED,

@@ -4,6 +4,7 @@ import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
 import com.algorist.zMyBatis.core.input.InputEvidence
 import com.algorist.zMyBatis.core.input.InputKind
 import com.algorist.zMyBatis.core.input.InputProvenance
+import com.algorist.zMyBatis.core.input.InputRequirement
 import com.algorist.zMyBatis.core.input.InputRequirementId
 import com.algorist.zMyBatis.core.input.SourceEvidence
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
@@ -18,12 +19,19 @@ import com.algorist.zMyBatis.core.preparation.PreparedRawInterpolation
  * Guarantees Invariant 3: every runtime-evaluated `${...}` expression (including parameterless
  * expressions such as `${'1'}` and expressions nested inside `#{${field}}`) emits a raw record in
  * `PreparedExecution.rawInterpolations` so `LeapExecutionApprovalPolicy` always requires explicit
- * `RAW_INTERPOLATION` confirmation, while failing closed if any referenced caller parameter lacks
- * explicit raw approval or if an observed expression cannot be recorded.
+ * `RAW_INTERPOLATION` confirmation, while:
+ * - Resolving active `<bind>` / `<foreach>` locals to their underlying caller roots so proven
+ *   constant locals shadowing a caller alias do not falsely reject preparation, whereas
+ *   caller-derived locals still require explicit raw approval on the originating caller inputs.
+ * - Honoring explicit `@Param("value")` aliases before synthetic scalar `value` context rules.
+ * - Requiring explicit raw approval on direct single-parameter caller objects for any caller root.
+ * - Rejecting raw interpolation of enums that override `toString()`, because the sandbox passes
+ *   enum constant names without loading application enum classes.
  */
 internal object RuntimeRawInterpolationRecorder {
     private const val UNVERIFIABLE_RAW_EXPRESSION = "mybatis-runtime-raw-expression-unverifiable"
     private const val UNRECORDABLE_RAW_EXPRESSION = "mybatis-runtime-raw-expression-unrecordable"
+    internal const val ENUM_RAW_TO_STRING_UNSUPPORTED = "mybatis-enum-raw-to-string-unsupported"
     private const val RUNTIME_RAW_ID_PREFIX = "runtime-raw:"
     private const val DATABASE_ID_CONTEXT = "_databaseId"
     private const val PARAMETER_CONTEXT = "_parameter"
@@ -36,11 +44,13 @@ internal object RuntimeRawInterpolationRecorder {
 
     fun record(
         observedRawExpressions: List<String>,
+        observedRawOrigins: List<List<Pair<String, String>>> = emptyList(),
         request: MyBatisPreparationRequest,
         payload: MyBatisInvocationParameterObjectFactory.Ready,
         missingRawInputCode: String,
         unapprovedRawCode: String,
     ): Result {
+        val requirementsById = request.parameterContract.requirements.associateBy { it.id }
         val rawById = LinkedHashMap<InputRequirementId, PreparedRawInterpolation>()
         for (requirement in request.parameterContract.requirements.filter { it.usesRawInterpolation }) {
             val provided = request.inputEnvironment.value(requirement.id)
@@ -77,7 +87,7 @@ internal object RuntimeRawInterpolationRecorder {
             .map { it.expression.trim() }
             .toMutableSet()
 
-        val allRequirementIds = request.parameterContract.requirements.map { it.id }.toSet()
+        val allRequirementIds = requirementsById.keys
 
         for ((index, rawExpression) in observedRawExpressions.withIndex()) {
             val trimmed = rawExpression.trim()
@@ -90,20 +100,30 @@ internal object RuntimeRawInterpolationRecorder {
                 )
             }
 
-            val roots = StaticOgnlAstParser.extractRootIdentifiers(trimmed)
+            val activeLocals = observedRawOrigins.getOrElse(index) { emptyList() }
+            val resolvedRoots = resolveEffectiveCallerRoots(trimmed, activeLocals)
                 ?: return Result.Failed(
                     PreparationFailure(
                         PreparationFailureKind.PREPARATION_INVARIANT,
                         UNVERIFIABLE_RAW_EXPRESSION,
                     ),
                 )
-            val callerRoots = roots - DATABASE_ID_CONTEXT
+            val callerRoots = resolvedRoots - DATABASE_ID_CONTEXT
 
-            if (!callerApprovalMatches(callerRoots, payload, allRequirementIds, rawById.keys)) {
+            val referencedIds = referencedRequirementIds(callerRoots, payload, allRequirementIds)
+            if (referencedIds.any { id -> id !in rawById }) {
                 return Result.Failed(
                     PreparationFailure(
                         PreparationFailureKind.UNSUPPORTED_SEMANTIC,
                         unapprovedRawCode,
+                    ),
+                )
+            }
+            if (hasUnsupportedEnumToString(referencedIds, requirementsById)) {
+                return Result.Failed(
+                    PreparationFailure(
+                        PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                        ENUM_RAW_TO_STRING_UNSUPPORTED,
                     ),
                 )
             }
@@ -138,38 +158,65 @@ internal object RuntimeRawInterpolationRecorder {
         return Result.Ready(rawById.values.toList())
     }
 
-    private fun callerApprovalMatches(
+    /**
+     * Resolves an observed raw expression's OGNL root identifiers backward through the active
+     * `<bind>` / `<foreach>` local scope stack. A proven constant local (`<bind name="x" value="'1'"/>`)
+     * consumes `x` without adding caller roots; a caller-derived local (`<bind name="x" value="a + b"/>`)
+     * replaces `x` with its caller roots `a`, `b`.
+     */
+    private fun resolveEffectiveCallerRoots(
+        expression: String,
+        activeLocals: List<Pair<String, String>>,
+    ): Set<String>? {
+        val roots = StaticOgnlAstParser.extractRootIdentifiers(expression)?.toMutableSet()
+            ?: return null
+        for (i in activeLocals.lastIndex downTo 0) {
+            val (localName, localOriginExpr) = activeLocals[i]
+            if (localName in roots) {
+                roots.remove(localName)
+                val originRoots = StaticOgnlAstParser.extractRootIdentifiers(localOriginExpr)
+                    ?: return null
+                roots.addAll(originRoots)
+            }
+        }
+        return roots
+    }
+
+    private fun referencedRequirementIds(
         callerRoots: Set<String>,
         payload: MyBatisInvocationParameterObjectFactory.Ready,
         allRequirementIds: Set<InputRequirementId>,
-        approvedRawIds: Set<InputRequirementId>,
-    ): Boolean {
-        if (callerRoots.isEmpty()) return true
+    ): Set<InputRequirementId> {
+        if (callerRoots.isEmpty()) return emptySet()
 
         if (payload.aliasToRequirementId.isNotEmpty()) {
+            val referenced = linkedSetOf<InputRequirementId>()
             for (root in callerRoots) {
                 when {
-                    root == PARAMETER_CONTEXT || root == VALUE_CONTEXT -> {
-                        if (!approvedRawIds.containsAll(allRequirementIds)) return false
-                    }
-                    root in payload.aliasToRequirementId -> {
-                        val requirementId = payload.aliasToRequirementId.getValue(root)
-                        if (requirementId !in approvedRawIds) return false
-                    }
+                    root == PARAMETER_CONTEXT -> referenced.addAll(allRequirementIds)
+                    root in payload.aliasToRequirementId ->
+                        referenced.add(payload.aliasToRequirementId.getValue(root))
+                    root == VALUE_CONTEXT -> referenced.addAll(allRequirementIds)
                 }
             }
-            return true
+            return referenced
         }
 
         val directId = payload.directRequirementId
         if (directId != null) {
-            if (PARAMETER_CONTEXT in callerRoots || VALUE_CONTEXT in callerRoots) {
-                return directId in approvedRawIds
-            }
-            return true
+            // Any unresolved root on a single direct parameter refers either to `_parameter`/
+            // `value` or to a property of the caller's single parameter object.
+            return setOf(directId)
         }
 
-        return true
+        return emptySet()
+    }
+
+    private fun hasUnsupportedEnumToString(
+        referencedIds: Set<InputRequirementId>,
+        requirementsById: Map<InputRequirementId, InputRequirement>,
+    ): Boolean = referencedIds.any { id ->
+        requirementsById[id]?.expectedType?.enumOverridesToString == true
     }
 
     private fun uniqueRuntimeRawId(

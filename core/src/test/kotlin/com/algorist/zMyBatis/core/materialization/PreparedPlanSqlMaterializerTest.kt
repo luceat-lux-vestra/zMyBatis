@@ -34,6 +34,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.Locale
 import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -329,7 +330,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
         assertEquals(
-            "SELECT 'a\\b', 1, '$uuid', HEXTORAW('0a'), 'A', NULL",
+            "SELECT CAST('a\\b' AS VARCHAR2(4000)), 1, '$uuid', HEXTORAW('0a'), CAST('A' AS VARCHAR2(4000)), NULL",
             oracle.executionSql,
         )
 
@@ -375,7 +376,7 @@ class PreparedPlanSqlMaterializerTest {
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "PostgreSQL", SqlDialect.POSTGRESQL), acceptAllValidator)).executionSql,
         )
         assertEquals(
-            "SELECT TIMESTAMP '2026-11-18 03:00:17', TIMESTAMP '2026-11-18 03:34:56'",
+            "SELECT FROM_UNIXTIME(${instant.epochSecond}), FROM_UNIXTIME(${offsetDateTime.toInstant().epochSecond})",
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "MySQL", SqlDialect.MYSQL), acceptAllValidator)).executionSql,
         )
         assertEquals(
@@ -446,6 +447,233 @@ class PreparedPlanSqlMaterializerTest {
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
             "prepared-plan-sql-binding-value-unsupported",
         )
+    }
+
+    @Test
+    fun temporalFormattingUsesAsciiDigitsRegardlessOfDefaultLocale() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"))
+            val bindings = listOf(
+                binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_000_000)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
+                binding(1, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 500_000_000, ZoneOffset.ofHoursMinutes(9, 30))), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+                binding(2, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 500_000)), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
+            )
+            val pg = ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?, ?, ?", bindings, "PostgreSQL", SqlDialect.POSTGRESQL),
+                    acceptAllValidator,
+                ),
+            )
+            assertEquals(
+                "SELECT TIME '12:34:56.123', TIMESTAMPTZ '2026-11-18T12:34:56.5+09:30', TIMESTAMPTZ '2026-11-18T03:00:17.000500Z'",
+                pg.executionSql,
+            )
+            val mysql = ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(bindings[2].copy(index = 0)), "MySQL", SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+            )
+            assertEquals("SELECT FROM_UNIXTIME(1794970817.0005)", mysql.executionSql)
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun offsetDateTimeWithSecondsPreservesOrFailsClosedByDialect() {
+        val secondOffset = OffsetDateTime.of(2026, 1, 1, 0, 0, 0, 0, ZoneOffset.ofHoursMinutesSeconds(5, 30, 45))
+        val b = binding(
+            0,
+            InputValue.OffsetDateTimeValue(secondOffset),
+            "java.time.OffsetDateTime",
+            null,
+            "org.apache.ibatis.type.OffsetDateTimeTypeHandler",
+        )
+
+        assertEquals(
+            "SELECT TIMESTAMPTZ '2026-01-01T00:00:00+05:30:45'",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), "PostgreSQL", SqlDialect.POSTGRESQL), acceptAllValidator)).executionSql,
+        )
+        assertEquals(
+            "SELECT TIMESTAMP WITH TIME ZONE '2026-01-01 00:00:00+05:30:45'",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), "H2", SqlDialect.H2), acceptAllValidator)).executionSql,
+        )
+        assertEquals(
+            "SELECT FROM_UNIXTIME(${secondOffset.toInstant().epochSecond})",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), "MySQL", SqlDialect.MYSQL), acceptAllValidator)).executionSql,
+        )
+        // Oracle and MSSQL do not support second-precision offsets -> fail closed instead of silently truncating
+        listOf(
+            "Oracle" to SqlDialect.ORACLE,
+            "Microsoft SQL Server" to SqlDialect.MSSQL,
+        ).forEach { (dbId, dialect) ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), dbId, dialect), acceptAllValidator),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                "prepared-plan-sql-binding-value-unsupported",
+            )
+        }
+    }
+
+    @Test
+    fun sqliteRejectsBigIntegerOutsideSigned64BitAndRendersLongMinSafely() {
+        val overflow = binding(
+            0,
+            InputValue.IntegerValue(BigInteger("9223372036854775809")),
+            "java.math.BigInteger",
+            null,
+            "org.apache.ibatis.type.BigIntegerTypeHandler",
+        )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?", listOf(overflow), "SQLite", SqlDialect.SQLITE),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            "prepared-plan-sql-binding-value-unsupported",
+        )
+
+        val longMin = binding(
+            0,
+            InputValue.IntegerValue(BigInteger.valueOf(Long.MIN_VALUE)),
+            "java.lang.Long",
+            null,
+            "org.apache.ibatis.type.LongTypeHandler",
+        )
+        assertEquals(
+            "SELECT (-9223372036854775807 - 1)",
+            ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(longMin), "SQLite", SqlDialect.SQLITE),
+                    acceptAllValidator,
+                ),
+            ).executionSql,
+        )
+    }
+
+    @Test
+    fun mssqlFloatingPointUsesScientificNotationAvoidingDecimalLiteralOverflow() {
+        val largeDouble = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("1.0E40")),
+            "java.lang.Double",
+            null,
+            "org.apache.ibatis.type.DoubleTypeHandler",
+        )
+        val tinyFloat = binding(
+            1,
+            InputValue.DecimalValue(BigDecimal("1.0E-35")),
+            "java.lang.Float",
+            null,
+            "org.apache.ibatis.type.FloatTypeHandler",
+        )
+        val result = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?, ?", listOf(largeDouble, tinyFloat), "Microsoft SQL Server", SqlDialect.MSSQL),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals("SELECT CAST(1.0E40 AS float), CAST(1.0E-35 AS real)", result.executionSql)
+    }
+
+    @Test
+    fun oracleRejectsNumberPrecisionOverflowAndCastsStringsAsVarchar2() {
+        val bigIntOverflow = binding(
+            0,
+            InputValue.IntegerValue(BigInteger("9".repeat(39))),
+            "java.math.BigInteger",
+            null,
+            "org.apache.ibatis.type.BigIntegerTypeHandler",
+        )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?", listOf(bigIntOverflow), "Oracle", SqlDialect.ORACLE),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            "prepared-plan-sql-binding-value-unsupported",
+        )
+
+        val bigDecOverflow = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("1." + "2".repeat(38))),
+            "java.math.BigDecimal",
+            null,
+            "org.apache.ibatis.type.BigDecimalTypeHandler",
+        )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?", listOf(bigDecOverflow), "Oracle", SqlDialect.ORACLE),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            "prepared-plan-sql-binding-value-unsupported",
+        )
+
+        // Trailing space preserved with VARCHAR2 non-padded comparison semantics
+        val trailingSpace = binding(
+            0,
+            InputValue.Text("x "),
+            "java.lang.String",
+            null,
+            "org.apache.ibatis.type.StringTypeHandler",
+        )
+        assertEquals(
+            "SELECT CAST('x ' AS VARCHAR2(4000)) = 'x' FROM dual",
+            ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ? = 'x' FROM dual", listOf(trailingSpace), "Oracle", SqlDialect.ORACLE),
+                    acceptAllValidator,
+                ),
+            ).executionSql,
+        )
+
+        // Over 4000 UTF-8 bytes fails closed
+        val oversized = binding(
+            0,
+            InputValue.Text("a".repeat(4001)),
+            "java.lang.String",
+            null,
+            "org.apache.ibatis.type.StringTypeHandler",
+        )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ? FROM dual", listOf(oversized), "Oracle", SqlDialect.ORACLE),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            "prepared-plan-sql-binding-value-unsupported",
+        )
+    }
+
+    @Test
+    fun mysqlInstantRejectsOutOfRangeEpochAndSubMicrosecondPrecision() {
+        val preEpoch = binding(
+            0,
+            InputValue.InstantValue(Instant.parse("1969-12-31T23:59:59Z")),
+            "java.time.Instant",
+            null,
+            "org.apache.ibatis.type.InstantTypeHandler",
+        )
+        val subMicro = binding(
+            0,
+            InputValue.InstantValue(Instant.ofEpochSecond(1_700_000_000L, 1)),
+            "java.time.Instant",
+            null,
+            "org.apache.ibatis.type.InstantTypeHandler",
+        )
+        listOf(preEpoch, subMicro).forEach { bad ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(bad), "MySQL", SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                "prepared-plan-sql-binding-value-unsupported",
+            )
+        }
     }
 
     @Test

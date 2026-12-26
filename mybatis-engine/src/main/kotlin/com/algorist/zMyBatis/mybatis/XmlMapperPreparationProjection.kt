@@ -81,7 +81,10 @@ internal object XmlMapperPreparationProjection {
     )
 
     sealed interface Result {
-        data class Ready(val documents: List<ProjectedDocument>) : Result
+        data class Ready(
+            val documents: List<ProjectedDocument>,
+            val normalizedDtoParameterType: Boolean = false,
+        ) : Result
         data class Failed(val failure: PreparationFailure) : Result
     }
 
@@ -168,7 +171,7 @@ internal object XmlMapperPreparationProjection {
         val projectedRoot = selectedRoot.cloneNode(true) as Element
         projectedRoot.removeAttribute("resultMap")
         projectedRoot.removeAttribute("resultType")
-        normalizeDtoParameterType(projectedRoot)
+        val normalizedDtoParameterType = normalizeDtoParameterType(projectedRoot)
 
         val candidatesByCanonicalName =
             linkedMapOf<String, MutableList<XmlIncludeGraphResolver.FragmentNode<FragmentCandidate>>>()
@@ -263,7 +266,7 @@ internal object XmlMapperPreparationProjection {
 
         val documents = fragmentDocuments + projectedRootDocument
         runtimeMappingFailure(documents)?.let { return Result.Failed(it) }
-        return Result.Ready(documents)
+        return Result.Ready(documents, normalizedDtoParameterType = normalizedDtoParameterType)
     }
 
     private fun mapIncludeFailure(
@@ -332,8 +335,8 @@ internal object XmlMapperPreparationProjection {
         return null
     }
 
-    private fun normalizeDtoParameterType(projectedRoot: Element) {
-        if (!projectedRoot.hasAttribute("parameterType")) return
+    private fun normalizeDtoParameterType(projectedRoot: Element): Boolean {
+        if (!projectedRoot.hasAttribute("parameterType")) return false
         val parameterType = projectedRoot.getAttribute("parameterType").trim()
         if (
             parameterType.isNotEmpty() &&
@@ -341,7 +344,9 @@ internal object XmlMapperPreparationProjection {
             isNormalizableDtoParameterType(parameterType)
         ) {
             projectedRoot.setAttribute("parameterType", "map")
+            return true
         }
+        return false
     }
 
     internal fun isNormalizableDtoParameterType(parameterType: String): Boolean {

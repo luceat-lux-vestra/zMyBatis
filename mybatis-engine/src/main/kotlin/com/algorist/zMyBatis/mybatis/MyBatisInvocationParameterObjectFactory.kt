@@ -37,16 +37,22 @@ internal object MyBatisInvocationParameterObjectFactory {
         data class Failed(val failure: PreparationFailure) : Result
     }
 
-    fun create(request: MyBatisPreparationRequest): Result = when (val source = request.source) {
+    fun create(
+        request: MyBatisPreparationRequest,
+        tagDtoObjects: Boolean = false,
+    ): Result = when (val source = request.source) {
         is PreparationSource.JavaAnnotation ->
-            fromMapperMethod(request, source.capture.parameters)
+            fromMapperMethod(request, source.capture.parameters, tagDtoObjects)
         is XmlMapperPreparationSource ->
             source.mapperMethod?.let { mapper ->
-                fromMapperMethod(request, mapper.parameters)
-            } ?: fromXmlOnly(request)
+                fromMapperMethod(request, mapper.parameters, tagDtoObjects)
+            } ?: fromXmlOnly(request, tagDtoObjects)
     }
 
-    private fun fromXmlOnly(request: MyBatisPreparationRequest): Result {
+    private fun fromXmlOnly(
+        request: MyBatisPreparationRequest,
+        tagDtoObjects: Boolean,
+    ): Result {
         val requirement = request.parameterContract.requirements.singleOrNull()
         if (requirement == null) {
             if (request.parameterContract.requirements.isNotEmpty()) return invalid()
@@ -73,11 +79,16 @@ internal object MyBatisInvocationParameterObjectFactory {
         val converted = MyBatisValueConversion.invocationRuntimeValue(
             provided.value,
             requirement.expectedType,
+            tagDtoObjects = tagDtoObjects,
         )
         return when (converted) {
             is MyBatisValueConversion.RuntimeValueResult.Ready -> {
                 val parameterObject = converted.value
-                if (parameterObject !is Map<*, *>) {
+                val isValidRoot = parameterObject is Map<*, *> ||
+                    (parameterObject is Map.Entry<*, *> &&
+                        parameterObject.key == MyBatisValueConversion.SANDBOX_DTO_ENVELOPE_MARKER &&
+                        parameterObject.value is Map<*, *>)
+                if (!isValidRoot) {
                     failed(VALUE_UNSUPPORTED)
                 } else {
                     Result.Success(
@@ -97,6 +108,7 @@ internal object MyBatisInvocationParameterObjectFactory {
     private fun fromMapperMethod(
         request: MyBatisPreparationRequest,
         declaredParameters: List<JavaMethodParameterMetadata>,
+        tagDtoObjects: Boolean,
     ): Result {
         val parameters = declaredParameters.filterNot(::isSpecialParameter)
         val requirementsByIndex = request.parameterContract.requirements
@@ -119,6 +131,7 @@ internal object MyBatisInvocationParameterObjectFactory {
                 val converted = MyBatisValueConversion.invocationRuntimeValue(
                     provided.value,
                     requirement.expectedType,
+                    tagDtoObjects = tagDtoObjects,
                 )
             ) {
                 is MyBatisValueConversion.RuntimeValueResult.Ready ->

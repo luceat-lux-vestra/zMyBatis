@@ -485,7 +485,7 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
     }
 
     fun testEnumParameterCapturesConstantNamesWithoutRetainingPsi() {
-        myFixture.addClass(
+        val enumClass = myFixture.addClass(
             """
             package fixture;
 
@@ -493,6 +493,17 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
                 OPEN,
                 PENDING,
                 CLOSED
+            }
+            """.trimIndent(),
+        )
+        myFixture.addClass(
+            """
+            package fixture;
+
+            public enum CustomToStringStatus {
+                OPEN;
+                @Override
+                public String toString() { return "orders_open"; }
             }
             """.trimIndent(),
         )
@@ -507,17 +518,36 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
             import org.apache.ibatis.annotations.Select;
 
             interface EnumMapper {
-                @Select("SELECT * FROM orders WHERE status = #{status}")
-                Object findByStatus(@Param("status") OrderStatus status);
+                @Select("SELECT * FROM orders WHERE status = #{status} AND custom = #{custom}")
+                Object findByStatus(@Param("status") OrderStatus status, @Param("custom") CustomToStringStatus custom);
             }
             """.trimIndent(),
         )
         moveCaretTo(mapperFile.text, "findByStatus(", "findByStatus")
 
         val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
-        val param = capture.parameters.single()
-        assertEquals("fixture.OrderStatus", param.typeIdentity.value)
-        assertEquals(JavaEnumMetadata(listOf("OPEN", "PENDING", "CLOSED")), param.enumMetadata)
+        val first = capture.parameters[0]
+        val second = capture.parameters[1]
+        assertEquals("fixture.OrderStatus", first.typeIdentity.value)
+        assertEquals(JavaEnumMetadata(listOf("OPEN", "PENDING", "CLOSED"), overridesToString = false), first.enumMetadata)
+        assertEquals("fixture.CustomToStringStatus", second.typeIdentity.value)
+        assertEquals(JavaEnumMetadata(listOf("OPEN"), overridesToString = true), second.enumMetadata)
+        assertEquals(2, capture.additionalAuthoritySnapshots.size)
+
+        // Freshness check: editing OrderStatus.java invalidates the captured enum authority snapshot
+        assertEquals(
+            SourceGraphRevalidationResult.Current,
+            StatementSourceGraphRevalidator.revalidateSnapshots(capture.additionalAuthoritySnapshots),
+        )
+        val enumVf = enumClass.containingFile.virtualFile
+        val enumDoc = FileDocumentManager.getInstance().getDocument(enumVf)!!
+        WriteCommandAction.runWriteCommandAction(project) {
+            enumDoc.setText("package fixture;\npublic enum OrderStatus { CLOSED }\n")
+        }
+        assertTrue(
+            StatementSourceGraphRevalidator.revalidateSnapshots(capture.additionalAuthoritySnapshots)
+                is SourceGraphRevalidationResult.Failed,
+        )
     }
 
     fun testCapturedModelRetainsNoIntellijPlatformObjects() {

@@ -17,11 +17,13 @@ import com.algorist.zMyBatis.core.materialization.NativeExecutionPlanMaterialize
 import com.algorist.zMyBatis.core.materialization.PreparedPlanSqlMaterializationFailureKind
 import com.algorist.zMyBatis.core.materialization.PreparedPlanSqlMaterializationResult
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
+import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationRequestResult
 import com.algorist.zMyBatis.core.preparation.PreparationResult
 import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
 import com.algorist.zMyBatis.core.source.CapturedStatement
 import com.algorist.zMyBatis.core.source.ConventionalMyBatisDatabaseIds
+import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
 import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
@@ -37,6 +39,8 @@ import com.algorist.zMyBatis.mybatis.MyBatisInvocationContractFactory
 import com.algorist.zMyBatis.mybatis.XmlMapperPreparationEngine
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import java.math.BigInteger
+import java.time.Instant
+import java.time.LocalDate
 import java.util.UUID
 
 /**
@@ -161,7 +165,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             Triple(ConventionalMyBatisDatabaseIds.MYSQL, SqlDialect.MYSQL,
                 "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-(-5) AND owner_id = '$ownerId'"),
             Triple(ConventionalMyBatisDatabaseIds.ORACLE, SqlDialect.ORACLE,
-                "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-(-5) AND owner_id = '$ownerId'"),
+                "SELECT id FROM orders WHERE status = CAST('OPEN' AS VARCHAR2(4000)) AND balance = balance-(-5) AND owner_id = '$ownerId'"),
             Triple(ConventionalMyBatisDatabaseIds.MSSQL, SqlDialect.MSSQL,
                 "SELECT id FROM orders WHERE status = N'OPEN' AND balance = balance-CAST('-5' AS decimal(1, 0)) AND owner_id = CAST('$ownerId' AS uniqueidentifier)"),
             Triple(ConventionalMyBatisDatabaseIds.H2, SqlDialect.H2,
@@ -246,6 +250,218 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 (rejected as PreparedPlanSqlMaterializationResult.Failed).failure.kind,
             )
         }
+    }
+
+    fun testDtoPreservesFieldSemanticsDistinctFromMapPseudoProperties() {
+        val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+
+        // Nested DTO with properties named size, isEmpty, keys, keySet, values must read DTO fields
+        val dtoSource = xmlSource(
+            body = """
+                <select id="find" parameterType="com.acme.Query">
+                    SELECT 1
+                    <if test="criteria.size > 0">WHERE 1 = 0</if>
+                    <if test="criteria.isEmpty == 'custom-empty'">, 'dto-isEmpty'</if>
+                    <if test="criteria.keys == 'k1'">, 'dto-keys'</if>
+                    <if test="criteria.keySet == 'ks1'">, 'dto-keySet'</if>
+                    <if test="criteria.values == 'v1'">, 'dto-values'</if>
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+        )
+        val dtoContract = MyBatisInvocationContractFactory.build(dtoSource)
+        val dtoInput = InputValue.ObjectValue(
+            mapOf(
+                "criteria" to InputValue.ObjectValue(
+                    mapOf(
+                        "size" to InputValue.IntegerValue(BigInteger.ZERO),
+                        "isEmpty" to InputValue.Text("custom-empty"),
+                        "keys" to InputValue.Text("k1"),
+                        "keySet" to InputValue.Text("ks1"),
+                        "values" to InputValue.Text("v1"),
+                    ),
+                ),
+            ),
+        )
+        val dtoEnv = environment(dtoContract, listOf(dtoContract.requirements.single().id to dtoInput))
+        val dtoPrepared = prepareXml(dtoSource, dtoContract, dtoEnv, pgTarget.effectiveDatabaseId)
+        assertEquals(
+            "SELECT 1 , 'dto-isEmpty' , 'dto-keys' , 'dto-keySet' , 'dto-values'",
+            normalize(dtoPrepared.sqlWithPlaceholders),
+        )
+
+        // Genuine java.util.Map retains standard OGNL MapPropertyAccessor pseudo-properties
+        val mapSource = xmlSource(
+            body = """
+                <select id="find" parameterType="map">
+                    SELECT 1
+                    <if test="filters.size > 0">WHERE 1 = 1</if>
+                    <if test="!filters.isEmpty">AND 2 = 2</if>
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "filters", "java.util.Map<java.lang.String, java.lang.Object>", "filters")),
+        )
+        val mapContract = MyBatisInvocationContractFactory.build(mapSource)
+        val mapInput = InputValue.MapValue(mapOf("a" to InputValue.IntegerValue(BigInteger.ONE)))
+        val mapEnv = environment(mapContract, listOf(mapContract.requirements.single().id to mapInput))
+        val mapPrepared = prepareXml(mapSource, mapContract, mapEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT 1 WHERE 1 = 1 AND 2 = 2", normalize(mapPrepared.sqlWithPlaceholders))
+    }
+
+    fun testValueParamAliasAndBindShadowingAndCallerDerivedBindRawApproval() {
+        val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+
+        // 1. Explicit @Param("value") + bound-only @Param("id") must NOT require raw approval on id
+        val valueAliasSource = xmlSource(
+            body = """<select id="find">SELECT * FROM ${raw("value")} WHERE id = #{id}</select>""",
+            parameters = listOf(
+                parameter(0, "value", "java.lang.String", "value"),
+                parameter(1, "id", "java.lang.Long", "id"),
+            ),
+        )
+        val valueAliasContract = MyBatisInvocationContractFactory.build(valueAliasSource)
+        val valueAliasEnv = environment(
+            valueAliasContract,
+            listOf(
+                valueAliasContract.requirements[0].id to InputValue.Text("orders"),
+                valueAliasContract.requirements[1].id to InputValue.IntegerValue(BigInteger.TEN),
+            ),
+        )
+        val valueAliasPrepared = prepareXml(valueAliasSource, valueAliasContract, valueAliasEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT * FROM orders WHERE id = ?", normalize(valueAliasPrepared.sqlWithPlaceholders))
+        assertEquals(1, valueAliasPrepared.rawInterpolations.size)
+
+        // 2. Constant <bind name="userId" value="'1'"/> shadowing @Param("userId") succeeds with RUNTIME_OBSERVED raw record
+        val constantShadowSource = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="userId" value="'1'"/>
+                    SELECT ${raw("userId")}
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "userId", "java.lang.Long", "userId")),
+        )
+        val constantShadowContract = MyBatisInvocationContractFactory.build(constantShadowSource)
+        val constantShadowEnv = environment(
+            constantShadowContract,
+            listOf(constantShadowContract.requirements.single().id to InputValue.IntegerValue(BigInteger.ONE)),
+        )
+        val constantShadowPrepared = prepareXml(constantShadowSource, constantShadowContract, constantShadowEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT 1", normalize(constantShadowPrepared.sqlWithPlaceholders))
+        assertEquals(1, constantShadowPrepared.rawInterpolations.size)
+        assertEquals(ExecutionInputOrigin.RUNTIME_OBSERVED, constantShadowPrepared.rawInterpolations.single().origin)
+
+        // 3. Caller-derived <bind name="col" value="userId"/> used in ${col} without raw approval on userId MUST fail closed
+        val derivedBindSource = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="col" value="userId"/>
+                    SELECT ${raw("col")}
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "userId", "java.lang.Long", "userId")),
+        )
+        val derivedBindContract = MyBatisInvocationContractFactory.build(derivedBindSource)
+        val derivedBindEnv = environment(
+            derivedBindContract,
+            listOf(derivedBindContract.requirements.single().id to InputValue.IntegerValue(BigInteger.ONE)),
+        )
+        val derivedReq = (
+            MyBatisPreparationRequest.create(derivedBindSource, derivedBindContract, derivedBindEnv, pgTarget.effectiveDatabaseId)
+                as PreparationRequestResult.Ready
+            ).request
+        val derivedResult = XmlMapperPreparationEngine.prepare(derivedReq)
+        assertTrue("Expected caller-derived bind raw interpolation without approval to fail, got $derivedResult", derivedResult is PreparationResult.Failed)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (derivedResult as PreparationResult.Failed).failure.kind)
+    }
+
+    fun testSqlDateAndUtilDateRangeValidationAndInstantPreservation() {
+        val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val validator = DatabaseToolsSqlLexicalContextValidator(project)
+
+        // Negative year java.sql.Date (-0001-01-01) fails closed with typed out-of-range failure
+        val sqlDateSource = xmlSource(
+            body = """<select id="find">SELECT #{d}</select>""",
+            parameters = listOf(parameter(0, "d", "java.sql.Date", "d")),
+        )
+        val sqlDateContract = MyBatisInvocationContractFactory.build(sqlDateSource)
+        val badSqlDateEnv = environment(
+            sqlDateContract,
+            listOf(sqlDateContract.requirements.single().id to InputValue.DateValue(LocalDate.of(-1, 1, 1))),
+        )
+        val badSqlDateReq = (
+            MyBatisPreparationRequest.create(sqlDateSource, sqlDateContract, badSqlDateEnv, pgTarget.effectiveDatabaseId)
+                as PreparationRequestResult.Ready
+            ).request
+        val badSqlDateRes = XmlMapperPreparationEngine.prepare(badSqlDateReq)
+        assertTrue(badSqlDateRes is PreparationResult.Failed)
+        assertEquals("java-parameter-value-out-of-range", (badSqlDateRes as PreparationResult.Failed).failure.code)
+
+        // Extreme java.util.Date instant fails closed with typed out-of-range failure (no thrown exception)
+        val utilDateSource = xmlSource(
+            body = """<select id="find">SELECT #{createdAt}</select>""",
+            parameters = listOf(parameter(0, "createdAt", "java.util.Date", "createdAt")),
+        )
+        val utilDateContract = MyBatisInvocationContractFactory.build(utilDateSource)
+        val overflowDateEnv = environment(
+            utilDateContract,
+            listOf(utilDateContract.requirements.single().id to InputValue.InstantValue(Instant.parse("+999999999-12-31T23:59:59Z"))),
+        )
+        val overflowDateReq = (
+            MyBatisPreparationRequest.create(utilDateSource, utilDateContract, overflowDateEnv, pgTarget.effectiveDatabaseId)
+                as PreparationRequestResult.Ready
+            ).request
+        val overflowDateRes = XmlMapperPreparationEngine.prepare(overflowDateReq)
+        assertTrue(overflowDateRes is PreparationResult.Failed)
+        assertEquals("java-parameter-value-out-of-range", (overflowDateRes as PreparationResult.Failed).failure.code)
+
+        // Valid java.util.Date preserves instant via TIMESTAMPTZ without ZoneId.systemDefault() drift
+        val instant = Instant.parse("2026-11-18T03:00:17Z")
+        val validDateEnv = environment(
+            utilDateContract,
+            listOf(utilDateContract.requirements.single().id to InputValue.InstantValue(instant)),
+        )
+        val validDatePrepared = prepareXml(utilDateSource, utilDateContract, validDateEnv, pgTarget.effectiveDatabaseId)
+        val validDatePlan = freeze(validDatePrepared, pgTarget)
+        val validDateMat = NativeExecutionPlanMaterializer.materialize(validDatePlan, validator)
+            as PreparedPlanSqlMaterializationResult.Ready
+        assertEquals("SELECT TIMESTAMPTZ '2026-11-18T03:00:17Z'", normalize(validDateMat.artifact.executionSql))
+    }
+
+    fun testEnumWithCustomToStringIsRefusedInRawInterpolationButAllowedInBoundPlaceholder() {
+        val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val customEnumParam = JavaMethodParameterMetadata(
+            index = 0,
+            sourceName = "status",
+            typeIdentity = JavaTypeIdentity("com.acme.CustomStatus"),
+            myBatisParamAlias = "status",
+            enumMetadata = JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = true),
+        )
+
+        // Bound #{status} remains supported (MyBatis EnumTypeHandler uses Enum.name())
+        val boundSource = xmlSource(
+            body = """<select id="find">SELECT #{status}</select>""",
+            parameters = listOf(customEnumParam),
+        )
+        val boundContract = MyBatisInvocationContractFactory.build(boundSource)
+        val boundEnv = environment(boundContract, listOf(boundContract.requirements.single().id to InputValue.Text("OPEN")))
+        val boundPrepared = prepareXml(boundSource, boundContract, boundEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT ?", normalize(boundPrepared.sqlWithPlaceholders))
+
+        // Raw ${status} must fail closed because custom toString() cannot be preserved without loading app enum
+        val rawSource = xmlSource(
+            body = """<select id="find">SELECT ${raw("status")}</select>""",
+            parameters = listOf(customEnumParam),
+        )
+        val rawContract = MyBatisInvocationContractFactory.build(rawSource)
+        val rawEnv = environment(rawContract, listOf(rawContract.requirements.single().id to InputValue.Text("OPEN")))
+        val rawReq = (
+            MyBatisPreparationRequest.create(rawSource, rawContract, rawEnv, pgTarget.effectiveDatabaseId)
+                as PreparationRequestResult.Ready
+            ).request
+        val rawRes = XmlMapperPreparationEngine.prepare(rawReq)
+        assertTrue(rawRes is PreparationResult.Failed)
+        assertEquals("mybatis-enum-raw-to-string-unsupported", (rawRes as PreparationResult.Failed).failure.code)
     }
 
     private fun xmlSource(

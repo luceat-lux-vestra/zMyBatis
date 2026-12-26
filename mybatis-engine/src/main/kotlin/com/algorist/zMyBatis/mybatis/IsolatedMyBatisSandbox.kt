@@ -179,6 +179,15 @@ internal object IsolatedMyBatisSandbox {
         val type = value.javaClass
         if (!jdkOwned(type)) return false
         return when (value) {
+            is Map.Entry<*, *> -> {
+                if (!visited.add(value)) return false
+                try {
+                    safeInboundValue(value.key, visited) && safeInboundValue(value.value, visited)
+                } finally {
+                    visited.remove(value)
+                }
+            }
+
             is Map<*, *> -> {
                 if (!visited.add(value)) return false
                 try {
@@ -316,6 +325,30 @@ internal object IsolatedMyBatisSandbox {
                     }
                     observedRawExpressions += item
                 }
+                val rawOrigins = raw["observedRawOrigins"] as? List<*>
+                    ?: return Result.Failed(invariantFailure("mybatis-observed-raw-origins-unavailable"))
+                if (rawOrigins.size != observedRawExpressions.size) {
+                    return Result.Failed(invariantFailure("mybatis-observed-raw-origins-count-mismatch"))
+                }
+                val observedRawOrigins = ArrayList<List<Pair<String, String>>>(rawOrigins.size)
+                for (entry in rawOrigins) {
+                    val flat = entry as? List<*>
+                        ?: return Result.Failed(invariantFailure("mybatis-observed-raw-origins-invalid"))
+                    if (flat.size % 2 != 0) {
+                        return Result.Failed(invariantFailure("mybatis-observed-raw-origins-invalid"))
+                    }
+                    val pairs = ArrayList<Pair<String, String>>(flat.size / 2)
+                    var idx = 0
+                    while (idx < flat.size) {
+                        val name = flat[idx] as? String
+                            ?: return Result.Failed(invariantFailure("mybatis-observed-raw-origins-invalid"))
+                        val expr = flat[idx + 1] as? String
+                            ?: return Result.Failed(invariantFailure("mybatis-observed-raw-origins-invalid"))
+                        pairs += name to expr
+                        idx += 2
+                    }
+                    observedRawOrigins += pairs
+                }
                 val snapshots = rawMappings.map(::decodeMappingSnapshot)
                 Result.Ready(
                     MyBatisBoundSqlSnapshot(
@@ -324,6 +357,7 @@ internal object IsolatedMyBatisSandbox {
                         languageDriverIdentity = languageDriverIdentity,
                         bindMarkerOffsets = rawOffsets.toList(),
                         observedRawExpressions = observedRawExpressions,
+                        observedRawOrigins = observedRawOrigins,
                     ),
                 )
             }

@@ -118,7 +118,8 @@ public final class MyBatisSandboxAgent {
             XMLLanguageDriver.class.getName(),
             snapshots,
             extracted.bindMarkerOffsets(),
-            extracted.observedRawExpressions()
+            extracted.observedRawExpressions(),
+            extracted.observedRawOrigins()
         );
     }
 
@@ -243,7 +244,8 @@ public final class MyBatisSandboxAgent {
             XMLLanguageDriver.class.getName(),
             snapshots,
             extracted.bindMarkerOffsets(),
-            extracted.observedRawExpressions()
+            extracted.observedRawExpressions(),
+            extracted.observedRawOrigins()
         );
     }
 
@@ -510,7 +512,8 @@ public final class MyBatisSandboxAgent {
             String languageDriverIdentity,
             List<Map<String, Object>> mappings,
             int[] bindMarkerOffsets,
-            List<String> observedRawExpressions) {
+            List<String> observedRawExpressions,
+            List<List<String>> observedRawOrigins) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", "READY");
         result.put("sql", sql);
@@ -518,6 +521,7 @@ public final class MyBatisSandboxAgent {
         result.put("mappings", mappings);
         result.put("bindMarkerOffsets", bindMarkerOffsets);
         result.put("observedRawExpressions", new ArrayList<>(observedRawExpressions));
+        result.put("observedRawOrigins", observedRawOrigins);
         return result;
     }
 

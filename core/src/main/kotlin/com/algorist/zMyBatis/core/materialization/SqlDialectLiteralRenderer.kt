@@ -13,6 +13,7 @@ import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Multi-dialect SQL literal renderer supporting PostgreSQL, MySQL/MariaDB, Oracle, MSSQL, H2, and
@@ -162,8 +163,8 @@ internal object SqlDialectLiteralRenderer {
             is InputValue.InstantValue -> {
                 val allowedJdbc = declaredJdbc == null ||
                     declaredJdbc in setOf("TIMESTAMP", "TIMESTAMP_WITH_TIMEZONE")
-                val matches = (mappingType == INSTANT_TYPE && handler == INSTANT_HANDLER) ||
-                    (mappingType == OBJECT_TYPE && handler == UNKNOWN_HANDLER && declaredType == INSTANT_TYPE)
+                val matches = (mappingType in INSTANT_TYPES && handler in INSTANT_HANDLERS) ||
+                    (mappingType == OBJECT_TYPE && handler == UNKNOWN_HANDLER && declaredType in INSTANT_TYPES)
                 if (allowedJdbc && matches) SemanticType.INSTANT else null
             }
             is InputValue.OffsetDateTimeValue -> {
@@ -339,8 +340,8 @@ internal object SqlDialectLiteralRenderer {
             "[B", "byte[]" -> SemanticType.BINARY
             "java.time.LocalDate", "java.sql.Date" -> SemanticType.LOCAL_DATE
             "java.time.LocalTime", "java.sql.Time" -> SemanticType.LOCAL_TIME
-            "java.time.LocalDateTime", "java.sql.Timestamp", "java.util.Date" -> SemanticType.LOCAL_DATE_TIME
-            INSTANT_TYPE -> SemanticType.INSTANT
+            "java.time.LocalDateTime", "java.sql.Timestamp" -> SemanticType.LOCAL_DATE_TIME
+            INSTANT_TYPE, UTIL_DATE_TYPE -> SemanticType.INSTANT
             OFFSET_DATETIME_TYPE -> SemanticType.OFFSET_DATE_TIME
             UUID_TYPE -> SemanticType.UUID
             else -> SemanticType.UNTYPED_NULL
@@ -368,7 +369,7 @@ internal object SqlDialectLiteralRenderer {
         SemanticType.LOCAL_DATE -> mappingType in DATE_TYPES && handler in DATE_HANDLERS
         SemanticType.LOCAL_TIME -> mappingType in TIME_TYPES && handler in TIME_HANDLERS
         SemanticType.LOCAL_DATE_TIME -> mappingType in DATETIME_TYPES && handler in DATETIME_HANDLERS
-        SemanticType.INSTANT -> mappingType == INSTANT_TYPE && handler == INSTANT_HANDLER
+        SemanticType.INSTANT -> mappingType in INSTANT_TYPES && handler in INSTANT_HANDLERS
         SemanticType.OFFSET_DATE_TIME -> mappingType == OFFSET_DATETIME_TYPE && handler == OFFSET_DATETIME_HANDLER
         SemanticType.UUID -> mappingType == UUID_TYPE && handler in setOf(OBJECT_HANDLER, UNKNOWN_HANDLER)
         SemanticType.UNTYPED_NULL -> true
@@ -403,7 +404,6 @@ internal object SqlDialectLiteralRenderer {
                 )
                 SemanticType.LONG -> RenderResult.Ready("CAST('$text' AS bigint)")
                 SemanticType.BIG_INTEGER -> RenderResult.Ready("CAST('$text' AS numeric)")
-                else -> RenderResult.MetadataUnsupported
             }
             SqlDialect.MSSQL -> when (semanticType) {
                 SemanticType.BYTE, SemanticType.SHORT -> RenderResult.Ready("CAST($text AS smallint)")
@@ -425,9 +425,25 @@ internal object SqlDialectLiteralRenderer {
                         RenderResult.Ready("CAST('$text' AS decimal($digits, 0))")
                     }
                 }
-                else -> RenderResult.MetadataUnsupported
             }
-            SqlDialect.MYSQL, SqlDialect.ORACLE, SqlDialect.H2, SqlDialect.SQLITE ->
+            SqlDialect.ORACLE -> {
+                if (semanticType == SemanticType.BIG_INTEGER && !isRepresentableInOracleNumber(BigDecimal(value))) {
+                    RenderResult.ValueUnsupported
+                } else {
+                    RenderResult.Ready(safeNumericToken(text, isNegative))
+                }
+            }
+            SqlDialect.SQLITE -> {
+                if (value !in LONG_MIN..LONG_MAX) {
+                    RenderResult.ValueUnsupported
+                } else if (value == LONG_MIN) {
+                    // SQLite parses -9223372036854775808 as unary minus on a REAL literal.
+                    RenderResult.Ready("(-9223372036854775807 - 1)")
+                } else {
+                    RenderResult.Ready(safeNumericToken(text, isNegative))
+                }
+            }
+            SqlDialect.MYSQL, SqlDialect.H2 ->
                 RenderResult.Ready(safeNumericToken(text, isNegative))
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
@@ -452,17 +468,21 @@ internal object SqlDialectLiteralRenderer {
                 SemanticType.FLOAT -> RenderResult.Ready("CAST('$plain' AS real)")
                 SemanticType.DOUBLE -> RenderResult.Ready("CAST('$plain' AS double precision)")
                 SemanticType.BIG_DECIMAL -> RenderResult.Ready("CAST('$plain' AS numeric)")
-                else -> RenderResult.MetadataUnsupported
             }
             SqlDialect.ORACLE -> when (semanticType) {
                 SemanticType.FLOAT -> RenderResult.Ready("TO_BINARY_FLOAT('$plain')")
                 SemanticType.DOUBLE -> RenderResult.Ready("TO_BINARY_DOUBLE('$plain')")
-                SemanticType.BIG_DECIMAL -> RenderResult.Ready(safeNumericToken(plain, isNegative))
-                else -> RenderResult.MetadataUnsupported
+                SemanticType.BIG_DECIMAL -> {
+                    if (!isRepresentableInOracleNumber(value)) {
+                        RenderResult.ValueUnsupported
+                    } else {
+                        RenderResult.Ready(safeNumericToken(plain, isNegative))
+                    }
+                }
             }
             SqlDialect.MSSQL -> when (semanticType) {
-                SemanticType.FLOAT -> RenderResult.Ready("CAST($plain AS real)")
-                SemanticType.DOUBLE -> RenderResult.Ready("CAST($plain AS float)")
+                SemanticType.FLOAT -> RenderResult.Ready("CAST(${value.toFloat()} AS real)")
+                SemanticType.DOUBLE -> RenderResult.Ready("CAST(${value.toDouble()} AS float)")
                 SemanticType.BIG_DECIMAL -> {
                     val normalized = if (value.scale() < 0) value.setScale(0) else value
                     val scale = normalized.scale()
@@ -474,7 +494,6 @@ internal object SqlDialectLiteralRenderer {
                         RenderResult.Ready("CAST('${normalized.toPlainString()}' AS decimal($precision, $scale))")
                     }
                 }
-                else -> RenderResult.MetadataUnsupported
             }
             SqlDialect.MYSQL, SqlDialect.H2, SqlDialect.SQLITE ->
                 RenderResult.Ready(safeNumericToken(plain, isNegative))
@@ -532,7 +551,12 @@ internal object SqlDialectLiteralRenderer {
             }
             SqlDialect.ORACLE -> {
                 if ('\u0000' in value) return RenderResult.ValueUnsupported
-                RenderResult.Ready(oracleStringLiteral(value))
+                if (value.toByteArray(StandardCharsets.UTF_8).size > ORACLE_MAX_VARCHAR2_BYTES) {
+                    return RenderResult.ValueUnsupported
+                }
+                // Cast to VARCHAR2 so Oracle uses non-padded VARCHAR2 comparison semantics matching
+                // stock JDBC setString instead of CHAR blank-padded literal semantics.
+                RenderResult.Ready("CAST(${oracleStringLiteral(value)} AS VARCHAR2($ORACLE_MAX_VARCHAR2_BYTES))")
             }
             SqlDialect.MSSQL -> {
                 if ('\u0000' in value) return RenderResult.ValueUnsupported
@@ -608,9 +632,20 @@ internal object SqlDialectLiteralRenderer {
         return when (dialect) {
             SqlDialect.POSTGRESQL -> RenderResult.Ready("TIMESTAMPTZ '${DateTimeFormatter.ISO_INSTANT.format(value)}'")
             SqlDialect.MYSQL -> {
-                val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
-                val timePart = formatLocalTime(utc.toLocalTime())
-                RenderResult.Ready("TIMESTAMP '$datePart $timePart'")
+                // FROM_UNIXTIME interprets its argument as UTC epoch seconds and converts into the
+                // active MySQL session time_zone, preserving the exact instant regardless of session offset.
+                val epochSec = value.epochSecond
+                val nano = value.nano
+                if (epochSec !in MYSQL_MIN_UNIXTIME_SEC..MYSQL_MAX_UNIXTIME_SEC || nano % 1_000 != 0) {
+                    return RenderResult.ValueUnsupported
+                }
+                val literal = if (nano == 0) {
+                    "FROM_UNIXTIME($epochSec)"
+                } else {
+                    val micros = String.format(Locale.ROOT, "%06d", nano / 1_000).trimEnd('0')
+                    "FROM_UNIXTIME($epochSec.$micros)"
+                }
+                RenderResult.Ready(literal)
             }
             SqlDialect.ORACLE -> {
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
@@ -632,22 +667,37 @@ internal object SqlDialectLiteralRenderer {
     }
 
     private fun renderOffsetDateTime(dialect: SqlDialect, value: OffsetDateTime): RenderResult {
+        if (dialect == SqlDialect.MYSQL) {
+            return renderInstant(dialect, value.toInstant())
+        }
         val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(value.toLocalDate())
         val timePart = formatLocalTime(value.toLocalTime())
-        val offsetText = formatNumericOffset(value.offset)
         return when (dialect) {
-            SqlDialect.POSTGRESQL ->
+            SqlDialect.POSTGRESQL -> {
+                val offsetText = formatNumericOffset(value.offset, allowSeconds = true)
+                    ?: return RenderResult.ValueUnsupported
                 RenderResult.Ready("TIMESTAMPTZ '${datePart}T$timePart$offsetText'")
-            SqlDialect.MYSQL -> renderInstant(dialect, value.toInstant())
-            SqlDialect.ORACLE ->
+            }
+            SqlDialect.ORACLE -> {
+                val offsetText = formatNumericOffset(value.offset, allowSeconds = false)
+                    ?: return RenderResult.ValueUnsupported
                 RenderResult.Ready("TIMESTAMP '$datePart $timePart $offsetText'")
+            }
             SqlDialect.MSSQL -> {
+                if (kotlin.math.abs(value.offset.totalSeconds) > MSSQL_MAX_OFFSET_SECONDS) {
+                    return RenderResult.ValueUnsupported
+                }
+                val offsetText = formatNumericOffset(value.offset, allowSeconds = false)
+                    ?: return RenderResult.ValueUnsupported
                 val mssqlTime = formatLocalTime(value.toLocalTime(), maxFractionDigits = 7)
                 RenderResult.Ready("CAST('${datePart}T$mssqlTime$offsetText' AS datetimeoffset)")
             }
-            SqlDialect.H2 ->
+            SqlDialect.H2 -> {
+                val offsetText = formatNumericOffset(value.offset, allowSeconds = true)
+                    ?: return RenderResult.ValueUnsupported
                 RenderResult.Ready("TIMESTAMP WITH TIME ZONE '$datePart $timePart$offsetText'")
-            SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
+            }
+            SqlDialect.MYSQL, SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
 
@@ -783,23 +833,37 @@ internal object SqlDialectLiteralRenderer {
         return parts.joinToString(" || ")
     }
 
+    private fun isRepresentableInOracleNumber(value: BigDecimal): Boolean {
+        val stripped = value.stripTrailingZeros()
+        if (stripped.signum() == 0) return true
+        val significantDigits = stripped.precision()
+        if (significantDigits > ORACLE_MAX_NUMBER_DIGITS) return false
+        val exponent = significantDigits - 1 - stripped.scale()
+        return exponent in ORACLE_MIN_NUMBER_EXPONENT..ORACLE_MAX_NUMBER_EXPONENT
+    }
+
     private fun formatLocalTime(time: LocalTime, maxFractionDigits: Int = 9): String {
-        val base = "%02d:%02d:%02d".format(time.hour, time.minute, time.second)
+        val base = String.format(Locale.ROOT, "%02d:%02d:%02d", time.hour, time.minute, time.second)
         val nano = time.nano
         if (nano == 0) return base
-        val full = "%09d".format(nano)
+        val full = String.format(Locale.ROOT, "%09d", nano)
         val clipped = if (maxFractionDigits < 9) full.substring(0, maxFractionDigits) else full
         val trimmed = clipped.trimEnd('0')
         return if (trimmed.isEmpty()) base else "$base.$trimmed"
     }
 
-    private fun formatNumericOffset(offset: ZoneOffset): String {
+    private fun formatNumericOffset(offset: ZoneOffset, allowSeconds: Boolean): String? {
         val totalSeconds = offset.totalSeconds
         val sign = if (totalSeconds < 0) "-" else "+"
         val abs = kotlin.math.abs(totalSeconds)
         val hours = abs / 3600
         val minutes = (abs % 3600) / 60
-        return "%s%02d:%02d".format(sign, hours, minutes)
+        val seconds = abs % 60
+        if (seconds != 0) {
+            if (!allowSeconds) return null
+            return String.format(Locale.ROOT, "%s%02d:%02d:%02d", sign, hours, minutes, seconds)
+        }
+        return String.format(Locale.ROOT, "%s%02d:%02d", sign, hours, minutes)
     }
 
     private fun bytesToHex(bytes: ByteArray): String {
@@ -838,6 +902,13 @@ internal object SqlDialectLiteralRenderer {
     private val LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE)
 
     private const val MSSQL_MAX_DECIMAL_PRECISION = 38
+    private const val MSSQL_MAX_OFFSET_SECONDS = 14 * 3600
+    private const val ORACLE_MAX_NUMBER_DIGITS = 38
+    private const val ORACLE_MIN_NUMBER_EXPONENT = -130
+    private const val ORACLE_MAX_NUMBER_EXPONENT = 125
+    private const val ORACLE_MAX_VARCHAR2_BYTES = 4000
+    private const val MYSQL_MIN_UNIXTIME_SEC = 0L
+    private const val MYSQL_MAX_UNIXTIME_SEC = 2_147_483_647L
     private const val HEX_DIGITS = "0123456789abcdef"
 
     private const val OBJECT_TYPE = "java.lang.Object"
@@ -845,6 +916,7 @@ internal object SqlDialectLiteralRenderer {
     private const val BIG_INTEGER_TYPE = "java.math.BigInteger"
     private const val BIG_DECIMAL_TYPE = "java.math.BigDecimal"
     private const val INSTANT_TYPE = "java.time.Instant"
+    private const val UTIL_DATE_TYPE = "java.util.Date"
     private const val OFFSET_DATETIME_TYPE = "java.time.OffsetDateTime"
     private const val UUID_TYPE = "java.util.UUID"
 
@@ -861,7 +933,6 @@ internal object SqlDialectLiteralRenderer {
     private const val BOOLEAN_HANDLER = "org.apache.ibatis.type.BooleanTypeHandler"
     private const val CHAR_HANDLER = "org.apache.ibatis.type.CharacterTypeHandler"
     private const val ENUM_HANDLER = "org.apache.ibatis.type.EnumTypeHandler"
-    private const val INSTANT_HANDLER = "org.apache.ibatis.type.InstantTypeHandler"
     private const val OFFSET_DATETIME_HANDLER = "org.apache.ibatis.type.OffsetDateTimeTypeHandler"
 
     private val BOOLEAN_TYPES = setOf("boolean", "java.lang.Boolean")
@@ -869,7 +940,8 @@ internal object SqlDialectLiteralRenderer {
     private val BINARY_TYPES = setOf("[B", "byte[]")
     private val DATE_TYPES = setOf("java.time.LocalDate", "java.sql.Date", "java.util.Date")
     private val TIME_TYPES = setOf("java.time.LocalTime", "java.sql.Time", "java.util.Date")
-    private val DATETIME_TYPES = setOf("java.time.LocalDateTime", "java.sql.Timestamp", "java.util.Date")
+    private val DATETIME_TYPES = setOf("java.time.LocalDateTime", "java.sql.Timestamp")
+    private val INSTANT_TYPES = setOf(INSTANT_TYPE, UTIL_DATE_TYPE)
 
     private val STRING_HANDLERS = setOf(
         "org.apache.ibatis.type.StringTypeHandler",
@@ -892,6 +964,9 @@ internal object SqlDialectLiteralRenderer {
     private val DATETIME_HANDLERS = setOf(
         "org.apache.ibatis.type.LocalDateTimeTypeHandler",
         "org.apache.ibatis.type.SqlTimestampTypeHandler",
+    )
+    private val INSTANT_HANDLERS = setOf(
+        "org.apache.ibatis.type.InstantTypeHandler",
         "org.apache.ibatis.type.DateTypeHandler",
     )
 

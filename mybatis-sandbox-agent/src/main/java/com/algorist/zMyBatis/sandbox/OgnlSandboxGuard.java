@@ -239,6 +239,33 @@ public final class OgnlSandboxGuard {
                 throw new IllegalStateException("mybatis-ognl-property-accessor-unavailable", e);
             }
         }
+
+        // DTO objects use field-lookup semantics rather than Map pseudo-properties (size/keys/keySet/values/isEmpty).
+        PropertyAccessor dtoAccessor = new PropertyAccessor() {
+            @Override
+            public Object getProperty(OgnlContext context, Object target, Object name) {
+                return ((SandboxDtoMap) target).get(name);
+            }
+
+            @Override
+            public void setProperty(OgnlContext context, Object target, Object name, Object value) {
+                throw new SecurityException("OGNL property mutation denied");
+            }
+
+            @Override
+            public String getSourceAccessor(OgnlContext context, Object target, Object index) {
+                throw new SecurityException("OGNL bytecode compilation denied");
+            }
+
+            @Override
+            public String getSourceSetter(OgnlContext context, Object target, Object index) {
+                throw new SecurityException("OGNL bytecode compilation denied");
+            }
+        };
+        OgnlRuntime.setPropertyAccessor(
+            SandboxDtoMap.class,
+            new GuardedPropertyAccessor(dtoAccessor, false)
+        );
     }
 
     private static boolean isAllowedObjectTarget(Object target) {

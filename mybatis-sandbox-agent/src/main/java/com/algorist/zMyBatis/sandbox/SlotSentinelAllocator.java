@@ -90,6 +90,11 @@ final class SlotSentinelAllocator {
         if (!visited.add(value)) {
             return;
         }
+        if (value instanceof Map.Entry<?, ?> entry) {
+            markObject(used, entry.getKey(), visited);
+            markObject(used, entry.getValue(), visited);
+            return;
+        }
         if (value instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 markObject(used, entry.getKey(), visited);

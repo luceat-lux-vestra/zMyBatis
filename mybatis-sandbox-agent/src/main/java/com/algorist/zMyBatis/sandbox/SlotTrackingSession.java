@@ -1,11 +1,14 @@
 package com.algorist.zMyBatis.sandbox;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 
 /**
  * Per-preparation tracking session coordinating dynamically allocated PUA bind-slot sentinels,
- * runtime-observed {@code ${...}} raw interpolation expressions, and final offset extraction.
+ * runtime-observed {@code ${...}} raw interpolation expressions with lexical local-binding
+ * origins, and final offset extraction.
  */
 final class SlotTrackingSession {
     private final SlotSentinelAllocator.SlotSentinels sentinels;
@@ -88,7 +91,8 @@ final class SlotTrackingSession {
         return ExtractionResult.ready(
             finalSql,
             offsets,
-            List.copyOf(lastTracker.observedRawExpressions())
+            List.copyOf(lastTracker.observedRawExpressions()),
+            lastTracker.observedRawOriginsCopy()
         );
     }
 
@@ -112,15 +116,43 @@ final class SlotTrackingSession {
         private int nextSlot = 0;
         private boolean sentinelCollision = false;
         private final List<String> observedRawExpressions = new ArrayList<>();
+        private final List<List<String>> observedRawOrigins = new ArrayList<>();
+        private final Deque<List<String>> scopeStack = new ArrayDeque<>();
 
         SlotTracker(SlotSentinelAllocator.SlotSentinels sentinels) {
             this.sentinels = sentinels;
+            this.scopeStack.push(new ArrayList<>());
         }
 
         void reset() {
             this.nextSlot = 0;
             this.sentinelCollision = false;
             this.observedRawExpressions.clear();
+            this.observedRawOrigins.clear();
+            this.scopeStack.clear();
+            this.scopeStack.push(new ArrayList<>());
+        }
+
+        void pushScope() {
+            List<String> current = scopeStack.peek();
+            scopeStack.push(current == null ? new ArrayList<>() : new ArrayList<>(current));
+        }
+
+        void popScope() {
+            if (scopeStack.size() > 1) {
+                scopeStack.pop();
+            }
+        }
+
+        void recordLocal(String name, String expression) {
+            if (name == null || name.isEmpty()) {
+                return;
+            }
+            List<String> current = scopeStack.peek();
+            if (current != null) {
+                current.add(name);
+                current.add(expression == null ? "" : expression);
+            }
         }
 
         String allocateSentinel() {
@@ -134,6 +166,8 @@ final class SlotTrackingSession {
 
         void recordRawExpression(String expression) {
             observedRawExpressions.add(expression == null ? "" : expression);
+            List<String> current = scopeStack.peek();
+            observedRawOrigins.add(current == null ? new ArrayList<>() : new ArrayList<>(current));
         }
 
         void checkForSentinelCollision(String text) {
@@ -153,6 +187,14 @@ final class SlotTrackingSession {
         List<String> observedRawExpressions() {
             return observedRawExpressions;
         }
+
+        List<List<String>> observedRawOriginsCopy() {
+            List<List<String>> copy = new ArrayList<>(observedRawOrigins.size());
+            for (List<String> entry : observedRawOrigins) {
+                copy.add(new ArrayList<>(entry));
+            }
+            return copy;
+        }
     }
 
     record ExtractionResult(
@@ -160,16 +202,25 @@ final class SlotTrackingSession {
             String sql,
             int[] bindMarkerOffsets,
             List<String> observedRawExpressions,
+            List<List<String>> observedRawOrigins,
             String failureCode) {
         static ExtractionResult ready(
                 String sql,
                 int[] bindMarkerOffsets,
-                List<String> observedRawExpressions) {
-            return new ExtractionResult(true, sql, bindMarkerOffsets, observedRawExpressions, null);
+                List<String> observedRawExpressions,
+                List<List<String>> observedRawOrigins) {
+            return new ExtractionResult(
+                true,
+                sql,
+                bindMarkerOffsets,
+                observedRawExpressions,
+                observedRawOrigins,
+                null
+            );
         }
 
         static ExtractionResult failed(String failureCode) {
-            return new ExtractionResult(false, null, null, null, failureCode);
+            return new ExtractionResult(false, null, null, null, null, failureCode);
         }
     }
 }

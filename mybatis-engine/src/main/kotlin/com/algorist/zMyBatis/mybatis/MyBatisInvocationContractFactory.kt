@@ -69,7 +69,7 @@ object MyBatisInvocationContractFactory {
 
     private fun buildJava(capture: JavaAnnotationStatementCapture): ParameterContract {
         val statement = capture.sourceGraph.rootStatement
-        val sourceRevisions = capture.sourceGraph.sourceSnapshots.associate { it.fileId to it.revision }
+        val sourceRevisions = capture.sourceRevisions
         val rootRevision = sourceRevisions.getValue(statement.id.sourceFileId)
         val statementSource = SourceEvidence(
             statement.id.sourceFileId,

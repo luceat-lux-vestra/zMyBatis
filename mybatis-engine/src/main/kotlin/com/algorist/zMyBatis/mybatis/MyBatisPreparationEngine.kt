@@ -54,7 +54,9 @@ object MyBatisPreparationEngine {
 
         val foreachLocals = DynamicForeachProvenanceScanner.forScript(script)
 
-        val payload = when (val result = MyBatisInvocationParameterObjectFactory.create(request)) {
+        val payload = when (
+            val result = MyBatisInvocationParameterObjectFactory.create(request, tagDtoObjects = true)
+        ) {
             is MyBatisInvocationParameterObjectFactory.Result.Success -> result.payload
             is MyBatisInvocationParameterObjectFactory.Result.Failed ->
                 return PreparationResult.Failed(result.failure)
@@ -93,6 +95,7 @@ object MyBatisPreparationEngine {
         val rawInterpolations = when (
             val recorded = RuntimeRawInterpolationRecorder.record(
                 observedRawExpressions = boundSql.observedRawExpressions,
+                observedRawOrigins = boundSql.observedRawOrigins,
                 request = request,
                 payload = payload,
                 missingRawInputCode = RAW_INPUT_MISSING,

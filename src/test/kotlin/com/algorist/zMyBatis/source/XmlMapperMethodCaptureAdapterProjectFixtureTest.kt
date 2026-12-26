@@ -530,7 +530,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
     }
 
     fun testEnumParameterCapturesConstantMetadataAndPreparesWithoutClassloadingUserEnum() {
-        myFixture.addFileToProject(
+        val enumFile = myFixture.addFileToProject(
             "fixture/OrderStatus.java",
             """
             package fixture;
@@ -559,7 +559,9 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, stmtId))
         val param = capture.parameters.single()
         assertEquals("fixture.OrderStatus", param.typeIdentity.value)
-        assertEquals(JavaEnumMetadata(listOf("OPEN", "CLOSED")), param.enumMetadata)
+        assertEquals(JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = false), param.enumMetadata)
+        assertEquals(1, capture.additionalSourceSnapshots.size)
+        assertEquals("vfs:${enumFile.virtualFile.url}", capture.additionalSourceSnapshots.single().fileId.value)
 
         val xmlContent = """
             <?xml version="1.0" encoding="UTF-8" ?>
@@ -575,6 +577,10 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
             emptyList(),
         )
         val source = XmlMapperPreparationSource(graph, mapperMethod = capture)
+        assertTrue(
+            "Enum source snapshot must be carried into XML additionalAuthoritySnapshots",
+            source.additionalAuthoritySnapshots.any { it.fileId.value == "vfs:${enumFile.virtualFile.url}" },
+        )
         val contract = MyBatisInvocationContractFactory.build(source)
         val requirement = contract.requirements.single()
         assertEquals(InputShape.SCALAR, requirement.expectedType.shape)
@@ -600,6 +606,20 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         val execution = (prepared as PreparationResult.Success).execution
         assertEquals("SELECT * FROM orders WHERE status = ?", execution.sqlWithPlaceholders.trim())
         assertEquals(InputValue.Text("OPEN"), execution.orderedBindings.single().value)
+
+        // Freshness check: editing OrderStatus.java invalidates the captured enum source snapshot
+        assertEquals(
+            SourceGraphRevalidationResult.Current,
+            StatementSourceGraphRevalidator.revalidateSnapshots(capture.additionalSourceSnapshots),
+        )
+        val enumDoc = FileDocumentManager.getInstance().getDocument(enumFile.virtualFile)!!
+        WriteCommandAction.runWriteCommandAction(project) {
+            enumDoc.setText("package fixture;\npublic enum OrderStatus { CLOSED }\n")
+        }
+        assertTrue(
+            StatementSourceGraphRevalidator.revalidateSnapshots(capture.additionalSourceSnapshots)
+                is SourceGraphRevalidationResult.Failed,
+        )
     }
 
     private fun statementId(namespace: String, methodName: String) = XmlStatementId(

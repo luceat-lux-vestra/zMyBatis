@@ -2,6 +2,7 @@ package com.algorist.zMyBatis.core.source
 
 data class JavaEnumMetadata(
     val constantNames: List<String>,
+    val overridesToString: Boolean = false,
 ) {
     init {
         require(constantNames.all { it.isNotBlank() }) { "Java enum constant names must not be blank" }
@@ -72,12 +73,15 @@ class JavaAnnotationStatementVariantsCapture(
     val sourceGraph: StatementSourceGraph,
     variants: List<JavaAnnotationStatementVariant>,
     parameters: List<JavaMethodParameterMetadata>,
+    additionalAuthoritySnapshots: List<SourceSnapshot> = emptyList(),
 ) {
     private val variantSnapshot = variants.toTypedArray()
     private val parameterSnapshot = parameters.toTypedArray()
+    private val additionalAuthoritySnapshot = additionalAuthoritySnapshots.toList()
 
     init {
         validateJavaCaptureIdentity(sourceGraph, parameterSnapshot)
+        validateAdditionalAuthoritySnapshots(sourceGraph, additionalAuthoritySnapshot)
         require(variantSnapshot.isNotEmpty()) {
             "Java annotation variant capture requires at least one statement variant"
         }
@@ -89,18 +93,23 @@ class JavaAnnotationStatementVariantsCapture(
     val parameters: List<JavaMethodParameterMetadata>
         get() = parameterSnapshot.toList()
 
+    val additionalAuthoritySnapshots: List<SourceSnapshot>
+        get() = additionalAuthoritySnapshot.toList()
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is JavaAnnotationStatementVariantsCapture) return false
         return sourceGraph == other.sourceGraph &&
             variantSnapshot.contentEquals(other.variantSnapshot) &&
-            parameterSnapshot.contentEquals(other.parameterSnapshot)
+            parameterSnapshot.contentEquals(other.parameterSnapshot) &&
+            additionalAuthoritySnapshot == other.additionalAuthoritySnapshot
     }
 
     override fun hashCode(): Int {
         var result = sourceGraph.hashCode()
         result = 31 * result + variantSnapshot.contentHashCode()
         result = 31 * result + parameterSnapshot.contentHashCode()
+        result = 31 * result + additionalAuthoritySnapshot.hashCode()
         return result
     }
 }
@@ -143,6 +152,7 @@ fun selectJavaAnnotationStatementVariant(
                     sqlSegments = selection.variant.sqlSegments,
                     parameters = capture.parameters,
                     effectiveDatabaseId = effectiveDatabaseId,
+                    additionalAuthoritySnapshots = capture.additionalAuthoritySnapshots,
                 ),
             )
         DatabaseIdVariantSelection.Missing -> JavaAnnotationStatementSelectionResult.Missing
@@ -158,12 +168,15 @@ class JavaAnnotationStatementCapture(
     sqlSegments: List<String>,
     parameters: List<JavaMethodParameterMetadata>,
     val effectiveDatabaseId: MyBatisDatabaseId? = null,
+    additionalAuthoritySnapshots: List<SourceSnapshot> = emptyList(),
 ) {
     private val sqlSegmentSnapshot = sqlSegments.toTypedArray()
     private val parameterSnapshot = parameters.toTypedArray()
+    private val additionalAuthoritySnapshot = additionalAuthoritySnapshots.toList()
 
     init {
         validateJavaCaptureIdentity(sourceGraph, parameterSnapshot)
+        validateAdditionalAuthoritySnapshots(sourceGraph, additionalAuthoritySnapshot)
         require(sqlSegmentSnapshot.isNotEmpty()) {
             "Java annotation capture requires at least one SQL segment"
         }
@@ -175,6 +188,15 @@ class JavaAnnotationStatementCapture(
     val parameters: List<JavaMethodParameterMetadata>
         get() = parameterSnapshot.toList()
 
+    val additionalAuthoritySnapshots: List<SourceSnapshot>
+        get() = additionalAuthoritySnapshot.toList()
+
+    val sourceRevisions: Map<SourceFileId, SourceRevision>
+        get() = buildMap {
+            sourceGraph.sourceSnapshots.forEach { put(it.fileId, it.revision) }
+            additionalAuthoritySnapshot.forEach { put(it.fileId, it.revision) }
+        }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is JavaAnnotationStatementCapture) return false
@@ -182,7 +204,8 @@ class JavaAnnotationStatementCapture(
         return sourceGraph == other.sourceGraph &&
             sqlSegmentSnapshot.contentEquals(other.sqlSegmentSnapshot) &&
             parameterSnapshot.contentEquals(other.parameterSnapshot) &&
-            effectiveDatabaseId == other.effectiveDatabaseId
+            effectiveDatabaseId == other.effectiveDatabaseId &&
+            additionalAuthoritySnapshot == other.additionalAuthoritySnapshot
     }
 
     override fun hashCode(): Int {
@@ -190,7 +213,21 @@ class JavaAnnotationStatementCapture(
         result = 31 * result + sqlSegmentSnapshot.contentHashCode()
         result = 31 * result + parameterSnapshot.contentHashCode()
         result = 31 * result + effectiveDatabaseId.hashCode()
+        result = 31 * result + additionalAuthoritySnapshot.hashCode()
         return result
+    }
+}
+
+private fun validateAdditionalAuthoritySnapshots(
+    sourceGraph: StatementSourceGraph,
+    additionalAuthoritySnapshots: List<SourceSnapshot>,
+) {
+    val graphFileIds = sourceGraph.sourceSnapshots.mapTo(linkedSetOf()) { it.fileId }
+    require(additionalAuthoritySnapshots.map { it.fileId }.distinct().size == additionalAuthoritySnapshots.size) {
+        "Java annotation additional authority snapshots must have unique file identities"
+    }
+    require(additionalAuthoritySnapshots.none { it.fileId in graphFileIds }) {
+        "Java annotation additional authority snapshots must not duplicate graph sources"
     }
 }
 

@@ -9,11 +9,14 @@ import org.apache.ibatis.parsing.TokenHandler;
 import org.apache.ibatis.parsing.XNode;
 import org.apache.ibatis.reflection.ParamNameResolver;
 import org.apache.ibatis.scripting.xmltags.DynamicContext;
+import org.apache.ibatis.scripting.xmltags.ForEachSqlNode;
 import org.apache.ibatis.scripting.xmltags.MixedSqlNode;
 import org.apache.ibatis.scripting.xmltags.OgnlCache;
 import org.apache.ibatis.scripting.xmltags.SqlNode;
 import org.apache.ibatis.scripting.xmltags.StaticTextSqlNode;
 import org.apache.ibatis.scripting.xmltags.TextSqlNode;
+import org.apache.ibatis.scripting.xmltags.TrimSqlNode;
+import org.apache.ibatis.scripting.xmltags.VarDeclSqlNode;
 import org.apache.ibatis.scripting.xmltags.XMLScriptBuilder;
 import org.apache.ibatis.session.Configuration;
 import org.apache.ibatis.type.SimpleTypeRegistry;
@@ -23,12 +26,19 @@ import org.apache.ibatis.type.SimpleTypeRegistry;
  * {@link TextSqlNode} produced at any nesting depth (including inside {@code <if>},
  * {@code <choose>}, {@code <trim>}, {@code <where>}, {@code <set>}, and {@code <foreach>}) so
  * every {@code #{...}} placeholder emits a dynamically allocated PUA sentinel and every
- * runtime-evaluated {@code ${...}} expression is recorded.
+ * runtime-evaluated {@code ${...}} expression is recorded together with active {@code <bind>}/
+ * {@code <foreach>} lexical scope origins.
  */
 final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
     private static final Field MIXED_CONTENTS_FIELD = declaredField(MixedSqlNode.class, "contents");
     private static final Field STATIC_TEXT_FIELD = declaredField(StaticTextSqlNode.class, "text");
     private static final Field DYNAMIC_TEXT_FIELD = declaredField(TextSqlNode.class, "text");
+    private static final Field VAR_DECL_NAME_FIELD = declaredField(VarDeclSqlNode.class, "name");
+    private static final Field VAR_DECL_EXPR_FIELD = declaredField(VarDeclSqlNode.class, "expression");
+    private static final Field FOREACH_COLLECTION_FIELD =
+        declaredField(ForEachSqlNode.class, "collectionExpression");
+    private static final Field FOREACH_ITEM_FIELD = declaredField(ForEachSqlNode.class, "item");
+    private static final Field FOREACH_INDEX_FIELD = declaredField(ForEachSqlNode.class, "index");
     private static final Field CONTEXT_PARAM_OBJECT_FIELD = declaredField(DynamicContext.class, "parameterObject");
     private static final Field CONTEXT_PARAM_TYPE_FIELD = declaredField(DynamicContext.class, "parameterType");
     private static final Field CONTEXT_PARAM_NAME_RESOLVER_FIELD =
@@ -59,6 +69,19 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             } else if (child instanceof TextSqlNode textNode) {
                 String text = readDynamicText(textNode);
                 wrapped.add(new SlotTrackingTextSqlNode(configuration, text, tracker));
+            } else if (child instanceof VarDeclSqlNode varNode) {
+                String name = (String) readField(VAR_DECL_NAME_FIELD, varNode);
+                String expression = (String) readField(VAR_DECL_EXPR_FIELD, varNode);
+                wrapped.add(new SlotTrackingVarDeclSqlNode(varNode, name, expression, tracker));
+            } else if (child instanceof ForEachSqlNode forEachNode) {
+                String collection = (String) readField(FOREACH_COLLECTION_FIELD, forEachNode);
+                String item = (String) readField(FOREACH_ITEM_FIELD, forEachNode);
+                String index = (String) readField(FOREACH_INDEX_FIELD, forEachNode);
+                wrapped.add(
+                    new SlotTrackingForEachSqlNode(forEachNode, collection, item, index, tracker)
+                );
+            } else if (child instanceof TrimSqlNode trimNode) {
+                wrapped.add(new SlotTrackingScopedSqlNode(trimNode, tracker));
             } else {
                 wrapped.add(child);
             }
@@ -136,6 +159,90 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             String afterRaw = rawParser.parse(text);
             context.appendSql(parseParamWithSlots(configuration, context, afterRaw, tracker));
             return true;
+        }
+    }
+
+    private static final class SlotTrackingVarDeclSqlNode implements SqlNode {
+        private final VarDeclSqlNode delegate;
+        private final String name;
+        private final String expression;
+        private final SlotTrackingSession.SlotTracker tracker;
+
+        SlotTrackingVarDeclSqlNode(
+                VarDeclSqlNode delegate,
+                String name,
+                String expression,
+                SlotTrackingSession.SlotTracker tracker) {
+            this.delegate = delegate;
+            this.name = name;
+            this.expression = expression;
+            this.tracker = tracker;
+        }
+
+        @Override
+        public boolean apply(DynamicContext context) {
+            boolean applied = delegate.apply(context);
+            tracker.recordLocal(name, expression);
+            return applied;
+        }
+    }
+
+    private static final class SlotTrackingForEachSqlNode implements SqlNode {
+        private final ForEachSqlNode delegate;
+        private final String collectionExpression;
+        private final String item;
+        private final String index;
+        private final SlotTrackingSession.SlotTracker tracker;
+
+        SlotTrackingForEachSqlNode(
+                ForEachSqlNode delegate,
+                String collectionExpression,
+                String item,
+                String index,
+                SlotTrackingSession.SlotTracker tracker) {
+            this.delegate = delegate;
+            this.collectionExpression = collectionExpression;
+            this.item = item;
+            this.index = index;
+            this.tracker = tracker;
+        }
+
+        @Override
+        public boolean apply(DynamicContext context) {
+            tracker.pushScope();
+            try {
+                if (item != null && !item.isEmpty()) {
+                    tracker.recordLocal(item, collectionExpression);
+                }
+                if (index != null && !index.isEmpty()) {
+                    tracker.recordLocal(index, collectionExpression);
+                }
+                return delegate.apply(context);
+            } finally {
+                tracker.popScope();
+            }
+        }
+    }
+
+    private static final class SlotTrackingScopedSqlNode implements SqlNode {
+        private final SqlNode delegate;
+        private final SlotTrackingSession.SlotTracker tracker;
+
+        SlotTrackingScopedSqlNode(
+                SqlNode delegate,
+                SlotTrackingSession.SlotTracker tracker) {
+            this.delegate = delegate;
+            this.tracker = tracker;
+        }
+
+        @Override
+        public boolean apply(DynamicContext context) {
+            tracker.pushScope();
+            try {
+                return delegate.apply(context);
+            } finally {
+                tracker.popScope();
+            }
         }
     }
 

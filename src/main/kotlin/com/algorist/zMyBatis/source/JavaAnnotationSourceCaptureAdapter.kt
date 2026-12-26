@@ -233,12 +233,17 @@ object JavaAnnotationSourceCaptureAdapter {
                     )
                 }
             }
+            val enumMeta = when (val enumRes = captureEnumMetadata(parameter.type, state)) {
+                is EnumResolution.None -> null
+                is EnumResolution.Resolved -> enumRes.metadata
+                is EnumResolution.Failed -> return failed(enumRes.failure)
+            }
             parameters += JavaMethodParameterMetadata(
                 index = index,
                 sourceName = parameter.name.takeIf { it.isNotBlank() },
                 typeIdentity = parameterTypeIdentities[index],
                 myBatisParamAlias = paramAlias,
-                enumMetadata = enumMetadata(parameter.type),
+                enumMetadata = enumMeta,
             )
         }
 
@@ -303,6 +308,7 @@ object JavaAnnotationSourceCaptureAdapter {
                     JavaAnnotationStatementVariant(it.databaseId, it.statementKind, it.sqlSegments)
                 },
                 parameters = parameters,
+                additionalAuthoritySnapshots = state.additionalAuthoritySnapshots(),
             ),
         )
     }
@@ -368,14 +374,46 @@ object JavaAnnotationSourceCaptureAdapter {
         return JavaTypeIdentity(canonicalText)
     }
 
-    private fun enumMetadata(type: PsiType): JavaEnumMetadata? {
-        val psiClass = (type as? PsiClassType)?.resolve() ?: return null
-        if (!psiClass.isEnum) return null
-        val constants = psiClass.fields
+    private fun captureEnumMetadata(
+        type: PsiType,
+        state: CaptureState,
+    ): EnumResolution {
+        val initialClass = (type as? PsiClassType)?.resolve() ?: return EnumResolution.None
+        if (!initialClass.isEnum) return EnumResolution.None
+
+        val enumClass = if (initialClass.containingFile is PsiJavaFile) {
+            when (val synced = state.authoritativeEnumClass(initialClass)) {
+                is EnumClassResolution.Resolved -> synced.enumClass
+                is EnumClassResolution.Failed -> return EnumResolution.Failed(synced.failure)
+            }
+        } else {
+            initialClass
+        }
+
+        val constants = enumClass.fields
             .filterIsInstance<PsiEnumConstant>()
             .mapNotNull { it.name.takeIf(String::isNotBlank) }
             .distinct()
-        return JavaEnumMetadata(constants)
+        return EnumResolution.Resolved(
+            JavaEnumMetadata(
+                constantNames = constants,
+                overridesToString = enumOverridesToString(enumClass),
+            ),
+        )
+    }
+
+    internal fun enumOverridesToString(psiClass: PsiClass): Boolean {
+        val hasClassOverride = psiClass.findMethodsByName("toString", true).any { method ->
+            method.parameterList.isEmpty &&
+                !method.hasModifierProperty(PsiModifier.ABSTRACT) &&
+                method.containingClass?.qualifiedName !in setOf("java.lang.Enum", "java.lang.Object")
+        }
+        if (hasClassOverride) return true
+        return psiClass.fields.filterIsInstance<PsiEnumConstant>().any { constant ->
+            constant.initializingClass?.findMethodsByName("toString", false)?.any {
+                it.parameterList.isEmpty && !it.hasModifierProperty(PsiModifier.ABSTRACT)
+            } == true
+        }
     }
 
     private fun isResolvableType(type: PsiType): Boolean = when (type) {
@@ -608,12 +646,24 @@ object JavaAnnotationSourceCaptureAdapter {
         data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : FieldResolution
     }
 
+    private sealed interface EnumResolution {
+        data object None : EnumResolution
+        data class Resolved(val metadata: JavaEnumMetadata) : EnumResolution
+        data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : EnumResolution
+    }
+
+    private sealed interface EnumClassResolution {
+        data class Resolved(val enumClass: PsiClass) : EnumClassResolution
+        data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : EnumClassResolution
+    }
+
     private class CaptureState(
         val project: Project,
         val activeSnapshot: SourceSnapshot,
         private val maxDependentContentLength: Int,
     ) {
         private val snapshotsByFileId = linkedMapOf(activeSnapshot.fileId to activeSnapshot)
+        private val additionalAuthorityByFileId = linkedMapOf<SourceFileId, SourceSnapshot>()
         private val dependencySet = linkedSetOf<SourceDependencyEdge>()
         private val resolvingFieldKeys = linkedSetOf<String>()
         private val resolvedFieldValues = linkedMapOf<String, Any>()
@@ -750,6 +800,88 @@ object JavaAnnotationSourceCaptureAdapter {
             return FieldResolution.Resolved(field, capturedBeforeSynchronization)
         }
 
+        fun authoritativeEnumClass(initialEnumClass: PsiClass): EnumClassResolution {
+            val qualifiedName = initialEnumClass.qualifiedName
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
+            val initialFile = initialEnumClass.containingFile
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
+            val virtualFile = initialFile.virtualFile
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
+
+            val capturedBefore = when (val result = captureAdditionalAuthoritySnapshot(initialFile)) {
+                is SnapshotResolution.Resolved -> result.snapshot
+                is SnapshotResolution.Failed -> return EnumClassResolution.Failed(result.failure)
+            }
+
+            val fileDocumentManager = FileDocumentManager.getInstance()
+            val cachedDocument = fileDocumentManager.getCachedDocument(virtualFile)
+            if (cachedDocument == null) {
+                if (initialFile.text != capturedBefore.content || !rangeMatchesSnapshot(initialEnumClass, capturedBefore)) {
+                    return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+                }
+                return EnumClassResolution.Resolved(initialEnumClass)
+            }
+
+            val documentManager = PsiDocumentManager.getInstance(project)
+            if (documentManager.isCommitted(cachedDocument) && !fileDocumentManager.isDocumentUnsaved(cachedDocument)) {
+                if (initialFile.text != capturedBefore.content || !rangeMatchesSnapshot(initialEnumClass, capturedBefore)) {
+                    return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+                }
+                return EnumClassResolution.Resolved(initialEnumClass)
+            }
+            if (!documentManager.isCommitted(cachedDocument)) {
+                documentManager.commitDocument(cachedDocument)
+            }
+            val synchronizedFile = documentManager.getPsiFile(cachedDocument)
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+            val capturedAfter = when (val result = captureAdditionalAuthoritySnapshot(synchronizedFile)) {
+                is SnapshotResolution.Resolved -> result.snapshot
+                is SnapshotResolution.Failed -> return EnumClassResolution.Failed(result.failure)
+            }
+            if (capturedBefore != capturedAfter) {
+                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+            }
+            if (synchronizedFile.text != capturedBefore.content) {
+                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+            }
+            val resolvedEnum = PsiTreeUtil.findChildrenOfType(synchronizedFile, PsiClass::class.java)
+                .singleOrNull { it.qualifiedName == qualifiedName && it.isEnum }
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
+            if (!rangeMatchesSnapshot(resolvedEnum, capturedBefore)) {
+                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+            }
+            return EnumClassResolution.Resolved(resolvedEnum)
+        }
+
+        private fun captureAdditionalAuthoritySnapshot(file: com.intellij.psi.PsiFile?): SnapshotResolution {
+            val virtualFile = file?.virtualFile
+                ?: return SnapshotResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
+            val fileId = SourceFileId("vfs:${virtualFile.url}")
+            snapshotsByFileId[fileId]?.let { return SnapshotResolution.Resolved(it) }
+
+            val captured = when (
+                val result = DependentMapperSourceSnapshotAdapter.capture(virtualFile, maxDependentContentLength)
+            ) {
+                is DependentMapperSourceCaptureResult.Captured -> result.snapshot
+                DependentMapperSourceCaptureResult.SourceChangedDuringCapture ->
+                    return SnapshotResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+                is DependentMapperSourceCaptureResult.ContentTooLarge,
+                DependentMapperSourceCaptureResult.InvalidSource,
+                DependentMapperSourceCaptureResult.UnreadableSource,
+                -> return SnapshotResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
+            }
+
+            val existing = additionalAuthorityByFileId[captured.fileId]
+            if (existing != null) {
+                if (existing == captured || isStableVfsToDocumentMaterialization(existing, captured, virtualFile)) {
+                    return SnapshotResolution.Resolved(existing)
+                }
+                return SnapshotResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+            }
+            additionalAuthorityByFileId[captured.fileId] = captured
+            return SnapshotResolution.Resolved(captured)
+        }
+
         fun snapshot(fileId: SourceFileId): SourceSnapshot? = snapshotsByFileId[fileId]
 
         fun addDependency(edge: SourceDependencyEdge) {
@@ -757,6 +889,9 @@ object JavaAnnotationSourceCaptureAdapter {
         }
 
         fun snapshots(): List<SourceSnapshot> = snapshotsByFileId.values.toList()
+
+        fun additionalAuthoritySnapshots(): List<SourceSnapshot> =
+            additionalAuthorityByFileId.values.filterNot { it.fileId in snapshotsByFileId }
 
         fun dependencies(): List<SourceDependencyEdge> = dependencySet.toList()
 

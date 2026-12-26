@@ -1,5 +1,10 @@
 package com.algorist.zMyBatis.sandbox;
 
+import java.lang.reflect.Array;
+import java.util.AbstractMap;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.apache.ibatis.binding.MapperMethod;
 
@@ -7,11 +12,17 @@ import org.apache.ibatis.binding.MapperMethod;
  * Constructs MyBatis runtime parameter objects and resolves JDK parameter types strictly inside
  * the isolated sandbox classloader so parent-loader {@code MapperMethod.ParamMap} never crosses
  * the boundary.
+ *
+ * <p>Also reconstructs DTO-tagged {@link AbstractMap.SimpleImmutableEntry} envelopes into
+ * {@link SandboxDtoMap} so DTO fields named {@code size}/{@code keys}/{@code keySet}/{@code values}/
+ * {@code isEmpty} retain DTO property semantics while genuine {@link Map} instances keep stock
+ * {@code MapPropertyAccessor} behavior.
  */
 final class SandboxParameterBuilder {
     static final String KIND_NONE = "NONE";
     static final String KIND_SINGLE = "SINGLE";
     static final String KIND_MULTI = "MULTI";
+    static final String DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__";
 
     private static final ClassLoader PLATFORM_LOADER = ClassLoader.getPlatformClassLoader();
 
@@ -19,7 +30,6 @@ final class SandboxParameterBuilder {
 
     record BuiltParameter(Object parameterObject, Class<?> parameterType) {}
 
-    @SuppressWarnings("unchecked")
     static BuiltParameter build(
             String payloadKind,
             Object rawPayload,
@@ -31,7 +41,8 @@ final class SandboxParameterBuilder {
             Class<?> parameterType = singleParameterTypeName == null
                 ? null
                 : resolveJdkType(singleParameterTypeName);
-            return new BuiltParameter(rawPayload, parameterType);
+            Object materialized = materializeInbound(rawPayload);
+            return new BuiltParameter(materialized, parameterType);
         }
         if (KIND_MULTI.equals(payloadKind)) {
             if (!(rawPayload instanceof Map<?, ?> entries)) {
@@ -45,11 +56,53 @@ final class SandboxParameterBuilder {
                 if (!(entry.getKey() instanceof String key)) {
                     throw new IllegalArgumentException("mybatis-sandbox-multi-key-not-string");
                 }
-                paramMap.put(key, entry.getValue());
+                paramMap.put(key, materializeInbound(entry.getValue()));
             }
             return new BuiltParameter(paramMap, MapperMethod.ParamMap.class);
         }
         throw new IllegalArgumentException("mybatis-sandbox-unknown-payload-kind");
+    }
+
+    private static Object materializeInbound(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof AbstractMap.SimpleImmutableEntry<?, ?> envelope
+                && DTO_ENVELOPE_MARKER.equals(envelope.getKey())
+                && envelope.getValue() instanceof Map<?, ?> rawDto) {
+            SandboxDtoMap dto = new SandboxDtoMap(rawDto.size());
+            for (Map.Entry<?, ?> entry : rawDto.entrySet()) {
+                if (!(entry.getKey() instanceof String key)) {
+                    throw new IllegalArgumentException("mybatis-sandbox-dto-key-not-string");
+                }
+                dto.put(key, materializeInbound(entry.getValue()));
+            }
+            return dto;
+        }
+        if (value instanceof Map<?, ?> rawMap) {
+            Map<Object, Object> copy = new LinkedHashMap<>(rawMap.size());
+            for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
+                copy.put(entry.getKey(), materializeInbound(entry.getValue()));
+            }
+            return copy;
+        }
+        if (value instanceof List<?> rawList) {
+            List<Object> copy = new ArrayList<>(rawList.size());
+            for (Object item : rawList) {
+                copy.add(materializeInbound(item));
+            }
+            return copy;
+        }
+        Class<?> type = value.getClass();
+        if (type.isArray() && !type.getComponentType().isPrimitive()) {
+            int len = Array.getLength(value);
+            Object copy = Array.newInstance(type.getComponentType(), len);
+            for (int i = 0; i < len; i++) {
+                Array.set(copy, i, materializeInbound(Array.get(value, i)));
+            }
+            return copy;
+        }
+        return value;
     }
 
     static Class<?> resolveJdkType(String typeName) {

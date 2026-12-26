@@ -21,6 +21,13 @@ enum class SqlDialect {
     ;
 
     companion object {
+        /**
+         * Fallback dialect derivation from a conventional MyBatis `VendorDatabaseIdProvider`
+         * identifier when no richer IDE `Dbms` family classification is available. In the IDE,
+         * `DatabaseToolsTargetResolver.classifyDatabaseToolsSqlDialect` maps derivative engines
+         * (such as Redshift, Greenplum, CockroachDB, Aurora) directly via JetBrains `Dbms` family
+         * predicates.
+         */
         fun fromConventionalDatabaseId(databaseId: MyBatisDatabaseId?): SqlDialect =
             when (databaseId?.value) {
                 ConventionalMyBatisDatabaseIds.POSTGRESQL -> POSTGRESQL

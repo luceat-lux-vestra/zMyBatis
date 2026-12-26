@@ -173,7 +173,7 @@ class MyBatisPreparationRequest private constructor(
 }
 
 private fun PreparationSource.authoritySourceRevisions(): Map<SourceFileId, SourceRevision> = when (this) {
-    is PreparationSource.JavaAnnotation -> sourceGraph.sourceSnapshots.associate { it.fileId to it.revision }
+    is PreparationSource.JavaAnnotation -> capture.sourceRevisions
     is XmlMapperPreparationSource -> sourceRevisions
 }
 

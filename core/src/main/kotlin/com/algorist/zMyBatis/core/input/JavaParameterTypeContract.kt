@@ -26,6 +26,7 @@ object JavaParameterTypeContract {
                 javaTypeIdentity = type,
                 nullability = nullability,
                 enumConstants = enumMetadata.constantNames,
+                enumOverridesToString = enumMetadata.overridesToString,
             )
         }
 
@@ -64,8 +65,8 @@ object JavaParameterTypeContract {
         val temporalType = when (rawType) {
             "java.time.LocalDate", "java.sql.Date" -> InputScalarType.DATE
             "java.time.LocalTime", "java.sql.Time" -> InputScalarType.TIME
-            "java.time.LocalDateTime", "java.sql.Timestamp", "java.util.Date" -> InputScalarType.DATE_TIME
-            "java.time.Instant" -> InputScalarType.INSTANT
+            "java.time.LocalDateTime", "java.sql.Timestamp" -> InputScalarType.DATE_TIME
+            "java.time.Instant", "java.util.Date" -> InputScalarType.INSTANT
             "java.time.OffsetDateTime" -> InputScalarType.OFFSET_DATE_TIME
             else -> null
         }

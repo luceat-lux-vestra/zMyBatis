@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.source
 import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
+import com.algorist.zMyBatis.core.source.SourceSnapshot
 import com.algorist.zMyBatis.core.source.XmlMapperMethodCapture
 import com.algorist.zMyBatis.core.source.XmlStatementId
 import com.algorist.zMyBatis.core.source.SourceRange
@@ -127,14 +128,76 @@ object XmlMapperMethodCaptureAdapter {
             return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
         }
 
+        // Discover project-source enum files referenced by method parameters, synchronize their
+        // cached documents, and capture snapshots before entering the final read action so enum
+        // edits are caught by freshness revalidation.
+        val enumVirtualFiles = ReadAction.computeBlocking<List<VirtualFile>, RuntimeException> {
+            collectParameterEnumVirtualFiles(project, statementId, virtualFile)
+        }
+        val enumSnapshotsByVirtualFile = LinkedHashMap<VirtualFile, SourceSnapshot>()
+        for (enumFile in enumVirtualFiles) {
+            if (enumFile == virtualFile || enumFile in enumSnapshotsByVirtualFile) continue
+            val enumBefore = when (val res = sourceCapture(enumFile, maxSourceLength)) {
+                is DependentMapperSourceCaptureResult.Captured -> res.snapshot
+                is DependentMapperSourceCaptureResult.ContentTooLarge ->
+                    return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_TOO_LARGE)
+                DependentMapperSourceCaptureResult.SourceChangedDuringCapture ->
+                    return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+                DependentMapperSourceCaptureResult.InvalidSource,
+                DependentMapperSourceCaptureResult.UnreadableSource,
+                -> return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
+            }
+            synchronizeCachedDocument(project, enumFile)
+            val enumAfter = when (val res = sourceCapture(enumFile, maxSourceLength)) {
+                is DependentMapperSourceCaptureResult.Captured -> res.snapshot
+                is DependentMapperSourceCaptureResult.ContentTooLarge ->
+                    return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_TOO_LARGE)
+                DependentMapperSourceCaptureResult.SourceChangedDuringCapture ->
+                    return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+                DependentMapperSourceCaptureResult.InvalidSource,
+                DependentMapperSourceCaptureResult.UnreadableSource,
+                -> return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
+            }
+            if (enumBefore != enumAfter) {
+                return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+            }
+            enumSnapshotsByVirtualFile[enumFile] = enumAfter
+        }
+
         return ReadAction.computeBlocking<XmlMapperMethodCaptureResult, RuntimeException> {
             captureCommittedMapperMethod(
                 project = project,
                 statementId = statementId,
                 virtualFile = virtualFile,
                 snapshot = afterSynchronization,
+                enumSnapshotsByVirtualFile = enumSnapshotsByVirtualFile,
             )
         }
+    }
+
+    private fun collectParameterEnumVirtualFiles(
+        project: Project,
+        statementId: XmlStatementId,
+        mapperVirtualFile: VirtualFile,
+    ): List<VirtualFile> {
+        val mapperClass = (resolveMapperClass(project, statementId.namespace) as? MapperClassResolution.Resolved)
+            ?.mapperClass ?: return emptyList()
+        if (!mapperClass.isInterface) return emptyList()
+        val mapperFile = mapperClass.containingFile as? PsiJavaFile ?: return emptyList()
+        if (mapperFile.virtualFile != mapperVirtualFile) return emptyList()
+        val method = (resolveMethod(mapperClass, statementId.statementId) as? MethodResolution.Resolved)
+            ?.method ?: return emptyList()
+        val files = linkedSetOf<VirtualFile>()
+        for (parameter in method.parameterList.parameters) {
+            val resolved = (parameter.type as? PsiClassType)?.resolve() ?: continue
+            if (!resolved.isEnum) continue
+            val enumJavaFile = resolved.containingFile as? PsiJavaFile ?: continue
+            val enumVf = enumJavaFile.virtualFile ?: continue
+            if (enumVf != mapperVirtualFile) {
+                files += enumVf
+            }
+        }
+        return files.toList()
     }
 
     private fun synchronizeCachedDocument(
@@ -185,7 +248,8 @@ object XmlMapperMethodCaptureAdapter {
         project: Project,
         statementId: XmlStatementId,
         virtualFile: VirtualFile,
-        snapshot: com.algorist.zMyBatis.core.source.SourceSnapshot,
+        snapshot: SourceSnapshot,
+        enumSnapshotsByVirtualFile: Map<VirtualFile, SourceSnapshot>,
     ): XmlMapperMethodCaptureResult {
         val mapperClass = when (
             val resolution = resolveMapperClass(project, statementId.namespace)
@@ -229,6 +293,7 @@ object XmlMapperMethodCaptureAdapter {
         }
 
         val parameters = mutableListOf<JavaMethodParameterMetadata>()
+        val additionalSnapshotsByFileId = linkedMapOf<com.algorist.zMyBatis.core.source.SourceFileId, SourceSnapshot>()
         method.parameterList.parameters.forEachIndexed { index, parameter ->
             if (isSpecialParameter(parameter.type)) {
                 return failed(XmlMapperMethodCaptureFailure.UNSUPPORTED_SPECIAL_PARAMETER)
@@ -242,12 +307,29 @@ object XmlMapperMethodCaptureAdapter {
                     ?.takeIf(String::isNotBlank)
                     ?: return failed(XmlMapperMethodCaptureFailure.UNRESOLVED_PARAM_ALIAS)
             }
+            val enumMeta = when (
+                val enumRes = captureEnumMetadata(
+                    type = parameter.type,
+                    mapperVirtualFile = virtualFile,
+                    mapperSnapshot = snapshot,
+                    enumSnapshotsByVirtualFile = enumSnapshotsByVirtualFile,
+                )
+            ) {
+                is EnumCaptureResult.None -> null
+                is EnumCaptureResult.Captured -> {
+                    enumRes.additionalSnapshot?.let { snap ->
+                        additionalSnapshotsByFileId[snap.fileId] = snap
+                    }
+                    enumRes.metadata
+                }
+                is EnumCaptureResult.Failed -> return failed(enumRes.failure)
+            }
             parameters += JavaMethodParameterMetadata(
                 index = index,
                 sourceName = parameter.name.takeIf(String::isNotBlank),
                 typeIdentity = typeIdentity,
                 myBatisParamAlias = paramAlias,
-                enumMetadata = enumMetadata(parameter.type),
+                enumMetadata = enumMeta,
             )
         }
 
@@ -257,6 +339,7 @@ object XmlMapperMethodCaptureAdapter {
                 mapperSource = snapshot,
                 methodSourceRange = SourceRange(methodRange.startOffset, methodRange.endOffset),
                 parameters = parameters,
+                additionalSourceSnapshots = additionalSnapshotsByFileId.values.toList(),
             ),
         )
     }
@@ -308,14 +391,54 @@ object XmlMapperMethodCaptureAdapter {
         return type.canonicalText.takeIf(String::isNotBlank)?.let(::JavaTypeIdentity)
     }
 
-    private fun enumMetadata(type: PsiType): JavaEnumMetadata? {
-        val psiClass = (type as? PsiClassType)?.resolve() ?: return null
-        if (!psiClass.isEnum) return null
+    private fun captureEnumMetadata(
+        type: PsiType,
+        mapperVirtualFile: VirtualFile,
+        mapperSnapshot: SourceSnapshot,
+        enumSnapshotsByVirtualFile: Map<VirtualFile, SourceSnapshot>,
+    ): EnumCaptureResult {
+        val psiClass = (type as? PsiClassType)?.resolve() ?: return EnumCaptureResult.None
+        if (!psiClass.isEnum) return EnumCaptureResult.None
+
+        var additionalSnapshot: SourceSnapshot? = null
+        val enumJavaFile = psiClass.containingFile as? PsiJavaFile
+        if (enumJavaFile != null) {
+            val enumVf = enumJavaFile.virtualFile
+                ?: return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
+            if (enumVf == mapperVirtualFile) {
+                if (enumJavaFile.text != mapperSnapshot.content) {
+                    return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
+                }
+            } else {
+                val enumSnapshot = enumSnapshotsByVirtualFile[enumVf]
+                    ?: return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+                if (enumJavaFile.text != enumSnapshot.content) {
+                    return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
+                }
+                additionalSnapshot = enumSnapshot
+            }
+        }
+
         val constants = psiClass.fields
             .filterIsInstance<PsiEnumConstant>()
             .mapNotNull { it.name.takeIf(String::isNotBlank) }
             .distinct()
-        return JavaEnumMetadata(constants)
+        return EnumCaptureResult.Captured(
+            metadata = JavaEnumMetadata(
+                constantNames = constants,
+                overridesToString = JavaAnnotationSourceCaptureAdapter.enumOverridesToString(psiClass),
+            ),
+            additionalSnapshot = additionalSnapshot,
+        )
+    }
+
+    private sealed interface EnumCaptureResult {
+        data object None : EnumCaptureResult
+        data class Captured(
+            val metadata: JavaEnumMetadata,
+            val additionalSnapshot: SourceSnapshot?,
+        ) : EnumCaptureResult
+        data class Failed(val failure: XmlMapperMethodCaptureFailure) : EnumCaptureResult
     }
 
     private fun isResolvableType(type: PsiType): Boolean = when (type) {
