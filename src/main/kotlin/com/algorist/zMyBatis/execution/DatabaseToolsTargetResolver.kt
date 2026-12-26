@@ -100,18 +100,20 @@ internal fun classifyDatabaseToolsDatabaseId(dbms: Dbms?): MyBatisDatabaseId? = 
 }
 
 /**
- * Maps Database Tools [Dbms] to a target [SqlDialect] using JetBrains' built-in family
- * classification (`isPostgres`, `isMysql`, `isOracle`, `isMicrosoft`, `isH2`, `isSqlite`) rather
- * than manually enumerating vendor derivatives.
+ * Maps Database Tools [Dbms] to a verified compatible target [SqlDialect].
+ *
+ * Incompatible or unproven derivative engines (such as Redshift, Greenplum, CockroachDB, Synapse,
+ * and SingleStore) map to [SqlDialect.ANSI] so bound literal materialization fails closed with
+ * `DIALECT_UNSUPPORTED` rather than emitting target-incompatible casts (for example,
+ * `CAST(... AS uuid)` on Redshift).
  */
-internal fun classifyDatabaseToolsSqlDialect(dbms: Dbms?): SqlDialect = when {
-    dbms == null -> SqlDialect.ANSI
-    dbms.isPostgres -> SqlDialect.POSTGRESQL
-    dbms.isMysql -> SqlDialect.MYSQL
-    dbms.isOracle -> SqlDialect.ORACLE
-    dbms.isMicrosoft -> SqlDialect.MSSQL
-    dbms.isH2 -> SqlDialect.H2
-    dbms.isSqlite -> SqlDialect.SQLITE
+internal fun classifyDatabaseToolsSqlDialect(dbms: Dbms?): SqlDialect = when (dbms) {
+    Dbms.POSTGRES -> SqlDialect.POSTGRESQL
+    Dbms.MYSQL, Dbms.MARIA, Dbms.MYSQL_AURORA -> SqlDialect.MYSQL
+    Dbms.ORACLE -> SqlDialect.ORACLE
+    Dbms.MSSQL, Dbms.AZURE, Dbms.MSSQL_LOCALDB -> SqlDialect.MSSQL
+    Dbms.H2 -> SqlDialect.H2
+    Dbms.SQLITE -> SqlDialect.SQLITE
     else -> SqlDialect.ANSI
 }
 

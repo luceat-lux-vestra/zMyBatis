@@ -7,8 +7,9 @@ import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
  * Target SQL dialect family used for lexical-context validation and literal materialization.
  *
  * Deliberately decoupled from [MyBatisDatabaseId], which governs `<select databaseId="...">`
- * variant selection. For example, PostgreSQL-compatible engines (Redshift, Greenplum, CockroachDB)
- * map to [POSTGRESQL] for SQL literal rendering even when [MyBatisDatabaseId] is absent.
+ * variant selection. Verified compatible engines (such as MariaDB and Aurora MySQL for [MYSQL], or
+ * Azure SQL and SQL Server LocalDB for [MSSQL]) map to their compatible dialect, while incompatible
+ * or unproven derivatives (such as Redshift) map to [ANSI] so bound materialization fails closed.
  */
 enum class SqlDialect {
     POSTGRESQL,
@@ -23,10 +24,9 @@ enum class SqlDialect {
     companion object {
         /**
          * Fallback dialect derivation from a conventional MyBatis `VendorDatabaseIdProvider`
-         * identifier when no richer IDE `Dbms` family classification is available. In the IDE,
-         * `DatabaseToolsTargetResolver.classifyDatabaseToolsSqlDialect` maps derivative engines
-         * (such as Redshift, Greenplum, CockroachDB, Aurora) directly via JetBrains `Dbms` family
-         * predicates.
+         * identifier when no richer IDE `Dbms` classification is available. In the IDE,
+         * `DatabaseToolsTargetResolver.classifyDatabaseToolsSqlDialect` maps verified compatible
+         * `Dbms` targets directly and maps unproven derivatives (such as Redshift) to [ANSI].
          */
         fun fromConventionalDatabaseId(databaseId: MyBatisDatabaseId?): SqlDialect =
             when (databaseId?.value) {

@@ -470,8 +470,17 @@ internal object SqlDialectLiteralRenderer {
                 SemanticType.BIG_DECIMAL -> RenderResult.Ready("CAST('$plain' AS numeric)")
             }
             SqlDialect.ORACLE -> when (semanticType) {
-                SemanticType.FLOAT -> RenderResult.Ready("TO_BINARY_FLOAT('$plain')")
-                SemanticType.DOUBLE -> RenderResult.Ready("TO_BINARY_DOUBLE('$plain')")
+                // Native Oracle IEEE-754 f/d numeric literals are parsed directly as BINARY_FLOAT /
+                // BINARY_DOUBLE independent of session NLS_NUMERIC_CHARACTERS and without NUMBER
+                // exponent overflow.
+                SemanticType.FLOAT -> {
+                    val f = value.toFloat()
+                    RenderResult.Ready(safeNumericToken("${f}f", f < 0f))
+                }
+                SemanticType.DOUBLE -> {
+                    val d = value.toDouble()
+                    RenderResult.Ready(safeNumericToken("${d}d", d < 0.0))
+                }
                 SemanticType.BIG_DECIMAL -> {
                     if (!isRepresentableInOracleNumber(value)) {
                         RenderResult.ValueUnsupported
@@ -607,22 +616,27 @@ internal object SqlDialectLiteralRenderer {
     }
 
     private fun renderTime(dialect: SqlDialect, value: LocalTime): RenderResult {
-        val formatted = formatLocalTime(value)
         return when (dialect) {
             SqlDialect.POSTGRESQL, SqlDialect.MYSQL, SqlDialect.H2 ->
-                RenderResult.Ready("TIME '$formatted'")
-            SqlDialect.MSSQL -> RenderResult.Ready("CAST('$formatted' AS time)")
+                RenderResult.Ready("TIME '${formatLocalTime(value)}'")
+            SqlDialect.MSSQL -> {
+                if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
+                RenderResult.Ready("CAST('${formatLocalTime(value, maxFractionDigits = 7)}' AS time)")
+            }
             SqlDialect.ORACLE, SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
 
     private fun renderDateTime(dialect: SqlDialect, value: LocalDateTime): RenderResult {
         val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(value.toLocalDate())
-        val timePart = formatLocalTime(value.toLocalTime())
         return when (dialect) {
             SqlDialect.POSTGRESQL, SqlDialect.MYSQL, SqlDialect.ORACLE, SqlDialect.H2 ->
-                RenderResult.Ready("TIMESTAMP '$datePart $timePart'")
-            SqlDialect.MSSQL -> RenderResult.Ready("CAST('${datePart}T$timePart' AS datetime2)")
+                RenderResult.Ready("TIMESTAMP '$datePart ${formatLocalTime(value.toLocalTime())}'")
+            SqlDialect.MSSQL -> {
+                if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
+                val mssqlTime = formatLocalTime(value.toLocalTime(), maxFractionDigits = 7)
+                RenderResult.Ready("CAST('${datePart}T$mssqlTime' AS datetime2)")
+            }
             SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
@@ -653,6 +667,7 @@ internal object SqlDialectLiteralRenderer {
                 RenderResult.Ready("TIMESTAMP '$datePart $timePart +00:00'")
             }
             SqlDialect.MSSQL -> {
+                if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
                 val timePart = formatLocalTime(utc.toLocalTime(), maxFractionDigits = 7)
                 RenderResult.Ready("CAST('${datePart}T$timePart+00:00' AS datetimeoffset)")
@@ -684,6 +699,7 @@ internal object SqlDialectLiteralRenderer {
                 RenderResult.Ready("TIMESTAMP '$datePart $timePart $offsetText'")
             }
             SqlDialect.MSSQL -> {
+                if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
                 if (kotlin.math.abs(value.offset.totalSeconds) > MSSQL_MAX_OFFSET_SECONDS) {
                     return RenderResult.ValueUnsupported
                 }
@@ -903,6 +919,7 @@ internal object SqlDialectLiteralRenderer {
 
     private const val MSSQL_MAX_DECIMAL_PRECISION = 38
     private const val MSSQL_MAX_OFFSET_SECONDS = 14 * 3600
+    private const val MSSQL_MIN_NANO_STEP = 100
     private const val ORACLE_MAX_NUMBER_DIGITS = 38
     private const val ORACLE_MIN_NUMBER_EXPONENT = -130
     private const val ORACLE_MAX_NUMBER_EXPONENT = 125

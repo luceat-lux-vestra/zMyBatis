@@ -38,6 +38,7 @@ internal object IsolatedMyBatisSandbox {
     private const val ROOT_RESOURCE_MISMATCH = "xml-preparation-root-resource-mismatch"
     private const val STATEMENT_KIND_MISMATCH = "xml-preparation-statement-kind-mismatch"
     private const val EMPTY_SQL = "mybatis-prepared-sql-empty"
+    private const val DTO_RAW_INTERPOLATION_UNSUPPORTED = "mybatis-dto-raw-interpolation-unsupported"
 
     private const val KIND_NONE = "NONE"
     private const val KIND_SINGLE = "SINGLE"
@@ -388,6 +389,12 @@ internal object IsolatedMyBatisSandbox {
                         "EMPTY_SQL" -> PreparationFailure(
                             PreparationFailureKind.PREPARATION_INVARIANT,
                             EMPTY_SQL,
+                            diagnosticType = diagnostic,
+                        )
+
+                        "DTO_RAW_INTERPOLATION_UNSUPPORTED" -> PreparationFailure(
+                            PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                            DTO_RAW_INTERPOLATION_UNSUPPORTED,
                             diagnosticType = diagnostic,
                         )
 

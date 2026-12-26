@@ -208,7 +208,13 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
 
         @Override
         public boolean apply(DynamicContext context) {
-            boolean applied = delegate.apply(context);
+            SlotTrackingSession.enterDtoToStringDeny();
+            boolean applied;
+            try {
+                applied = delegate.apply(context);
+            } finally {
+                SlotTrackingSession.exitDtoToStringDeny();
+            }
             tracker.recordLocal(name, expression);
             return applied;
         }
@@ -306,10 +312,18 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             } else if (SimpleTypeRegistry.isSimpleType(parameter.getClass())) {
                 context.getBindings().put("value", parameter);
             }
-            Object value = OgnlCache.getValue(content, context.getBindings());
-            String rendered = value == null ? "" : String.valueOf(value);
-            tracker.checkForSentinelCollision(rendered);
-            return rendered;
+            SlotTrackingSession.enterDtoToStringDeny();
+            try {
+                Object value = OgnlCache.getValue(content, context.getBindings());
+                if (value instanceof SandboxDtoMap) {
+                    throw new SandboxDtoMap.DtoRawInterpolationUnsupportedException();
+                }
+                String rendered = value == null ? "" : String.valueOf(value);
+                tracker.checkForSentinelCollision(rendered);
+                return rendered;
+            } finally {
+                SlotTrackingSession.exitDtoToStringDeny();
+            }
         }
     }
 

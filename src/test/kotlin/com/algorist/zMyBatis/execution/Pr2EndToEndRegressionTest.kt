@@ -361,6 +361,49 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals("SELECT 1 WHERE 1 = 1 AND 2 = 2", normalize(mapPrepared.sqlWithPlaceholders))
     }
 
+    fun testDtoRawInterpolationFailsClosedWhileScalarDtoFieldAndGenuineMapRawRemainSupported() {
+        val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val dtoInput = InputValue.ObjectValue(
+            mapOf(
+                "status" to InputValue.Text("orders"),
+                "nested" to InputValue.ObjectValue(mapOf("id" to InputValue.IntegerValue(BigInteger.valueOf(42)))),
+            ),
+        )
+
+        // Direct DTO raw interpolation (${_parameter}, ${nested}, ${'p_' + _parameter}) must fail closed
+        listOf(
+            """<select id="find" parameterType="com.acme.Query">SELECT ${raw("_parameter")}</select>""",
+            """<select id="find" parameterType="com.acme.Query">SELECT ${raw("nested")}</select>""",
+            """<select id="find" parameterType="com.acme.Query">SELECT ${raw("'p_' + _parameter")}</select>""",
+        ).forEach { body ->
+            val source = xmlSource(
+                body = body,
+                parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val env = environment(contract, listOf(contract.requirements.single().id to dtoInput))
+            val req = (
+                MyBatisPreparationRequest.create(source, contract, env, pgTarget.effectiveDatabaseId)
+                    as PreparationRequestResult.Ready
+                ).request
+            val result = XmlMapperPreparationEngine.prepare(req)
+            assertTrue("Expected DTO raw interpolation to fail closed for $body, got $result", result is PreparationResult.Failed)
+            val failure = (result as PreparationResult.Failed).failure
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
+            assertEquals("mybatis-dto-raw-interpolation-unsupported", failure.code)
+        }
+
+        // Scalar field on DTO (${status}) remains supported
+        val scalarFieldSource = xmlSource(
+            body = """<select id="find" parameterType="com.acme.Query">SELECT * FROM ${raw("status")}</select>""",
+            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+        )
+        val scalarFieldContract = MyBatisInvocationContractFactory.build(scalarFieldSource)
+        val scalarFieldEnv = environment(scalarFieldContract, listOf(scalarFieldContract.requirements.single().id to dtoInput))
+        val scalarFieldPrepared = prepareXml(scalarFieldSource, scalarFieldContract, scalarFieldEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT * FROM orders", normalize(scalarFieldPrepared.sqlWithPlaceholders))
+    }
+
     fun testValueParamAliasAndBindShadowingAndCallerDerivedBindRawApproval() {
         val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
 

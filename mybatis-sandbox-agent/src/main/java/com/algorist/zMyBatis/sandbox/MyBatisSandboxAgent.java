@@ -87,7 +87,15 @@ public final class MyBatisSandboxAgent {
         if (sqlSource == null) {
             return failure("INVARIANT", "mybatis-sql-source-unavailable");
         }
-        BoundSql boundSql = sqlSource.getBoundSql(built.parameterObject());
+        BoundSql boundSql;
+        try {
+            boundSql = sqlSource.getBoundSql(built.parameterObject());
+        } catch (Throwable failure) {
+            if (hasDtoRawInterpolationFailure(failure)) {
+                return failure("DTO_RAW_INTERPOLATION_UNSUPPORTED", null);
+            }
+            throw failure;
+        }
         if (boundSql == null) {
             return failure("INVARIANT", "mybatis-bound-sql-unavailable");
         }
@@ -209,7 +217,15 @@ public final class MyBatisSandboxAgent {
             rawPayload,
             singleParameterTypeName
         );
-        BoundSql boundSql = mappedStatement.getBoundSql(built.parameterObject());
+        BoundSql boundSql;
+        try {
+            boundSql = mappedStatement.getBoundSql(built.parameterObject());
+        } catch (Throwable failure) {
+            if (hasDtoRawInterpolationFailure(failure)) {
+                return failure("DTO_RAW_INTERPOLATION_UNSUPPORTED", null);
+            }
+            throw failure;
+        }
         if (boundSql == null) {
             return failure("INVARIANT", "mybatis-bound-sql-unavailable");
         }
@@ -531,6 +547,18 @@ public final class MyBatisSandboxAgent {
         result.put("failureStage", failureStage);
         result.put("diagnosticType", diagnosticType);
         return result;
+    }
+
+    private static boolean hasDtoRawInterpolationFailure(Throwable failure) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = failure;
+        while (current != null && visited.add(current)) {
+            if (current instanceof SandboxDtoMap.DtoRawInterpolationUnsupportedException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private static boolean hasBindingFailure(Throwable failure) {

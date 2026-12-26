@@ -31,4 +31,20 @@ final class SandboxDtoMap extends LinkedHashMap<String, Object> {
     boolean isAmbiguousNested() {
         return ambiguousNested;
     }
+
+    @Override
+    public String toString() {
+        if (SlotTrackingSession.isDtoToStringDenied()) {
+            throw new DtoRawInterpolationUnsupportedException();
+        }
+        return super.toString();
+    }
+
+    static final class DtoRawInterpolationUnsupportedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        DtoRawInterpolationUnsupportedException() {
+            super("mybatis-dto-raw-interpolation-unsupported");
+        }
+    }
 }

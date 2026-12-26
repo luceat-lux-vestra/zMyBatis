@@ -677,6 +677,60 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun oracleFloatingPointUsesNlsIndependentNativeLiteralsAcrossFullRange() {
+        val bindings = listOf(
+            binding(0, InputValue.DecimalValue(BigDecimal("1.5")), "java.lang.Float", null, "org.apache.ibatis.type.FloatTypeHandler"),
+            binding(1, InputValue.DecimalValue(BigDecimal("-1.5")), "java.lang.Float", null, "org.apache.ibatis.type.FloatTypeHandler"),
+            binding(2, InputValue.DecimalValue(BigDecimal("1.0E200")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
+            binding(3, InputValue.DecimalValue(BigDecimal("-1.5")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
+        )
+        val result = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?, 1-?, ?, 1-? FROM dual", bindings, "Oracle", SqlDialect.ORACLE),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals("SELECT 1.5f, 1-(-1.5f), 1.0E200d, 1-(-1.5d) FROM dual", result.executionSql)
+    }
+
+    @Test
+    fun mssqlTemporalRejectsSub100NanosecondPrecisionAndPreservesExactScaleSeven() {
+        val exactScale7 = listOf(
+            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_700)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
+            binding(1, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_700)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
+            binding(2, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 123_456_700)), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
+            binding(3, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_700, ZoneOffset.ofHours(9))), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+        )
+        val readySql = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?, ?, ?, ?", exactScale7, "Microsoft SQL Server", SqlDialect.MSSQL),
+                acceptAllValidator,
+            ),
+        ).executionSql
+        assertEquals(
+            "SELECT CAST('12:34:56.1234567' AS time), CAST('2026-11-18T12:34:56.1234567' AS datetime2), CAST('2026-11-18T03:00:17.1234567+00:00' AS datetimeoffset), CAST('2026-11-18T12:34:56.1234567+09:00' AS datetimeoffset)",
+            readySql,
+        )
+
+        val excessPrecision = listOf(
+            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_789)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_789)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
+            binding(0, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 123_456_789)), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_789, ZoneOffset.ofHours(9))), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+        )
+        excessPrecision.forEach { bad ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(bad), "Microsoft SQL Server", SqlDialect.MSSQL),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                "prepared-plan-sql-binding-value-unsupported",
+            )
+        }
+    }
+
+    @Test
     fun typedNullPreservesJdbcTypeAuthorityWithoutSqlContext() {
         val artifact = ready(
             NativeExecutionPlanMaterializer.materialize(

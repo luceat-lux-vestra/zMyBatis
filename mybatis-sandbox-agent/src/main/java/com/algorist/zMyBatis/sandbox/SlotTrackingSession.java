@@ -11,8 +11,27 @@ import java.util.List;
  * origins, and final offset extraction.
  */
 final class SlotTrackingSession {
+    private static final ThreadLocal<Integer> DTO_TO_STRING_DENY_DEPTH = ThreadLocal.withInitial(() -> 0);
+
     private final SlotSentinelAllocator.SlotSentinels sentinels;
     private SlotTracker lastTracker;
+
+    static void enterDtoToStringDeny() {
+        DTO_TO_STRING_DENY_DEPTH.set(DTO_TO_STRING_DENY_DEPTH.get() + 1);
+    }
+
+    static void exitDtoToStringDeny() {
+        int next = DTO_TO_STRING_DENY_DEPTH.get() - 1;
+        if (next <= 0) {
+            DTO_TO_STRING_DENY_DEPTH.remove();
+        } else {
+            DTO_TO_STRING_DENY_DEPTH.set(next);
+        }
+    }
+
+    static boolean isDtoToStringDenied() {
+        return DTO_TO_STRING_DENY_DEPTH.get() > 0;
+    }
 
     SlotTrackingSession(SlotSentinelAllocator.SlotSentinels sentinels) {
         this.sentinels = sentinels;
