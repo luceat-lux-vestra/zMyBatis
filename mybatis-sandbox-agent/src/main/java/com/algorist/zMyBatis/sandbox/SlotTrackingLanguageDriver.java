@@ -149,9 +149,14 @@ final class SlotTrackingLanguageDriver extends XMLLanguageDriver {
             if (dynamic) {
                 tracker.reset();
             }
-            BoundSql boundSql = delegate.getBoundSql(parameterObject);
-            session.recordExecutedTracker(tracker);
-            return boundSql;
+            SlotTrackingSession.enterDtoToStringDeny();
+            try {
+                BoundSql boundSql = delegate.getBoundSql(parameterObject);
+                session.recordExecutedTracker(tracker);
+                return boundSql;
+            } finally {
+                SlotTrackingSession.exitDtoToStringDeny();
+            }
         }
     }
 }

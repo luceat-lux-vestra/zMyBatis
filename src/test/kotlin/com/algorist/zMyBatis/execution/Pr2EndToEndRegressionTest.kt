@@ -367,14 +367,19 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             mapOf(
                 "status" to InputValue.Text("orders"),
                 "nested" to InputValue.ObjectValue(mapOf("id" to InputValue.IntegerValue(BigInteger.valueOf(42)))),
+                "items" to InputValue.ArrayValue(
+                    listOf(InputValue.ObjectValue(mapOf("id" to InputValue.IntegerValue(BigInteger.ONE)))),
+                ),
             ),
         )
 
-        // Direct DTO raw interpolation (${_parameter}, ${nested}, ${'p_' + _parameter}) must fail closed
+        // Direct DTO raw interpolation, array-of-DTOs raw interpolation, and DTO stringification in <if> must fail closed
         listOf(
             """<select id="find" parameterType="com.acme.Query">SELECT ${raw("_parameter")}</select>""",
             """<select id="find" parameterType="com.acme.Query">SELECT ${raw("nested")}</select>""",
             """<select id="find" parameterType="com.acme.Query">SELECT ${raw("'p_' + _parameter")}</select>""",
+            """<select id="find" parameterType="com.acme.Query">SELECT ${raw("items")}</select>""",
+            """<select id="find" parameterType="com.acme.Query">SELECT 1 <if test="('p_' + nested) == 'p_{id=42}'">WHERE 1 = 1</if></select>""",
         ).forEach { body ->
             val source = xmlSource(
                 body = body,

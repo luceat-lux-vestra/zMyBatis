@@ -1,8 +1,15 @@
 package com.algorist.zMyBatis.sandbox;
 
+import java.lang.reflect.Array;
 import java.lang.reflect.Field;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.apache.ibatis.builder.ParameterMappingTokenHandler;
 import org.apache.ibatis.parsing.GenericTokenParser;
 import org.apache.ibatis.parsing.TokenHandler;
@@ -208,13 +215,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
 
         @Override
         public boolean apply(DynamicContext context) {
-            SlotTrackingSession.enterDtoToStringDeny();
-            boolean applied;
-            try {
-                applied = delegate.apply(context);
-            } finally {
-                SlotTrackingSession.exitDtoToStringDeny();
-            }
+            boolean applied = delegate.apply(context);
             tracker.recordLocal(name, expression);
             return applied;
         }
@@ -315,7 +316,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             SlotTrackingSession.enterDtoToStringDeny();
             try {
                 Object value = OgnlCache.getValue(content, context.getBindings());
-                if (value instanceof SandboxDtoMap) {
+                if (containsSandboxDtoMap(value)) {
                     throw new SandboxDtoMap.DtoRawInterpolationUnsupportedException();
                 }
                 String rendered = value == null ? "" : String.valueOf(value);
@@ -324,6 +325,60 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             } finally {
                 SlotTrackingSession.exitDtoToStringDeny();
             }
+        }
+
+        private static boolean containsSandboxDtoMap(Object root) {
+            if (root == null) {
+                return false;
+            }
+            if (root instanceof SandboxDtoMap) {
+                return true;
+            }
+            Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+            Deque<Object> stack = new ArrayDeque<>();
+            stack.push(root);
+            while (!stack.isEmpty()) {
+                Object current = stack.pop();
+                if (current == null || !visited.add(current)) {
+                    continue;
+                }
+                if (current instanceof SandboxDtoMap) {
+                    return true;
+                }
+                if (current instanceof Map<?, ?> map) {
+                    for (Map.Entry<?, ?> entry : map.entrySet()) {
+                        if (entry.getKey() != null) {
+                            stack.push(entry.getKey());
+                        }
+                        if (entry.getValue() != null) {
+                            stack.push(entry.getValue());
+                        }
+                    }
+                } else if (current instanceof Map.Entry<?, ?> entry) {
+                    if (entry.getKey() != null) {
+                        stack.push(entry.getKey());
+                    }
+                    if (entry.getValue() != null) {
+                        stack.push(entry.getValue());
+                    }
+                } else if (current instanceof Iterable<?> iterable) {
+                    for (Object element : iterable) {
+                        if (element != null) {
+                            stack.push(element);
+                        }
+                    }
+                } else if (current.getClass().isArray()
+                        && !current.getClass().getComponentType().isPrimitive()) {
+                    int length = Array.getLength(current);
+                    for (int i = 0; i < length; i++) {
+                        Object element = Array.get(current, i);
+                        if (element != null) {
+                            stack.push(element);
+                        }
+                    }
+                }
+            }
+            return false;
         }
     }
 
