@@ -1482,6 +1482,129 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun rawAttributionSurvivesKeywordIndexedRootsCompactionAndRepeatedScopes() {
+        // Indexed root after a textual OGNL operator is still a caller root.
+        val keywordSource = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT ${rawOpen}prefix or ['suffix']} FROM t
+                </select>
+            """.trimIndent(),
+            mapperParameters = listOf(
+                parameter(0, "prefix", "boolean", "prefix"),
+                parameter(1, "suffix", "java.lang.String", "suffix"),
+            ),
+        )
+        val keywordContract = MyBatisInvocationContractFactory.build(keywordSource)
+        assertFalse(keywordContract.isPreparationBlocked)
+        assertEquals(
+            keywordContract.requirements.map { it.id },
+            keywordContract.requirements
+                .filter { InputUsageKind.RAW_INTERPOLATION in it.usageKinds }
+                .map { it.id },
+        )
+        val keywordExec = xmlSuccess(
+            request(
+                keywordSource,
+                keywordContract,
+                environment(
+                    keywordContract,
+                    listOf(
+                        keywordContract.requirements[0].id to InputValue.BooleanValue(false),
+                        keywordContract.requirements[1].id to InputValue.Text("col"),
+                    ),
+                ),
+            ),
+        )
+        assertMatchesStock(keywordSource, mapOf("prefix" to false, "suffix" to "col"), keywordExec)
+        assertEquals("SELECT col FROM t", normalizeSql(keywordExec.sqlWithPlaceholders))
+
+        // Branch-state compaction (>32 states) must not lose a possible
+        // alias shadow for raw attribution.
+        val conditionalBinds = (1..6).joinToString("\n") { index ->
+            if (index == 1) {
+                "<if test=\"flag\"><bind name=\"column\" value=\"suffix\"/></if>"
+            } else {
+                "<if test=\"flag\"><bind name=\"b$index\" value=\"suffix\"/></if>"
+            }
+        }
+        val compactionSource = xmlSource(
+            body = """
+                <select id="find">
+                    $conditionalBinds
+                    SELECT ${rawOpen}prefix + column} FROM t
+                </select>
+            """.trimIndent(),
+            mapperParameters = listOf(
+                parameter(0, "flag", "boolean", "flag"),
+                parameter(1, "prefix", "java.lang.String", "prefix"),
+                parameter(2, "column", "java.lang.String", "column"),
+                parameter(3, "suffix", "java.lang.String", "suffix"),
+            ),
+        )
+        val compactionContract = MyBatisInvocationContractFactory.build(compactionSource)
+        assertFalse(compactionContract.isPreparationBlocked)
+        val compactionRawIds = compactionContract.requirements
+            .filter { InputUsageKind.RAW_INTERPOLATION in it.usageKinds }
+            .map { it.id }
+        assertTrue(compactionContract.requirements[3].id in compactionRawIds)
+
+        // The same raw expression before and after shadowing aggregates
+        // evidence per requirement instead of rejecting the valid contract.
+        val repeatedSource = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT ${rawOpen}column}, <bind name="column" value="suffix"/>${rawOpen}column} FROM t
+                </select>
+            """.trimIndent(),
+            mapperParameters = listOf(
+                parameter(0, "column", "java.lang.String", "column"),
+                parameter(1, "suffix", "java.lang.String", "suffix"),
+            ),
+        )
+        val repeatedContract = MyBatisInvocationContractFactory.build(repeatedSource)
+        assertFalse(repeatedContract.isPreparationBlocked)
+        val repeatedExec = xmlSuccess(
+            request(
+                repeatedSource,
+                repeatedContract,
+                environment(
+                    repeatedContract,
+                    listOf(
+                        repeatedContract.requirements[0].id to InputValue.Text("first_col"),
+                        repeatedContract.requirements[1].id to InputValue.Text("second_col"),
+                    ),
+                ),
+            ),
+        )
+        assertMatchesStock(
+            repeatedSource,
+            mapOf("column" to "first_col", "suffix" to "second_col"),
+            repeatedExec,
+        )
+        assertEquals(
+            "SELECT first_col, second_col FROM t",
+            normalizeSql(repeatedExec.sqlWithPlaceholders),
+        )
+
+        // Unterminated indexed quoted name fails closed instead of throwing.
+        val malformedSource = xmlSource(
+            body = "<select id=\"find\">SELECT ${rawOpen}['a\\} FROM t</select>",
+            mapperParameters = listOf(
+                parameter(0, "prefix", "java.lang.String", "prefix"),
+                parameter(1, "suffix", "java.lang.String", "suffix"),
+            ),
+        )
+        val malformedContract = MyBatisInvocationContractFactory.build(malformedSource)
+        assertEquals(
+            malformedContract.requirements.map { it.id },
+            malformedContract.requirements
+                .filter { InputUsageKind.RAW_INTERPOLATION in it.usageKinds }
+                .map { it.id },
+        )
+    }
+
+    @Test
     fun conditionalBindOverrideInvalidatesConstantRawSuppression() {
         val source = xmlSource(
             body = """

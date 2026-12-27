@@ -2,6 +2,7 @@ package com.algorist.zMyBatis.mybatis
 
 import com.algorist.zMyBatis.core.input.InputEvidence
 import com.algorist.zMyBatis.core.input.InputKind
+import com.algorist.zMyBatis.core.input.InputRequirementId
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
@@ -10,6 +11,7 @@ import com.algorist.zMyBatis.core.preparation.PreparationResult
 import com.algorist.zMyBatis.core.preparation.PreparedExecution
 import com.algorist.zMyBatis.core.preparation.PreparedRawInterpolation
 import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
+import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.core.source.XmlStatementId
 
 /**
@@ -224,9 +226,13 @@ object XmlMapperPreparationEngine {
         val hasMapperParameters = requirements.any { requirement ->
             requirement.provenance.evidence.any { it is InputEvidence.MapperMethodParameter }
         }
+        // Aggregate per requirement: the same expression can occur under
+        // different binding scopes with different required roots, so each
+        // occurrence contributes its own multiplicity to its required roots.
+        val expectedByRequirement =
+            mutableMapOf<Pair<InputRequirementId, Pair<SourceFileId, String>>, Int>()
         for (use in rawUses) {
             val key = use.source.sourceFileId to use.expression.trim()
-            val expectedCount = expected.getValue(key)
             val requiredIds = when {
                 requirements.size == 1 || !hasMapperParameters ->
                     requirements.map { it.id }.toSet()
@@ -234,10 +240,16 @@ object XmlMapperPreparationEngine {
                     .rawExpressionRoots(key.second, aliases, use.internalNames)
                     ?: requirements.map { it.id }.toSet()
             }
-            val proven = requiredIds.all { id ->
-                countsByRequirementId[id]?.get(key) == expectedCount
+            requiredIds.forEach { id ->
+                val aggregateKey = id to key
+                expectedByRequirement[aggregateKey] =
+                    (expectedByRequirement[aggregateKey] ?: 0) + 1
             }
-            if (!proven) return rawInputUnsupported()
+        }
+        for ((aggregateKey, expectedCount) in expectedByRequirement) {
+            val (id, key) = aggregateKey
+val provenCount = countsByRequirementId[id]?.get(key) ?: 0
+            if (provenCount < expectedCount) return rawInputUnsupported()
         }
         return null
     }

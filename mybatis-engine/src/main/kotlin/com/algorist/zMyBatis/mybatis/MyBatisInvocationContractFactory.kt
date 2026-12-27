@@ -456,6 +456,7 @@ object MyBatisInvocationContractFactory {
                             if (expression[cursor] == '\\') cursor++
                             cursor++
                         }
+                        if (cursor >= expression.length) return null
                         val name = expression.substring(nameStart, cursor)
                         cursor++
                         while (cursor < expression.length && expression[cursor].isWhitespace()) cursor++
@@ -481,7 +482,7 @@ object MyBatisInvocationContractFactory {
                         name in internalNames -> return null
                         else -> roots += aliases[name] ?: return null
                     }
-                    previousSignificant = 'a'
+                    previousSignificant = if (name in ognlKeywords) 'k' else 'a'
                 }
                 else -> {
                     previousSignificant = char
@@ -767,7 +768,7 @@ object MyBatisInvocationContractFactory {
                             bindNameToAdd = substitute(node.getAttribute("name"), variables)
                                 .takeIf(String::isNotEmpty)
                             if (bindNameToAdd != null) {
-                                branchStates.forEach { it.boundInternalNames.add(bindNameToAdd) }
+                                branchStates.forEach { it.boundInternalNames.add(bindNameToAdd); it.possiblyBoundInternalNames.add(bindNameToAdd) }
                             }
                             val effectiveValue = substitute(node.getAttribute("value"), variables).trim()
                             bindConstantValue = evaluatedConstantBindValue(effectiveValue)
@@ -802,7 +803,7 @@ object MyBatisInvocationContractFactory {
                         isConditionalBranch -> copyBranchStates(branchStates)
                         isForeach -> copyBranchStates(branchStates).apply {
                             forEach { state ->
-                                state.boundInternalNames.addAll(foreachScopedNames)
+                                state.boundInternalNames.addAll(foreachScopedNames); state.possiblyBoundInternalNames.addAll(foreachScopedNames)
                                 foreachScopedNames.forEach(state.constantBinds::remove)
                             }
                         }
@@ -994,7 +995,7 @@ object MyBatisInvocationContractFactory {
                     scan.hasUnresolvedRawOpener = true
                     if (expression.isNotEmpty()) {
                         scan.requiresCallerObject = true
-                        scan.rawUses += RawUse(expression, source, branchStates.flatMapTo(linkedSetOf()) { it.boundInternalNames })
+                        scan.rawUses += RawUse(expression, source, branchStates.flatMapTo(linkedSetOf()) { it.possiblyBoundInternalNames + it.boundInternalNames })
                         scan.objectEvidence += InputEvidence.Placeholder(
                             kind = InputKind.RAW_INTERPOLATION,
                             expression = expression,
@@ -1132,6 +1133,7 @@ object MyBatisInvocationContractFactory {
             BranchState(
                 boundInternalNames = LinkedHashSet(state.boundInternalNames),
                 constantBinds = LinkedHashMap(state.constantBinds),
+                possiblyBoundInternalNames = LinkedHashSet(state.possiblyBoundInternalNames),
             )
         }
 
@@ -1172,7 +1174,15 @@ object MyBatisInvocationContractFactory {
                         }
                     }
                 }
-                mutableListOf(BranchState(widenedBound, widenedConstants))
+                mutableListOf(
+                    BranchState(
+                        widenedBound,
+                        widenedConstants,
+                        deduped.flatMapTo(linkedSetOf()) {
+                            it.possiblyBoundInternalNames + it.boundInternalNames
+                        },
+                    ),
+                )
             }
             target.clear()
             target.addAll(compacted)
@@ -1340,6 +1350,11 @@ object MyBatisInvocationContractFactory {
         private data class BranchState(
             val boundInternalNames: MutableSet<String>,
             val constantBinds: MutableMap<String, ConstantBindValue>,
+            // Names bound in at least one branch reaching this state. Unlike
+            // boundInternalNames (definitely bound, intersected on widening),
+            // this union is preserved across compaction so raw attribution
+            // still fans out when an alias may be shadowed in some branch.
+            val possiblyBoundInternalNames: MutableSet<String> = linkedSetOf(),
         )
 
         private data class ProjectedBranchState(
