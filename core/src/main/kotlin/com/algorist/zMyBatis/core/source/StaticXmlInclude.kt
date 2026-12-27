@@ -9,8 +9,6 @@ object StaticXmlInclude {
     private const val PROPERTY_START = "$" + "{"
     private const val ENABLE_DEFAULT_VALUE = "org.apache.ibatis.parsing.PropertyParser.enable-default-value"
     private const val DEFAULT_VALUE_SEPARATOR = "org.apache.ibatis.parsing.PropertyParser.default-value-separator"
-    private val propertyName = Regex("[A-Za-z_][A-Za-z0-9_.-]*")
-    private val fragmentName = Regex("[A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z_][A-Za-z0-9_-]*)*")
 
     fun hasProperty(value: String): Boolean = PROPERTY_START in value
 
@@ -46,7 +44,7 @@ object StaticXmlInclude {
                 // Preserve the declaration even if its value is not a selector identifier.
                 name == ENABLE_DEFAULT_VALUE || name == DEFAULT_VALUE_SEPARATOR -> raw
                 hasProperty(raw) -> propertyKey(raw)?.let(inherited::get)
-                else -> raw.takeIf(fragmentName::matches)
+                else -> raw.takeIf(::isFragmentName)
             }
             if (value == null) child.remove(name) else child[name] = value
         }
@@ -70,8 +68,36 @@ object StaticXmlInclude {
         }
     }
 
+    // Iterative identifier checks: a repeated-group regex overflows the
+    // stack on long dotted literal values instead of failing closed.
+    private fun isPropertyName(value: String): Boolean {
+        if (value.isEmpty() || !(value[0].isAsciiLetter() || value[0] == '_')) return false
+        return value.all { it.isAsciiLetterOrDigit() || it == '_' || it == '.' || it == '-' }
+    }
+
+    private fun isFragmentName(value: String): Boolean {
+        if (value.isEmpty()) return false
+        var segmentStart = true
+        for (char in value) {
+            when {
+                segmentStart -> {
+                    if (!(char.isAsciiLetter() || char == '_')) return false
+                    segmentStart = false
+                }
+                char == '.' -> segmentStart = true
+                char.isAsciiLetterOrDigit() || char == '_' || char == '-' -> Unit
+                else -> return false
+            }
+        }
+        return !segmentStart
+    }
+
+    private fun Char.isAsciiLetter(): Boolean = this in 'A'..'Z' || this in 'a'..'z'
+
+    private fun Char.isAsciiLetterOrDigit(): Boolean = isAsciiLetter() || this in '0'..'9'
+
     private fun propertyKey(value: String): String? =
         value.takeIf { it.startsWith(PROPERTY_START) && it.endsWith('}') }
             ?.substring(PROPERTY_START.length, value.length - 1)
-            ?.takeIf(propertyName::matches)
+            ?.takeIf(::isPropertyName)
 }

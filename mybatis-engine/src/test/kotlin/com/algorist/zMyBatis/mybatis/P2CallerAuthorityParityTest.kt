@@ -1598,12 +1598,36 @@ class P2CallerAuthorityParityTest {
             ),
         )
         val malformedContract = MyBatisInvocationContractFactory.build(malformedFixture.source)
+        assertEquals(2, malformedContract.requirements.size)
         assertEquals(
             malformedContract.requirements.map { it.id },
             malformedContract.requirements
                 .filter { InputUsageKind.RAW_INTERPOLATION in it.usageKinds }
                 .map { it.id },
         )
+
+        // The XML capture path never closes the raw token; preparation must
+        // still fail closed typed rather than execute or throw.
+        val malformedXmlSource = xmlSource(
+            body = "<select id=\"find\">SELECT ${rawOpen}['a\\} FROM t</select>",
+            mapperParameters = listOf(
+                parameter(0, "prefix", "java.lang.String", "prefix"),
+                parameter(1, "suffix", "java.lang.String", "suffix"),
+            ),
+        )
+        val malformedXmlContract = MyBatisInvocationContractFactory.build(malformedXmlSource)
+        assertEquals(2, malformedXmlContract.requirements.size)
+        val malformedXmlResult = XmlMapperPreparationEngine.prepare(
+            request(
+                malformedXmlSource,
+                malformedXmlContract,
+                environment(
+                    malformedXmlContract,
+                    malformedXmlContract.requirements.map { it.id to InputValue.Text("col") },
+                ),
+            ),
+        )
+        assertTrue(malformedXmlResult is PreparationResult.Failed)
     }
 
     @Test
