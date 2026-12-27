@@ -1588,14 +1588,16 @@ class P2CallerAuthorityParityTest {
         )
 
         // Unterminated indexed quoted name fails closed instead of throwing.
-        val malformedSource = xmlSource(
-            body = "<select id=\"find\">SELECT ${rawOpen}['a\\} FROM t</select>",
-            mapperParameters = listOf(
+        // The annotation path captures the raw token with a regex, so the
+        // expression reaching rawExpressionRoots is exactly "['a\\".
+        val malformedFixture = javaFixture(
+            sql = "SELECT ${rawOpen}['a\\} FROM t",
+            parameters = listOf(
                 parameter(0, "prefix", "java.lang.String", "prefix"),
                 parameter(1, "suffix", "java.lang.String", "suffix"),
             ),
         )
-        val malformedContract = MyBatisInvocationContractFactory.build(malformedSource)
+        val malformedContract = MyBatisInvocationContractFactory.build(malformedFixture.source)
         assertEquals(
             malformedContract.requirements.map { it.id },
             malformedContract.requirements
