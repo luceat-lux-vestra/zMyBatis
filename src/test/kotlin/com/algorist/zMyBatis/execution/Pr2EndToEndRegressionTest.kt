@@ -673,6 +673,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find"><trim><bind name="left" value="'ZEBRA'"/></trim>SELECT 1 <if test="left > 'ALPHA'">WHERE 1 = 1</if></select>""",
             """<select id="find">SELECT 1 <foreach collection="_parameter" item="entry"><if test="entry > right">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <foreach collection="args" item="entry"><if test="entry > right">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <foreach collection="statuses" item="a"><foreach collection="statuses" item="b"><if test="a > b">AND 1 = 1</if></foreach></foreach></select>""",
+            """<select id="find"><bind name="statuses" value="{left, right}"/><bind name="aliasStatuses" value="statuses"/>SELECT 1 <foreach collection="aliasStatuses" item="a"><if test="a > right">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <if test="statuses[0] > right">WHERE 1 = 1</if></select>""",
+            """<select id="find"><if test="limit > 5"><bind name="statuses" value="{left, right}"/></if>SELECT 1 <foreach collection="statuses" item="a"><if test="a > right">AND 1 = 1</if></foreach></select>""",
         ).forEach { body ->
             val src = xmlSource(body = body, parameters = listOf(leftEnum, rightEnum, limitParam))
             val contract = MyBatisInvocationContractFactory.build(src)
@@ -691,9 +695,23 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             assertEquals("mybatis-enum-relational-comparison-unsupported", res.failure.code)
         }
 
-        // Unconditional non-enum <bind> shadowing an enum parameter name restores string relational comparison
+        // Unconditional non-enum <bind> shadowing (scalar and collection) and non-enum param-map property
+        // lookups remain allowed
         val shadowedSrc = xmlSource(
-            body = """<select id="find"><bind name="left" value="'ZEBRA'"/>SELECT 1 <if test="left > 'ALPHA'">WHERE status = #{right}</if></select>""",
+            body = """
+                <select id="find">
+                    <bind name="left" value="'ZEBRA'"/>
+                    <bind name="args" value="_parameter"/>
+                    <bind name="statuses" value="{right}"/>
+                    <bind name="statuses" value="{'ZEBRA', 'ALPHA'}"/>
+                    SELECT 1
+                    <if test="left > 'ALPHA' and args['limit'] > 5">
+                        <foreach collection="statuses" item="s">
+                            <if test="s > 'BETA'">WHERE status = #{right}</if>
+                        </foreach>
+                    </if>
+                </select>
+            """.trimIndent(),
             parameters = listOf(leftEnum, rightEnum, limitParam),
         )
         val shadowedContract = MyBatisInvocationContractFactory.build(shadowedSrc)

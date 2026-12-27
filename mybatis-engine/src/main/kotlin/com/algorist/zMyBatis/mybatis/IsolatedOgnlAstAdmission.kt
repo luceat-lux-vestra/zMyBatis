@@ -88,16 +88,21 @@ internal object IsolatedOgnlAstAdmission {
 
     data class EnumTrackingState(
         val enumIdentifiers: Set<String> = emptySet(),
+        val enumCollectionAliases: Set<String> = emptySet(),
         val paramMapAliases: Set<String> = emptySet(),
         val paramMapEnumProperties: Set<String> = emptySet(),
         val singleDirectEnum: Boolean = false,
         val nonEnumBindNames: Set<String> = emptySet(),
     ) {
         val hasEnums: Boolean
-            get() = singleDirectEnum || enumIdentifiers.isNotEmpty() || paramMapEnumProperties.isNotEmpty()
+            get() = singleDirectEnum ||
+                enumIdentifiers.isNotEmpty() ||
+                enumCollectionAliases.isNotEmpty() ||
+                paramMapEnumProperties.isNotEmpty()
 
         fun join(other: EnumTrackingState): EnumTrackingState = EnumTrackingState(
             enumIdentifiers = enumIdentifiers + other.enumIdentifiers,
+            enumCollectionAliases = enumCollectionAliases + other.enumCollectionAliases,
             paramMapAliases = paramMapAliases + other.paramMapAliases,
             paramMapEnumProperties = paramMapEnumProperties + other.paramMapEnumProperties,
             singleDirectEnum = singleDirectEnum || other.singleDirectEnum,
@@ -108,8 +113,10 @@ internal object IsolatedOgnlAstAdmission {
             name: String,
             mayEvaluateToEnum: Boolean,
             mayEvaluateToParamMap: Boolean,
+            mayYieldEnumElements: Boolean = false,
         ): EnumTrackingState = EnumTrackingState(
             enumIdentifiers = if (mayEvaluateToEnum) enumIdentifiers + name else enumIdentifiers - name,
+            enumCollectionAliases = if (mayYieldEnumElements) enumCollectionAliases + name else enumCollectionAliases - name,
             paramMapAliases = if (mayEvaluateToParamMap) paramMapAliases + name else paramMapAliases - name,
             paramMapEnumProperties = paramMapEnumProperties,
             singleDirectEnum = singleDirectEnum,
@@ -292,9 +299,14 @@ internal object IsolatedOgnlAstAdmission {
                 } else {
                     val first = StaticOgnlAstParser.child(node, 0)
                     val second = StaticOgnlAstParser.child(node, 1)
-                    mayEvaluateToParamMapNode(first, state, depth + 1) &&
+                    if (mayEvaluateToParamMapNode(first, state, depth + 1)) {
                         second.javaClass.simpleName == "ASTProperty" &&
-                        constantStringChild(second)?.let { it in state.paramMapEnumProperties } == true
+                            constantStringChild(second)?.let { it in state.paramMapEnumProperties } == true
+                    } else {
+                        mayCollectionYieldEnumNode(first, state, depth + 1) &&
+                            second.javaClass.simpleName == "ASTProperty" &&
+                            StaticOgnlAstParser.isIndexedAccess(second)
+                    }
                 }
             }
             "ASTTest" -> {
@@ -346,6 +358,13 @@ internal object IsolatedOgnlAstAdmission {
             return true
         }
         return when (node.javaClass.simpleName) {
+            "ASTProperty" -> {
+                if (StaticOgnlAstParser.isIndexedAccess(node) || StaticOgnlAstParser.childCount(node) != 1) {
+                    false
+                } else {
+                    constantStringChild(node)?.let { it in state.enumCollectionAliases } == true
+                }
+            }
             "ASTList" -> {
                 val count = StaticOgnlAstParser.childCount(node)
                 (0 until count).any { idx ->

@@ -475,6 +475,7 @@ internal object DynamicOgnlSafetyAdmission {
                                 name = name,
                                 mayEvaluateToEnum = classification.mayEvaluateToEnum,
                                 mayEvaluateToParamMap = classification.mayEvaluateToParamMap,
+                                mayYieldEnumElements = classification.mayYieldEnumElements,
                             ),
                         )
                     }
