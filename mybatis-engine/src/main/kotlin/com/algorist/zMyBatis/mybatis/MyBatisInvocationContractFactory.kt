@@ -445,6 +445,12 @@ object MyBatisInvocationContractFactory {
                     // as prefix['suffix'] is handled by the string skip above.
                     var cursor = index + 1
                     while (cursor < expression.length && expression[cursor].isWhitespace()) cursor++
+                    var openParens = 0
+                    while (expression.getOrNull(cursor) == '(') {
+                        openParens++
+                        cursor++
+                        while (cursor < expression.length && expression[cursor].isWhitespace()) cursor++
+                    }
                     val quote = expression.getOrNull(cursor)
                     if (quote != '\'' && quote != '"') {
                         previousSignificant = char
@@ -460,6 +466,11 @@ object MyBatisInvocationContractFactory {
                         val name = expression.substring(nameStart, cursor)
                         cursor++
                         while (cursor < expression.length && expression[cursor].isWhitespace()) cursor++
+                        repeat(openParens) {
+                            if (expression.getOrNull(cursor) != ')') return null
+                            cursor++
+                            while (cursor < expression.length && expression[cursor].isWhitespace()) cursor++
+                        }
                         if (expression.getOrNull(cursor) != ']') return null
                         if (name in internalNames) return null
                         roots += aliases[name] ?: return null

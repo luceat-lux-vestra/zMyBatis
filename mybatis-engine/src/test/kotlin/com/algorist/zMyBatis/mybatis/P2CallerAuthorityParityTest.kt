@@ -1487,7 +1487,7 @@ class P2CallerAuthorityParityTest {
         val keywordSource = xmlSource(
             body = """
                 <select id="find">
-                    SELECT ${rawOpen}prefix or ['suffix']} FROM t
+                    SELECT ${rawOpen}prefix or [('suffix')]} FROM t
                 </select>
             """.trimIndent(),
             mapperParameters = listOf(
@@ -1633,8 +1633,9 @@ class P2CallerAuthorityParityTest {
                 ),
             ),
         )
-        assertTrue(
-            normalizeSql(malformedXmlExec.sqlWithPlaceholders).contains("['a"),
+        assertEquals(
+            "SELECT ${rawOpen}['a\\} FROM t",
+            normalizeSql(malformedXmlExec.sqlWithPlaceholders),
         )
         assertTrue(malformedXmlExec.rawInterpolations.isEmpty())
     }
