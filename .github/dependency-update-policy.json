@@ -39,17 +39,18 @@
         ".github/workflows/java-lts.yml",
         "build.gradle.kts",
         "core/build.gradle.kts",
+        "mybatis-sandbox-agent/build.gradle.kts",
         "mybatis-engine/build.gradle.kts",
         "samples/manual-release-validation/pom.xml",
         "samples/manual-release-validation/scripts/fixture.sh"
       ],
       "strategy": "CHANNEL",
-      "authority": "https://api.adoptium.net/v3/info/available_releases",
-      "mechanism": "Official fail-closed Adoptium LTS resolver once per run; Build and trusted main/manual callers forward the same required output to reusable E2E. setup-java refreshes the current patch. Gradle and Maven compile using the selected JVM; both E2E paths reject a candidate Java major mismatch. Local macOS fixture resolves the same official LTS major and checksums the latest GA JDK archive, verifies runtime version, and scopes JAVA_HOME to Maven.",
+      "authority": "https://api.azul.com/metadata/v1/zulu/packages/?support_term=lts&release_status=ga&availability_types=CA&java_package_type=jdk&os=linux&arch=x86&archive_type=tar.gz&javafx_bundled=false&latest=true&page_size=100",
+      "mechanism": "Official fail-closed Azul Zulu LTS resolver once per run; Build and trusted main/manual callers forward the same required output to reusable E2E. setup-java refreshes the current patch. Gradle and Maven compile using the selected JVM; both E2E paths reject a candidate Java major mismatch. Local macOS fixture resolves the same official LTS major and checksums the latest GA Zulu JDK archive, verifies runtime version, and scopes JAVA_HOME to Maven.",
       "owner": "luceat-lux-vestra/zMyBatis#562",
       "validation": "Applicable Merge Gate, both current-stable IDE hosts for platform changes, graph, full Qodana and release provenance as required.",
       "provenance": {
-        "resolver": "adoptium-lts/v1",
+        "resolver": "azul-lts/v1",
         "resolver_path": ".github/workflows/java-lts.yml"
       }
     },

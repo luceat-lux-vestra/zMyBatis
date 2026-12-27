@@ -335,16 +335,15 @@ class XmlBooleanIfRuntimePreparationTest {
 
     @Test
     fun reflectionWrappedFatalAndCancellationFailuresPreserveOriginalIdentity() {
-        val guard = XmlMapperPreparationEngine::class.java.getDeclaredMethod("rethrowFatal", Throwable::class.java).apply { isAccessible = true }
         for (failure in listOf(AssertionError("fatal"), LinkageError("fatal"), CancellationException("cancelled"))) {
             try {
-                guard.invoke(XmlMapperPreparationEngine, InvocationTargetException(RuntimeException("wrapped", failure)))
+                IsolatedMyBatisSandbox.rethrowFatal(InvocationTargetException(RuntimeException("wrapped", failure)))
                 throw AssertionError("failure was swallowed")
-            } catch (wrapped: InvocationTargetException) {
-                assertSame(failure, wrapped.targetException)
+            } catch (thrown: Throwable) {
+                assertSame(failure, thrown)
             }
         }
-        guard.invoke(XmlMapperPreparationEngine, InvocationTargetException(IllegalArgumentException("ordinary")))
+        IsolatedMyBatisSandbox.rethrowFatal(InvocationTargetException(IllegalArgumentException("ordinary")))
     }
 
     @Test

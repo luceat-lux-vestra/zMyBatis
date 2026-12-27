@@ -4,15 +4,17 @@ import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import java.util.ArrayDeque
 import org.apache.ibatis.builder.xml.XMLMapperEntityResolver
+import org.apache.ibatis.parsing.GenericTokenParser
 import org.apache.ibatis.parsing.XNode
 import org.apache.ibatis.parsing.XPathParser
+import org.w3c.dom.Node
 
 /**
- * Safety-only OGNL preflight for P2.
+ * Defense Layer 1 OGNL preflight.
  *
- * Standard MyBatis expression semantics are not reimplemented here. The scanner only extracts
- * runtime OGNL expressions and delegates capability/resource inspection to the isolated shaded OGNL
- * parser. Caller-property existence and standard AST node shapes are intentionally not admitted here.
+ * Walks all DOM mixed-content text and CDATA nodes (never relying on `XNode.getStringBody()`,
+ * which stops at the first text/CDATA child) and extracts `${...}` via stock MyBatis'
+ * [GenericTokenParser] so `\}` escaping matches MyBatis 3.6.0 exactly.
  */
 internal object DynamicOgnlSafetyAdmission {
     private const val UNSUPPORTED = "mybatis-ognl-runtime-capability-unsupported"
@@ -23,7 +25,7 @@ internal object DynamicOgnlSafetyAdmission {
     private const val MAX_XML_LENGTH = 2 * 1024 * 1024
     private const val MAX_DYNAMIC_NODES = 65_536
     private const val MAX_DYNAMIC_DEPTH = 128
-    private val rawExpression = Regex("""\$\{([^}]*)}""")
+    private val rawOpen = String(charArrayOf('$', '{'))
     private val reservedBindNames = setOf("_parameter", "_databaseId")
 
     fun failureForScript(
@@ -46,6 +48,22 @@ internal object DynamicOgnlSafetyAdmission {
     ): PreparationFailure? =
         inspectExpressions(expressions, databaseIdAvailable)
 
+    /**
+     * Extracts `${...}` expressions from raw text using stock MyBatis [GenericTokenParser],
+     * matching `TextSqlNode`'s `\}` escape semantics.
+     */
+    fun extractRawExpressions(text: String): List<String> {
+        if (rawOpen !in text) return emptyList()
+        val extracted = mutableListOf<String>()
+        GenericTokenParser(rawOpen, "}") { content ->
+            val trimmed = content.trim()
+            if (trimmed.isNotEmpty()) {
+                extracted += trimmed
+            }
+            ""
+        }.parse(text)
+        return extracted
+    }
 
     private fun inspectDocuments(
         contents: List<String>,
@@ -93,12 +111,21 @@ internal object DynamicOgnlSafetyAdmission {
                     }
                 }
 
-                val body = node.stringBody
-                if (!body.isNullOrEmpty()) {
-                    rawExpression.findAll(body)
-                        .map { it.groupValues[1].trim() }
-                        .filter(String::isNotEmpty)
-                        .forEach(expressions::add)
+                // Walk every DOM child text/CDATA node directly (XMLScriptBuilder.parseDynamicTags
+                // visits all TEXT_NODE and CDATA_SECTION_NODE children, whereas XNode.getStringBody()
+                // stops at the first one).
+                val domChildren = node.node.childNodes
+                for (index in 0 until domChildren.length) {
+                    val domChild = domChildren.item(index)
+                    if (
+                        domChild.nodeType == Node.TEXT_NODE ||
+                        domChild.nodeType == Node.CDATA_SECTION_NODE
+                    ) {
+                        val text = domChild.nodeValue
+                        if (!text.isNullOrEmpty()) {
+                            expressions += extractRawExpressions(text)
+                        }
+                    }
                 }
 
                 val children = node.children
@@ -115,13 +142,14 @@ internal object DynamicOgnlSafetyAdmission {
         expressions: List<String>,
         databaseIdAvailable: Boolean,
     ): PreparationFailure? {
-        if (!databaseIdAvailable && expressions.any(::referencesDatabaseId)) {
+        val distinct = expressions.distinct()
+        if (!databaseIdAvailable && distinct.any(::referencesDatabaseId)) {
             return PreparationFailure(
                 PreparationFailureKind.UNSUPPORTED_SEMANTIC,
                 DATABASE_ID_AUTHORITY_UNAVAILABLE,
             )
         }
-        return when (val result = IsolatedOgnlAstAdmission.inspectCapabilities(expressions.distinct())) {
+        return when (val result = IsolatedOgnlAstAdmission.inspectCapabilities(distinct)) {
             IsolatedOgnlAstAdmission.Result.Admitted -> null
             is IsolatedOgnlAstAdmission.Result.Unsupported -> unsupported(result.nodeType)
             is IsolatedOgnlAstAdmission.Result.Malformed -> PreparationFailure(
@@ -151,40 +179,8 @@ internal object DynamicOgnlSafetyAdmission {
             }
 
     private fun referencesDatabaseId(expression: String): Boolean {
-        var index = 0
-        var quote: Char? = null
-        var escaped = false
-        while (index < expression.length) {
-            val character = expression[index]
-            if (quote != null) {
-                when {
-                    escaped -> escaped = false
-                    character == '\\' -> escaped = true
-                    character == quote -> quote = null
-                }
-                index++
-                continue
-            }
-            if (character == '\'' || character == '"') {
-                quote = character
-                index++
-                continue
-            }
-            if (character == '_' || character.isLetter()) {
-                val start = index
-                index++
-                while (
-                    index < expression.length &&
-                    (expression[index] == '_' || expression[index].isLetterOrDigit())
-                ) {
-                    index++
-                }
-                if (expression.substring(start, index) == "_databaseId") return true
-                continue
-            }
-            index++
-        }
-        return false
+        val roots = StaticOgnlAstParser.extractRootIdentifiers(expression) ?: return false
+        return "_databaseId" in roots
     }
 
     private fun unsupported(capability: String): PreparationFailure = PreparationFailure(
