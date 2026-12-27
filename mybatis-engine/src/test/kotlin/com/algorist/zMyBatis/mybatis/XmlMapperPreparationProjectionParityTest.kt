@@ -404,6 +404,16 @@ class XmlMapperPreparationProjectionParityTest {
         }
     }
 
+    @Test
+    fun longDottedParameterTypeFailsClosedWithoutRegexStackOverflow() {
+        val longIdentifier = "a.".repeat(2500) + "Dto"
+        assertFalse(XmlMapperPreparationProjection.isNormalizableDtoParameterType(longIdentifier))
+        assertTrue(XmlMapperPreparationProjection.isNormalizableDtoParameterType("com.acme.Order\$Item"))
+        assertFalse(XmlMapperPreparationProjection.isNormalizableDtoParameterType("com..acme.Order"))
+        assertFalse(XmlMapperPreparationProjection.isNormalizableDtoParameterType("com.acme."))
+        assertFalse(XmlMapperPreparationProjection.isNormalizableDtoParameterType("a\$b.Order"))
+    }
+
     private fun resourceFixture(
         rootResource: String,
         namespace: String,

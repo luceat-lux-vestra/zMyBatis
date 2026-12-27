@@ -807,6 +807,53 @@ class PreparedPlanSqlMaterializerTest {
                 ),
             ).executionSql,
         )
+
+        // Oracle stripTrailingZeros() int-scale overflow (100E+2147483647) must fail closed without ArithmeticException
+        val oracleScaleOverflow = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("100E+2147483647")),
+            "java.math.BigDecimal",
+            null,
+            "org.apache.ibatis.type.BigDecimalTypeHandler",
+        )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ? FROM dual", listOf(oracleScaleOverflow), "Oracle", SqlDialect.ORACLE),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            "prepared-plan-sql-binding-value-unsupported",
+        )
+    }
+
+    @Test
+    fun outOfRangeInstantsFailClosedWithoutDateTimeException() {
+        val extremeInstants = listOf(Instant.MAX, Instant.MIN)
+        listOf(
+            "PostgreSQL" to SqlDialect.POSTGRESQL,
+            "Oracle" to SqlDialect.ORACLE,
+            "Microsoft SQL Server" to SqlDialect.MSSQL,
+            "H2" to SqlDialect.H2,
+            "MySQL" to SqlDialect.MYSQL,
+        ).forEach { (dbId, dialect) ->
+            extremeInstants.forEach { instant ->
+                val b = binding(
+                    0,
+                    InputValue.InstantValue(instant),
+                    "java.time.Instant",
+                    null,
+                    "org.apache.ibatis.type.InstantTypeHandler",
+                )
+                assertFailure(
+                    NativeExecutionPlanMaterializer.materialize(
+                        plan("SELECT ?", listOf(b), dbId, dialect),
+                        acceptAllValidator,
+                    ),
+                    PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                    "prepared-plan-sql-binding-value-unsupported",
+                )
+            }
+        }
     }
 
     @Test

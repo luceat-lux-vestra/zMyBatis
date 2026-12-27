@@ -634,6 +634,47 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val rawRes = XmlMapperPreparationEngine.prepare(rawReq)
         assertTrue(rawRes is PreparationResult.Failed)
         assertEquals("mybatis-enum-raw-to-string-unsupported", (rawRes as PreparationResult.Failed).failure.code)
+
+        // Non-raw OGNL string coercion ('prefix_' + status) on a custom-toString() enum must fail closed
+        // (direct, via alias, via map entry, and via foreach) because enum-name transport diverges from toString()
+        listOf(
+            """<select id="find"><bind name="label" value="'prefix_' + status"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="s" value="status"/><bind name="label" value="'prefix_' + s"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="m" value="#{'k': status}"/><bind name="label" value="'prefix_' + m.k"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <foreach collection="{status}" item="s"><bind name="label" value="'prefix_' + s"/><if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></foreach></select>""",
+        ).forEach { body ->
+            val src = xmlSource(body = body, parameters = listOf(customEnumParam))
+            val contract = MyBatisInvocationContractFactory.build(src)
+            val env = environment(contract, listOf(contract.requirements.single().id to InputValue.Text("OPEN")))
+            val req = (
+                MyBatisPreparationRequest.create(src, contract, env, pgTarget.effectiveDatabaseId)
+                    as PreparationRequestResult.Ready
+                ).request
+            val res = XmlMapperPreparationEngine.prepare(req)
+            assertTrue("Expected custom-toString enum coercion to fail closed for $body, got $res", res is PreparationResult.Failed)
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (res as PreparationResult.Failed).failure.kind)
+            assertEquals("mybatis-enum-string-coercion-unsupported", res.failure.code)
+        }
+
+        // Default-toString() enum string concatenation remains supported
+        val defaultEnumParam = JavaMethodParameterMetadata(
+            index = 0,
+            sourceName = "status",
+            typeIdentity = JavaTypeIdentity("com.acme.DefaultStatus"),
+            myBatisParamAlias = "status",
+            enumMetadata = JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = false),
+        )
+        val defaultConcatSrc = xmlSource(
+            body = """<select id="find"><bind name="label" value="'prefix_' + status"/>SELECT 1 <if test="label == 'prefix_OPEN'">WHERE status = #{status}</if></select>""",
+            parameters = listOf(defaultEnumParam),
+        )
+        val defaultConcatContract = MyBatisInvocationContractFactory.build(defaultConcatSrc)
+        val defaultConcatEnv = environment(
+            defaultConcatContract,
+            listOf(defaultConcatContract.requirements.single().id to InputValue.Text("OPEN")),
+        )
+        val defaultConcatPrepared = prepareXml(defaultConcatSrc, defaultConcatContract, defaultConcatEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT 1 WHERE status = ?", normalize(defaultConcatPrepared.sqlWithPlaceholders))
     }
 
     fun testEnumRelationalComparisonsFailClosedWhileEqualityAndUnrelatedComparisonsSucceed() {
@@ -678,6 +719,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <if test="statuses[0] > right">WHERE 1 = 1</if></select>""",
             """<select id="find"><if test="limit > 5"><bind name="statuses" value="{left, right}"/></if>SELECT 1 <foreach collection="statuses" item="a"><if test="a > right">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <if test="statuses.first > statuses.second">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="m" value="#{'length': left}"/><bind name="n" value="#{'length': right}"/>SELECT 1 <if test="m.length &lt; n.length">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="statuses" value="#{'size': left}"/>SELECT 1 <if test="statuses['size'] > right">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="nested" value="#{'inner': #{'x': left}}"/>SELECT 1 <if test="nested.inner.x > right">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <foreach collection="statuses.values" item="v"><if test="v > right">AND 1 = 1</if></foreach></select>""",
@@ -880,6 +922,49 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue("Expected unapproved caller raw interpolation after </trim> to fail closed, got $trimScopeRes", trimScopeRes is PreparationResult.Failed)
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (trimScopeRes as PreparationResult.Failed).failure.kind)
         assertEquals("xml-preparation-raw-input-unsupported", trimScopeRes.failure.code)
+
+        // 4. Unproven equality/inequality between distinct DTOs fails closed, while same-reference alias
+        //    and null comparisons remain admitted
+        listOf(
+            """<select id="find">SELECT 1 <if test="left != right">WHERE id = #{left.id}</if></select>""",
+            """<select id="find">SELECT 1 <if test="left == right">WHERE id = #{left.id}</if></select>""",
+        ).forEach { body ->
+            val dtoEqSrc = xmlSource(
+                body = body,
+                parameters = listOf(
+                    parameter(0, "left", "com.acme.ItemDto", "left"),
+                    parameter(1, "right", "com.acme.ItemDto", "right"),
+                ),
+            )
+            val dtoEqContract = MyBatisInvocationContractFactory.build(dtoEqSrc)
+            val dtoEqEnv = environment(
+                dtoEqContract,
+                listOf(
+                    dtoEqContract.requirements[0].id to InputValue.ObjectValue(mapOf("id" to InputValue.IntegerValue(BigInteger.ONE))),
+                    dtoEqContract.requirements[1].id to InputValue.ObjectValue(mapOf("id" to InputValue.IntegerValue(BigInteger.ONE))),
+                ),
+            )
+            val dtoEqReq = (
+                MyBatisPreparationRequest.create(dtoEqSrc, dtoEqContract, dtoEqEnv, pgTarget.effectiveDatabaseId)
+                    as PreparationRequestResult.Ready
+                ).request
+            val dtoEqRes = XmlMapperPreparationEngine.prepare(dtoEqReq)
+            assertTrue("Expected unproven DTO equality to fail closed for $body, got $dtoEqRes", dtoEqRes is PreparationResult.Failed)
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (dtoEqRes as PreparationResult.Failed).failure.kind)
+            assertEquals("mybatis-dto-equality-unsupported", dtoEqRes.failure.code)
+        }
+
+        val dtoSelfAndNullSrc = xmlSource(
+            body = """<select id="find">SELECT 1 <if test="left != null and left == param1">WHERE id = #{left.id}</if></select>""",
+            parameters = listOf(parameter(0, "left", "com.acme.ItemDto", "left")),
+        )
+        val dtoSelfContract = MyBatisInvocationContractFactory.build(dtoSelfAndNullSrc)
+        val dtoSelfEnv = environment(
+            dtoSelfContract,
+            listOf(dtoSelfContract.requirements.single().id to InputValue.ObjectValue(mapOf("id" to InputValue.IntegerValue(BigInteger.ONE)))),
+        )
+        val dtoSelfPrepared = prepareXml(dtoSelfAndNullSrc, dtoSelfContract, dtoSelfEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT 1 WHERE id = ?", normalize(dtoSelfPrepared.sqlWithPlaceholders))
     }
 
     private fun xmlSource(

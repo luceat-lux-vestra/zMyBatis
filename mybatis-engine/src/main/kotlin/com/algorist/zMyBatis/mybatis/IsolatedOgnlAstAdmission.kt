@@ -57,6 +57,7 @@ internal object IsolatedOgnlAstAdmission {
     )
 
     internal const val ENUM_KEYED_MAP_NODE = "EnumKeyedMap[ASTMap]"
+    internal const val ENUM_STRING_COERCION_NODE_PREFIX = "EnumStringCoercion["
 
     private val relationalComparisonNodeTypes = setOf(
         "ASTLess",
@@ -65,10 +66,25 @@ internal object IsolatedOgnlAstAdmission {
         "ASTGreaterEq",
     )
 
+    private val stringCoercionNodeTypes = setOf(
+        "ASTAdd",
+        "ASTSubtract",
+        "ASTMultiply",
+        "ASTDivide",
+        "ASTRemainder",
+        "ASTNegate",
+        "ASTBitOr",
+        "ASTBitAnd",
+        "ASTXor",
+        "ASTBitNegate",
+        "ASTShiftLeft",
+        "ASTShiftRight",
+        "ASTUnsignedShiftRight",
+    )
+
     private val collectionMetadataProperties = setOf(
         "size",
         "isEmpty",
-        "length",
     )
 
     private val mapKeyViewProperties = setOf(
@@ -174,13 +190,15 @@ internal object IsolatedOgnlAstAdmission {
     fun inspectEnumRelationalComparisons(
         expressions: List<String>,
         state: EnumTrackingState,
+        customToStringState: EnumTrackingState = EnumTrackingState(),
     ): Result {
-        if (!state.hasEnums || expressions.isEmpty()) return Result.Admitted
+        if (!state.hasEnums && !customToStringState.hasEnums) return Result.Admitted
+        if (expressions.isEmpty()) return Result.Admitted
         return StaticOgnlAstParser.parseAndInspect(
             expressions = expressions,
             includeExpressionInFailure = false,
         ) { _, root ->
-            inspectEnumRelationalTree(root, state)
+            inspectEnumRelationalTree(root, state, customToStringState)
         }
     }
 
@@ -261,6 +279,7 @@ internal object IsolatedOgnlAstAdmission {
     private fun inspectEnumRelationalTree(
         root: Any,
         state: EnumTrackingState,
+        customToStringState: EnumTrackingState,
     ): Result {
         val pending = ArrayDeque<Pair<Any, Int>>()
         pending.addLast(root to 1)
@@ -297,6 +316,15 @@ internal object IsolatedOgnlAstAdmission {
                     evaluateEnumValue(right, state, depth = 1).mayEvaluateToEnum
                 ) {
                     return Result.Unsupported("EnumRelationalComparison[$nodeType]")
+                }
+            }
+            if (customToStringState.hasEnums && nodeType in stringCoercionNodeTypes && count >= 1) {
+                val coercesCustomEnum = (0 until count).any { idx ->
+                    evaluateEnumValue(StaticOgnlAstParser.child(node, idx), customToStringState, depth = 1)
+                        .mayEvaluateToEnum
+                }
+                if (coercesCustomEnum) {
+                    return Result.Unsupported("$ENUM_STRING_COERCION_NODE_PREFIX$nodeType]")
                 }
             }
 
@@ -408,8 +436,9 @@ internal object IsolatedOgnlAstAdmission {
         }
 
         if (receiver.mayBeEnumContainer) {
-            // Matches OGNL MapPropertyAccessor / ListPropertyAccessor / ArrayPropertyAccessor:
-            // non-indexed dot access to size/isEmpty/length returns numeric/boolean metadata;
+            // Matches OGNL MapPropertyAccessor / ListPropertyAccessor:
+            // non-indexed dot access to size/isEmpty returns numeric/boolean metadata (whereas
+            // `length` is an ordinary map key on MapPropertyAccessor and must keep enum tracking);
             // non-indexed keys/keySet yields non-enum keys (maps with enum-tainted keys are
             // refused fail-closed at ASTMap construction); non-indexed values yields a collection
             // of map values; any other dot key or indexed access (including map['size']) retrieves

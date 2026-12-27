@@ -27,6 +27,8 @@ internal object DynamicOgnlSafetyAdmission {
         "mybatis-enum-relational-comparison-unsupported"
     private const val ENUM_MAP_KEY_UNSUPPORTED =
         "mybatis-enum-map-key-unsupported"
+    private const val ENUM_STRING_COERCION_UNSUPPORTED =
+        "mybatis-enum-string-coercion-unsupported"
     private const val MALFORMED = "mybatis-ognl-expression-malformed"
     private const val SCRIPT_MALFORMED = "mybatis-dynamic-script-malformed"
     private const val INVARIANT = "mybatis-ognl-safety-invariant"
@@ -42,6 +44,8 @@ internal object DynamicOgnlSafetyAdmission {
         val enumRootIdentifiers: Set<String> = emptySet(),
         val singleDirectEnum: Boolean = false,
         val hasParameterMap: Boolean = false,
+        val customToStringEnumRootIdentifiers: Set<String> = emptySet(),
+        val singleDirectCustomToStringEnum: Boolean = false,
     ) {
         val hasEnums: Boolean
             get() = singleDirectEnum || enumRootIdentifiers.isNotEmpty()
@@ -55,36 +59,64 @@ internal object DynamicOgnlSafetyAdmission {
                 nonEnumBindNames = emptySet(),
             )
 
+        internal fun initialCustomToStringTrackingState(): IsolatedOgnlAstAdmission.EnumTrackingState =
+            if (!singleDirectCustomToStringEnum && customToStringEnumRootIdentifiers.isEmpty()) {
+                IsolatedOgnlAstAdmission.EnumTrackingState()
+            } else {
+                IsolatedOgnlAstAdmission.EnumTrackingState(
+                    enumIdentifiers = customToStringEnumRootIdentifiers,
+                    paramMapAliases = if (hasParameterMap) setOf("_parameter") else emptySet(),
+                    paramMapEnumProperties = if (hasParameterMap) customToStringEnumRootIdentifiers else emptySet(),
+                    singleDirectEnum = singleDirectCustomToStringEnum,
+                    nonEnumBindNames = emptySet(),
+                )
+            }
+
         companion object {
             val NONE = EnumRelationalContext()
 
             fun fromRequest(request: MyBatisPreparationRequest): EnumRelationalContext {
                 val requirements = request.parameterContract.requirements
-                val enumRequirementIds = requirements
+                val enumRequirements = requirements.filter { it.expectedType.scalarType == InputScalarType.ENUM }
+                if (enumRequirements.isEmpty()) return NONE
+
+                val enumRequirementIds = enumRequirements.mapTo(HashSet()) { it.id }
+                val customToStringRequirementIds = enumRequirements
                     .asSequence()
-                    .filter { it.expectedType.scalarType == InputScalarType.ENUM }
-                    .map { it.id }
-                    .toSet()
-                if (enumRequirementIds.isEmpty()) return NONE
+                    .filter { it.expectedType.enumOverridesToString }
+                    .mapTo(HashSet()) { it.id }
 
                 val aliases = request.parameterContract.aliases
                     .asSequence()
                     .filter { it.requirementId in enumRequirementIds }
                     .map { it.name }
                     .toMutableSet()
+                val customToStringAliases = request.parameterContract.aliases
+                    .asSequence()
+                    .filter { it.requirementId in customToStringRequirementIds }
+                    .map { it.name }
+                    .toMutableSet()
 
                 val singleDirectEnum = requirements.size == 1 &&
                     requirements.single().id in enumRequirementIds &&
                     request.parameterContract.aliases.isEmpty()
+                val singleDirectCustomToStringEnum = singleDirectEnum &&
+                    requirements.single().id in customToStringRequirementIds
                 if (singleDirectEnum) {
                     aliases += "_parameter"
                     aliases += "value"
+                }
+                if (singleDirectCustomToStringEnum) {
+                    customToStringAliases += "_parameter"
+                    customToStringAliases += "value"
                 }
 
                 return EnumRelationalContext(
                     enumRootIdentifiers = aliases,
                     singleDirectEnum = singleDirectEnum,
                     hasParameterMap = !singleDirectEnum && request.parameterContract.aliases.isNotEmpty(),
+                    customToStringEnumRootIdentifiers = customToStringAliases,
+                    singleDirectCustomToStringEnum = singleDirectCustomToStringEnum,
                 )
             }
         }
@@ -218,7 +250,7 @@ internal object DynamicOgnlSafetyAdmission {
         if (enumContext.hasEnums) {
             return inspectEnumRelationalExpressions(
                 expressions = expressions.distinct(),
-                state = enumContext.initialTrackingState(),
+                state = WalkTrackingState.from(enumContext),
             )
         }
         return null
@@ -255,17 +287,27 @@ internal object DynamicOgnlSafetyAdmission {
 
     private fun inspectEnumRelationalExpressions(
         expressions: List<String>,
-        state: IsolatedOgnlAstAdmission.EnumTrackingState,
+        state: WalkTrackingState,
     ): PreparationFailure? {
-        if (!state.hasEnums || expressions.isEmpty()) return null
-        return when (val result = IsolatedOgnlAstAdmission.inspectEnumRelationalComparisons(expressions, state)) {
+        if ((!state.allEnums.hasEnums && !state.customToStringEnums.hasEnums) || expressions.isEmpty()) {
+            return null
+        }
+        return when (
+            val result = IsolatedOgnlAstAdmission.inspectEnumRelationalComparisons(
+                expressions = expressions,
+                state = state.allEnums,
+                customToStringState = state.customToStringEnums,
+            )
+        ) {
             IsolatedOgnlAstAdmission.Result.Admitted -> null
             is IsolatedOgnlAstAdmission.Result.Unsupported -> PreparationFailure(
                 PreparationFailureKind.UNSUPPORTED_SEMANTIC,
-                if (result.nodeType == IsolatedOgnlAstAdmission.ENUM_KEYED_MAP_NODE) {
-                    ENUM_MAP_KEY_UNSUPPORTED
-                } else {
-                    ENUM_RELATIONAL_COMPARISON_UNSUPPORTED
+                when {
+                    result.nodeType == IsolatedOgnlAstAdmission.ENUM_KEYED_MAP_NODE ->
+                        ENUM_MAP_KEY_UNSUPPORTED
+                    result.nodeType.startsWith(IsolatedOgnlAstAdmission.ENUM_STRING_COERCION_NODE_PREFIX) ->
+                        ENUM_STRING_COERCION_UNSUPPORTED
+                    else -> ENUM_RELATIONAL_COMPARISON_UNSUPPORTED
                 },
                 bindingProperty = result.nodeType,
             )
@@ -281,6 +323,83 @@ internal object DynamicOgnlSafetyAdmission {
             )
             is IsolatedOgnlAstAdmission.Result.UnprovenProperty ->
                 error("enum relational OGNL inspection cannot produce caller-property admission failures")
+        }
+    }
+
+    private data class WalkTrackingState(
+        val allEnums: IsolatedOgnlAstAdmission.EnumTrackingState,
+        val customToStringEnums: IsolatedOgnlAstAdmission.EnumTrackingState,
+    ) {
+        fun join(other: WalkTrackingState): WalkTrackingState = WalkTrackingState(
+            allEnums = allEnums.join(other.allEnums),
+            customToStringEnums = customToStringEnums.join(other.customToStringEnums),
+        )
+
+        fun withBind(name: String, expr: String): WalkTrackingState = WalkTrackingState(
+            allEnums = allEnums.withBinding(
+                name,
+                IsolatedOgnlAstAdmission.classifyEnumExpression(expr, allEnums),
+            ),
+            customToStringEnums = if (customToStringEnums.hasEnums) {
+                customToStringEnums.withBinding(
+                    name,
+                    IsolatedOgnlAstAdmission.classifyEnumExpression(expr, customToStringEnums),
+                )
+            } else {
+                customToStringEnums
+            },
+        )
+
+        fun withForeach(
+            collection: String,
+            indexName: String,
+            itemName: String,
+        ): WalkTrackingState = WalkTrackingState(
+            allEnums = bindForeachState(allEnums, collection, indexName, itemName),
+            customToStringEnums = if (customToStringEnums.hasEnums) {
+                bindForeachState(customToStringEnums, collection, indexName, itemName)
+            } else {
+                customToStringEnums
+            },
+        )
+
+        companion object {
+            fun from(context: EnumRelationalContext): WalkTrackingState = WalkTrackingState(
+                allEnums = context.initialTrackingState(),
+                customToStringEnums = context.initialCustomToStringTrackingState(),
+            )
+
+            private fun bindForeachState(
+                state: IsolatedOgnlAstAdmission.EnumTrackingState,
+                collection: String,
+                indexName: String,
+                itemName: String,
+            ): IsolatedOgnlAstAdmission.EnumTrackingState {
+                val classification = if (collection.isNotBlank()) {
+                    IsolatedOgnlAstAdmission.classifyEnumExpression(collection, state)
+                } else {
+                    IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE
+                }
+                var iterState = state
+                if (indexName.isNotEmpty()) {
+                    // Maps with enum-tainted keys are rejected fail-closed at ASTMap construction,
+                    // so foreach index variables are always non-enum (integer list indices or
+                    // non-enum map keys).
+                    iterState = iterState.withBinding(
+                        indexName,
+                        IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE,
+                    )
+                }
+                if (itemName.isNotEmpty()) {
+                    val itemClassification = IsolatedOgnlAstAdmission.EnumExpressionClassification(
+                        mayEvaluateToEnum = classification.mayYieldEnumElements(state),
+                        mayEvaluateToParamMap = false,
+                        mayBeEnumContainer = classification.mayBeEnumContainer,
+                    )
+                    iterState = iterState.withBinding(itemName, itemClassification)
+                }
+                return iterState
+            }
         }
     }
 
@@ -303,7 +422,7 @@ internal object DynamicOgnlSafetyAdmission {
     }
 
     private sealed interface WalkOutcome {
-        data class Ok(val state: IsolatedOgnlAstAdmission.EnumTrackingState) : WalkOutcome
+        data class Ok(val state: WalkTrackingState) : WalkOutcome
         data class Failed(val failure: PreparationFailure) : WalkOutcome
     }
 
@@ -314,7 +433,7 @@ internal object DynamicOgnlSafetyAdmission {
         rootPath: String,
         enumContext: EnumRelationalContext,
     ): PreparationFailure? {
-        val initialState = enumContext.initialTrackingState()
+        val initialState = WalkTrackingState.from(enumContext)
         if (rootPath == "/script") {
             val emptyIndex = FragmentIndex(emptyMap(), emptyMap())
             val budget = WalkBudget()
@@ -402,7 +521,7 @@ internal object DynamicOgnlSafetyAdmission {
         namespace: String,
         fragmentIndex: FragmentIndex,
         includeProps: Properties,
-        initialState: IsolatedOgnlAstAdmission.EnumTrackingState,
+        initialState: WalkTrackingState,
         depth: Int,
         budget: WalkBudget,
     ): WalkOutcome {
@@ -454,7 +573,7 @@ internal object DynamicOgnlSafetyAdmission {
         namespace: String,
         fragmentIndex: FragmentIndex,
         includeProps: Properties,
-        state: IsolatedOgnlAstAdmission.EnumTrackingState,
+        state: WalkTrackingState,
         depth: Int,
         budget: WalkBudget,
     ): WalkOutcome {
@@ -475,8 +594,7 @@ internal object DynamicOgnlSafetyAdmission {
                     if (name.isEmpty()) {
                         WalkOutcome.Ok(state)
                     } else {
-                        val classification = IsolatedOgnlAstAdmission.classifyEnumExpression(expr, state)
-                        WalkOutcome.Ok(state.withBinding(name, classification))
+                        WalkOutcome.Ok(state.withBind(name, expr))
                     }
                 }
             }
@@ -495,7 +613,7 @@ internal object DynamicOgnlSafetyAdmission {
             }
 
             "choose" -> {
-                val branchStates = mutableListOf<IsolatedOgnlAstAdmission.EnumTrackingState>()
+                val branchStates = mutableListOf<WalkTrackingState>()
                 var hasOtherwise = false
                 val children = element.childNodes
                 for (i in 0 until children.length) {
@@ -548,7 +666,7 @@ internal object DynamicOgnlSafetyAdmission {
                 val merged = if (branchStates.isEmpty()) {
                     state
                 } else {
-                    branchStates.reduce(IsolatedOgnlAstAdmission.EnumTrackingState::join)
+                    branchStates.reduce(WalkTrackingState::join)
                 }
                 WalkOutcome.Ok(merged)
             }
@@ -570,31 +688,9 @@ internal object DynamicOgnlSafetyAdmission {
                         return WalkOutcome.Failed(it)
                     }
                 }
-                val classification = if (collection.isNotBlank()) {
-                    IsolatedOgnlAstAdmission.classifyEnumExpression(collection, state)
-                } else {
-                    IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE
-                }
-                var iterState = state
                 val indexName = element.getAttribute("index").trim()
-                if (indexName.isNotEmpty()) {
-                    // Maps with enum-tainted keys are rejected fail-closed at ASTMap construction,
-                    // so foreach index variables are always non-enum (integer list indices or
-                    // non-enum map keys).
-                    iterState = iterState.withBinding(
-                        indexName,
-                        IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE,
-                    )
-                }
                 val itemName = element.getAttribute("item").trim()
-                if (itemName.isNotEmpty()) {
-                    val itemClassification = IsolatedOgnlAstAdmission.EnumExpressionClassification(
-                        mayEvaluateToEnum = classification.mayYieldEnumElements(state),
-                        mayEvaluateToParamMap = false,
-                        mayBeEnumContainer = classification.mayBeEnumContainer,
-                    )
-                    iterState = iterState.withBinding(itemName, itemClassification)
-                }
+                val iterState = state.withForeach(collection, indexName, itemName)
                 when (
                     val inner = walkChildren(
                         element,
@@ -641,7 +737,7 @@ internal object DynamicOgnlSafetyAdmission {
                         budget,
                     )
                 } else {
-                    val states = mutableListOf<IsolatedOgnlAstAdmission.EnumTrackingState>()
+                    val states = mutableListOf<WalkTrackingState>()
                     for (target in targets) {
                         when (
                             val branch = walkChildren(
@@ -658,7 +754,7 @@ internal object DynamicOgnlSafetyAdmission {
                             is WalkOutcome.Failed -> return branch
                         }
                     }
-                    WalkOutcome.Ok(states.reduce(IsolatedOgnlAstAdmission.EnumTrackingState::join))
+                    WalkOutcome.Ok(states.reduce(WalkTrackingState::join))
                 }
             }
 

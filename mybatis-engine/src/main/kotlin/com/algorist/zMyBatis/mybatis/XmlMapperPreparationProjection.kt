@@ -56,12 +56,11 @@ internal object XmlMapperPreparationProjection {
     private const val MAPPER_DOCTYPE =
         "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\" \"https://mybatis.org/dtd/mybatis-3-mapper.dtd\">"
 
+    private const val MAX_PARAMETER_TYPE_LENGTH = 4_096
+
     private val statementElementNames = setOf("select", "insert", "update", "delete")
     private val safeMapperDoctype = Regex(
         """(?is)<!DOCTYPE\s+mapper\s+PUBLIC\s+["']-//mybatis\.org//DTD Mapper 3\.0//EN["']\s+["']https?://mybatis\.org/dtd/mybatis-3-mapper\.dtd["']\s*>""",
-    )
-    private val validJavaTypeIdentifier = Regex(
-        """^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*$""",
     )
     private val bootModulePackages: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         ModuleLayer.boot().modules().flatMapTo(HashSet()) { it.packages }
@@ -350,11 +349,38 @@ internal object XmlMapperPreparationProjection {
 
     internal fun isNormalizableDtoParameterType(parameterType: String): Boolean {
         val trimmed = parameterType.trim()
-        if (!validJavaTypeIdentifier.matches(trimmed)) return false
+        if (!isValidJavaTypeIdentifier(trimmed)) return false
         if (forbiddenNonJdkFrameworkPrefixes.any { trimmed.startsWith(it) }) return false
         if (isJdkBootOrPlatformType(trimmed)) return false
         return true
     }
+
+    private fun isValidJavaTypeIdentifier(value: String): Boolean {
+        if (value.isEmpty() || value.length > MAX_PARAMETER_TYPE_LENGTH) return false
+        var segmentIndex = 0
+        var segmentStart = true
+        for (i in value.indices) {
+            val ch = value[i]
+            if (ch == '.') {
+                if (segmentStart) return false
+                segmentIndex++
+                segmentStart = true
+            } else if (segmentStart) {
+                if (!isAsciiIdentifierStart(ch)) return false
+                segmentStart = false
+            } else {
+                val validPart = isAsciiIdentifierPart(ch) || (segmentIndex > 0 && ch == '$')
+                if (!validPart) return false
+            }
+        }
+        return !segmentStart
+    }
+
+    private fun isAsciiIdentifierStart(ch: Char): Boolean =
+        ch in 'A'..'Z' || ch in 'a'..'z' || ch == '_'
+
+    private fun isAsciiIdentifierPart(ch: Char): Boolean =
+        isAsciiIdentifierStart(ch) || ch in '0'..'9'
 
     private fun isJdkBootOrPlatformType(typeName: String): Boolean {
         var dot = typeName.lastIndexOf('.')

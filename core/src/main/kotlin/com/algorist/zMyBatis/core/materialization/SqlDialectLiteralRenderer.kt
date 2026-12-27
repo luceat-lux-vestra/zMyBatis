@@ -6,6 +6,7 @@ import com.algorist.zMyBatis.core.preparation.PreparedBinding
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.nio.charset.StandardCharsets
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -720,25 +721,32 @@ internal object SqlDialectLiteralRenderer {
     }
 
     private fun renderInstant(dialect: SqlDialect, value: Instant): RenderResult {
-        val utc = value.atOffset(ZoneOffset.UTC)
+        if (dialect == SqlDialect.SQLITE || dialect == SqlDialect.ANSI) {
+            return RenderResult.MetadataUnsupported
+        }
+        if (dialect == SqlDialect.MYSQL) {
+            // FROM_UNIXTIME interprets its argument as UTC epoch seconds and converts into the
+            // active MySQL session time_zone, preserving the exact instant regardless of session offset.
+            val epochSec = value.epochSecond
+            val nano = value.nano
+            if (epochSec !in MYSQL_MIN_UNIXTIME_SEC..MYSQL_MAX_UNIXTIME_SEC || nano % 1_000 != 0) {
+                return RenderResult.ValueUnsupported
+            }
+            val literal = if (nano == 0) {
+                "FROM_UNIXTIME($epochSec)"
+            } else {
+                val micros = String.format(Locale.ROOT, "%06d", nano / 1_000).trimEnd('0')
+                "FROM_UNIXTIME($epochSec.$micros)"
+            }
+            return RenderResult.Ready(literal)
+        }
+        val utc = try {
+            value.atOffset(ZoneOffset.UTC)
+        } catch (_: DateTimeException) {
+            return RenderResult.ValueUnsupported
+        }
         return when (dialect) {
             SqlDialect.POSTGRESQL -> RenderResult.Ready("TIMESTAMPTZ '${DateTimeFormatter.ISO_INSTANT.format(value)}'")
-            SqlDialect.MYSQL -> {
-                // FROM_UNIXTIME interprets its argument as UTC epoch seconds and converts into the
-                // active MySQL session time_zone, preserving the exact instant regardless of session offset.
-                val epochSec = value.epochSecond
-                val nano = value.nano
-                if (epochSec !in MYSQL_MIN_UNIXTIME_SEC..MYSQL_MAX_UNIXTIME_SEC || nano % 1_000 != 0) {
-                    return RenderResult.ValueUnsupported
-                }
-                val literal = if (nano == 0) {
-                    "FROM_UNIXTIME($epochSec)"
-                } else {
-                    val micros = String.format(Locale.ROOT, "%06d", nano / 1_000).trimEnd('0')
-                    "FROM_UNIXTIME($epochSec.$micros)"
-                }
-                RenderResult.Ready(literal)
-            }
             SqlDialect.ORACLE -> {
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
                 val timePart = formatLocalTime(utc.toLocalTime())
@@ -755,7 +763,7 @@ internal object SqlDialectLiteralRenderer {
                 val timePart = formatLocalTime(utc.toLocalTime())
                 RenderResult.Ready("TIMESTAMP WITH TIME ZONE '$datePart $timePart+00:00'")
             }
-            SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
+            SqlDialect.MYSQL, SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
 
@@ -973,12 +981,20 @@ internal object SqlDialectLiteralRenderer {
     }
 
     private fun isRepresentableInOracleNumber(value: BigDecimal): Boolean {
-        val stripped = value.stripTrailingZeros()
-        if (stripped.signum() == 0) return true
-        val significantDigits = stripped.precision()
-        if (significantDigits > ORACLE_MAX_NUMBER_DIGITS) return false
-        val exponent = significantDigits - 1 - stripped.scale()
-        return exponent in ORACLE_MIN_NUMBER_EXPONENT..ORACLE_MAX_NUMBER_EXPONENT
+        if (value.signum() == 0) return true
+        // Leading-digit exponent (precision - 1 - scale) is invariant under stripTrailingZeros(),
+        // so reject out-of-range exponents in Long arithmetic before normalization (whose int
+        // scale can overflow on inputs like 100E+2147483647).
+        val exponent = value.precision().toLong() - 1L - value.scale().toLong()
+        if (exponent !in ORACLE_MIN_NUMBER_EXPONENT.toLong()..ORACLE_MAX_NUMBER_EXPONENT.toLong()) {
+            return false
+        }
+        val stripped = try {
+            value.stripTrailingZeros()
+        } catch (_: ArithmeticException) {
+            return false
+        }
+        return stripped.precision() <= ORACLE_MAX_NUMBER_DIGITS
     }
 
     private fun formatLocalTime(time: LocalTime, maxFractionDigits: Int = 9): String {

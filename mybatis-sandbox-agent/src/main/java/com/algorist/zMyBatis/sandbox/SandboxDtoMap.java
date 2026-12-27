@@ -40,6 +40,25 @@ final class SandboxDtoMap extends LinkedHashMap<String, Object> {
         return super.toString();
     }
 
+    @Override
+    public boolean equals(Object other) {
+        if (other == this) {
+            return true;
+        }
+        if (other == null) {
+            return false;
+        }
+        // Application DTO classes are not loaded in the sandbox, so whether two distinct DTO
+        // instances use identity equality or value-based equals() is unproven. Fail closed instead
+        // of inheriting LinkedHashMap's entry-based equality.
+        throw new DtoEqualityUnsupportedException();
+    }
+
+    @Override
+    public int hashCode() {
+        return System.identityHashCode(this);
+    }
+
     static final class DtoRawInterpolationUnsupportedException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
@@ -53,6 +72,14 @@ final class SandboxDtoMap extends LinkedHashMap<String, Object> {
 
         DtoForEachIterationUnsupportedException() {
             super("mybatis-dto-foreach-iteration-unsupported");
+        }
+    }
+
+    static final class DtoEqualityUnsupportedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        DtoEqualityUnsupportedException() {
+            super("mybatis-dto-equality-unsupported");
         }
     }
 }

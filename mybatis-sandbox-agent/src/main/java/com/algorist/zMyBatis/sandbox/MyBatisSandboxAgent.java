@@ -97,6 +97,9 @@ public final class MyBatisSandboxAgent {
             if (hasDtoForEachIterationFailure(failure)) {
                 return failure("DTO_FOREACH_ITERATION_UNSUPPORTED", null);
             }
+            if (hasDtoEqualityFailure(failure)) {
+                return failure("DTO_EQUALITY_UNSUPPORTED", null);
+            }
             throw failure;
         }
         if (boundSql == null) {
@@ -229,6 +232,9 @@ public final class MyBatisSandboxAgent {
             }
             if (hasDtoForEachIterationFailure(failure)) {
                 return failure("DTO_FOREACH_ITERATION_UNSUPPORTED", null);
+            }
+            if (hasDtoEqualityFailure(failure)) {
+                return failure("DTO_EQUALITY_UNSUPPORTED", null);
             }
             throw failure;
         }
@@ -561,6 +567,10 @@ public final class MyBatisSandboxAgent {
 
     private static boolean hasDtoForEachIterationFailure(Throwable failure) {
         return hasCauseOfType(failure, SandboxDtoMap.DtoForEachIterationUnsupportedException.class);
+    }
+
+    private static boolean hasDtoEqualityFailure(Throwable failure) {
+        return hasCauseOfType(failure, SandboxDtoMap.DtoEqualityUnsupportedException.class);
     }
 
     private static boolean hasCauseOfType(Throwable failure, Class<? extends Throwable> expected) {
