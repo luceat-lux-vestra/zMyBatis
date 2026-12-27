@@ -426,7 +426,9 @@ internal object DynamicOgnlSafetyAdmission {
         data class Failed(val failure: PreparationFailure) : WalkOutcome
     }
 
-    private class WalkBudget(var visited: Int = 0)
+    private class WalkBudget(private var visited: Int = 0) {
+        fun exceedOnVisit(): Boolean = ++visited > MAX_DYNAMIC_NODES
+    }
 
     private fun inspectDocumentsForEnumRelationalComparisons(
         parsedRoots: List<XNode>,
@@ -452,16 +454,16 @@ internal object DynamicOgnlSafetyAdmission {
         val statements = mutableListOf<Pair<String, Element>>()
         for (root in parsedRoots) {
             val mapperElement = root.node as? Element ?: continue
-            val namespace = mapperElement.getAttribute("namespace").trim()
+            val namespace = mapperElement.getAttribute("namespace")
             val children = mapperElement.childNodes
             for (i in 0 until children.length) {
                 val child = children.item(i) as? Element ?: continue
                 when {
                     child.tagName == "sql" -> {
-                        val id = child.getAttribute("id").trim()
-                        if (id.isNotEmpty()) {
+                        val id = child.getAttribute("id")
+                        if (id.isNotBlank()) {
                             val entry = FragmentEntry(namespace, child)
-                            val canonical = if (namespace.isNotEmpty()) "$namespace.$id" else id
+                            val canonical = if (namespace.isNotBlank()) "$namespace.$id" else id
                             byCanonical.getOrPut(canonical) { mutableListOf() }.add(entry)
                             byLocalId.getOrPut(id) { mutableListOf() }.add(entry)
                         }
@@ -531,7 +533,7 @@ internal object DynamicOgnlSafetyAdmission {
         var currentState = initialState
         val children = parent.childNodes
         for (i in 0 until children.length) {
-            if (++budget.visited > MAX_DYNAMIC_NODES) {
+            if (budget.exceedOnVisit()) {
                 return WalkOutcome.Failed(unsupported("DynamicScript[node-budget]"))
             }
             val child = children.item(i)
@@ -711,15 +713,15 @@ internal object DynamicOgnlSafetyAdmission {
             }
 
             "include" -> {
-                val refid = applyIncludeProperties(element.getAttribute("refid"), includeProps).trim()
-                if (refid.isEmpty()) return WalkOutcome.Ok(state)
+                val refid = applyIncludeProperties(element.getAttribute("refid"), includeProps)
+                if (refid.isBlank()) return WalkOutcome.Ok(state)
                 val mergedProps = Properties().apply {
                     putAll(includeProps)
                     val children = element.childNodes
                     for (i in 0 until children.length) {
                         val prop = children.item(i) as? Element ?: continue
                         if (prop.tagName == "property") {
-                            val propName = applyIncludeProperties(prop.getAttribute("name"), includeProps).trim()
+                            val propName = applyIncludeProperties(prop.getAttribute("name"), includeProps)
                             if (propName.isNotEmpty()) {
                                 setProperty(propName, applyIncludeProperties(prop.getAttribute("value"), includeProps))
                             }

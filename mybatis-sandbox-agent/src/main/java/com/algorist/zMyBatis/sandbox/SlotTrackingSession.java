@@ -234,12 +234,15 @@ final class SlotTrackingSession {
             List<String> current = scopeStack.peek();
             if (current != null) {
                 String normalized = expression == null ? "" : expression;
-                for (int i = current.size() - 2; i >= 0; i -= 2) {
-                    if (name.equals(current.get(i))) {
-                        if (normalized.equals(current.get(i + 1))) {
-                            return;
-                        }
-                        break;
+                // Deduplicate only invariant synthetic scalar assignments (e.g. repeated
+                // `value -> _parameter` for a single scalar parameter), where no intervening
+                // <bind> or <foreach> local can alter the resolved origin chain.
+                if ("value".equals(name) && "_parameter".equals(normalized)) {
+                    int size = current.size();
+                    if (size >= 2
+                            && "value".equals(current.get(size - 2))
+                            && "_parameter".equals(current.get(size - 1))) {
+                        return;
                     }
                 }
                 current.add(name);

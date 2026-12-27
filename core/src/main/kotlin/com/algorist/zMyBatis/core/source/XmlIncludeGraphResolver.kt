@@ -44,53 +44,53 @@ object XmlIncludeGraphResolver {
         val target: FragmentNode<F>,
     )
 
-    sealed interface ResolutionFailure<out F, out R> {
+    sealed interface ResolutionFailure<out F, out R, out E> {
         data class UnsupportedReference<R>(
             val include: IncludeRef<R>,
-        ) : ResolutionFailure<Nothing, R>
+        ) : ResolutionFailure<Nothing, R, Nothing>
 
         data class MissingFragment<R>(
             val include: IncludeRef<R>,
-        ) : ResolutionFailure<Nothing, R>
+        ) : ResolutionFailure<Nothing, R, Nothing>
 
         data class AmbiguousFragment<F, R>(
             val include: IncludeRef<R>,
             val candidates: List<FragmentNode<F>>,
-        ) : ResolutionFailure<F, R>
+        ) : ResolutionFailure<F, R, Nothing>
 
         data class DatabaseIdAuthorityUnavailable<R>(
             val include: IncludeRef<R>,
             val canonicalName: String,
-        ) : ResolutionFailure<Nothing, R>
+        ) : ResolutionFailure<Nothing, R, Nothing>
 
         data class DatabaseIdMappingUnproven<R>(
             val include: IncludeRef<R>,
             val canonicalName: String,
             val declaredDatabaseIds: List<String>,
-        ) : ResolutionFailure<Nothing, R>
+        ) : ResolutionFailure<Nothing, R, Nothing>
 
         data class DependencyCycle<F>(
             val path: List<FragmentNode<F>>,
-        ) : ResolutionFailure<F, Nothing>
+        ) : ResolutionFailure<F, Nothing, Nothing>
 
         data class BudgetExceeded(
             val reason: String,
-        ) : ResolutionFailure<Nothing, Nothing>
+        ) : ResolutionFailure<Nothing, Nothing, Nothing>
 
-        data class NodeRejected<E>(
+        data class NodeRejected<out E>(
             val error: E,
-        ) : ResolutionFailure<Nothing, Nothing>
+        ) : ResolutionFailure<Nothing, Nothing, E>
     }
 
-    sealed interface ResolutionResult<out F, out R> {
+    sealed interface ResolutionResult<out F, out R, out E> {
         data class Resolved<F, R>(
             val visitedFragments: List<FragmentNode<F>>,
             val edges: List<ResolvedEdge<F, R>>,
-        ) : ResolutionResult<F, R>
+        ) : ResolutionResult<F, R, Nothing>
 
-        data class Failed<F, R>(
-            val failure: ResolutionFailure<F, R>,
-        ) : ResolutionResult<F, R>
+        data class Failed<F, R, E>(
+            val failure: ResolutionFailure<F, R, E>,
+        ) : ResolutionResult<F, R, E>
     }
 
     fun <F, R, E> resolve(
@@ -102,7 +102,7 @@ object XmlIncludeGraphResolver {
         beforeEnterNode: (FragmentNode<F>) -> E? = { null },
         maxFragmentVisits: Int = MAX_FRAGMENT_VISITS,
         maxEdgeVisits: Int = MAX_EDGE_VISITS,
-    ): ResolutionResult<F, R> {
+    ): ResolutionResult<F, R, E> {
         val states = LinkedHashMap<FragmentIdentity, VisitState>()
         val visitedOrder = mutableListOf<FragmentNode<F>>()
         val resolvedEdges = mutableListOf<ResolvedEdge<F, R>>()
@@ -148,7 +148,7 @@ object XmlIncludeGraphResolver {
             }
         }
 
-        fun traverseFrom(start: FragmentNode<F>): ResolutionFailure<F, R>? {
+        fun traverseFrom(start: FragmentNode<F>): ResolutionFailure<F, R, E>? {
             when (states[start.identity]) {
                 VisitState.VISITED -> return null
                 VisitState.VISITING -> error("fragment cannot be VISITING without an active traversal frame")
@@ -253,7 +253,7 @@ object XmlIncludeGraphResolver {
 
     private sealed interface TargetResult<out F, out R> {
         data class Resolved<F>(val node: FragmentNode<F>) : TargetResult<F, Nothing>
-        data class Failed<F, R>(val failure: ResolutionFailure<F, R>) : TargetResult<F, R>
+        data class Failed<F, R>(val failure: ResolutionFailure<F, R, Nothing>) : TargetResult<F, R>
     }
 
     private enum class VisitState {

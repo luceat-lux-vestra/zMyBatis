@@ -98,7 +98,7 @@ class PreparedPlanSqlMaterializerTest {
         assertFailure(
             boundResult,
             PreparedPlanSqlMaterializationFailureKind.PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
-            "prepared-plan-sql-placeholder-topology-unsupported",
+            CODE_PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
         )
     }
 
@@ -111,7 +111,7 @@ class PreparedPlanSqlMaterializerTest {
         assertFailure(
             result,
             PreparedPlanSqlMaterializationFailureKind.PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
-            "prepared-plan-sql-placeholder-topology-unsupported",
+            CODE_PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
         )
     }
 
@@ -124,7 +124,7 @@ class PreparedPlanSqlMaterializerTest {
         assertFailure(
             result,
             PreparedPlanSqlMaterializationFailureKind.PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
-            "prepared-plan-sql-placeholder-topology-unsupported",
+            CODE_PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
         )
     }
 
@@ -189,14 +189,14 @@ class PreparedPlanSqlMaterializerTest {
                     "VARBINARY",
                     "org.apache.ibatis.type.ByteArrayTypeHandler",
                 ),
-                binding(10, InputValue.DateValue(LocalDate.of(2026, 11, 18)), "java.time.LocalDate", "DATE", "org.apache.ibatis.type.LocalDateTypeHandler"),
-                binding(11, InputValue.TimeValue(LocalTime.of(12, 34, 56)), "java.time.LocalTime", "TIME", "org.apache.ibatis.type.LocalTimeTypeHandler"),
+                binding(10, InputValue.DateValue(LocalDate.of(2026, 11, 18)), JAVA_LOCAL_DATE, "DATE", HANDLER_LOCAL_DATE),
+                binding(11, InputValue.TimeValue(LocalTime.of(12, 34, 56)), JAVA_LOCAL_TIME, "TIME", HANDLER_LOCAL_TIME),
                 binding(
                     12,
                     InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56)),
-                    "java.time.LocalDateTime",
+                    JAVA_LOCAL_DATE_TIME,
                     "TIMESTAMP",
-                    "org.apache.ibatis.type.LocalDateTimeTypeHandler",
+                    HANDLER_LOCAL_DATE_TIME,
                 ),
                 typedNull(13, "VARCHAR"),
             ),
@@ -368,8 +368,8 @@ class PreparedPlanSqlMaterializerTest {
         )
 
         val temporalBindings = listOf(
-            binding(0, InputValue.InstantValue(instant), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
-            binding(1, InputValue.OffsetDateTimeValue(offsetDateTime), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+            binding(0, InputValue.InstantValue(instant), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(1, InputValue.OffsetDateTimeValue(offsetDateTime), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         )
         assertEquals(
             "SELECT TIMESTAMPTZ '2026-11-18T03:00:17Z', TIMESTAMPTZ '2026-11-18T12:34:56+09:00'",
@@ -381,7 +381,7 @@ class PreparedPlanSqlMaterializerTest {
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(tzTemporal.copy(index = 0)), "MySQL", SqlDialect.MYSQL), acceptAllValidator),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                "prepared-plan-sql-binding-value-unsupported",
+                CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
         assertEquals(
@@ -401,11 +401,11 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun sqliteTemporalTypesAndOracleTimeFailClosed() {
         val sqliteCases = listOf(
-            binding(0, InputValue.DateValue(LocalDate.of(2026, 11, 18)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
-            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
-            binding(0, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
-            binding(0, InputValue.InstantValue(Instant.parse("2026-11-18T03:00:17Z")), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
-            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 0, ZoneOffset.UTC)), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+            binding(0, InputValue.DateValue(LocalDate.of(2026, 11, 18)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56)), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+            binding(0, InputValue.InstantValue(Instant.parse("2026-11-18T03:00:17Z")), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 0, ZoneOffset.UTC)), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         )
         sqliteCases.forEach { temporal ->
             assertFailure(
@@ -414,16 +414,16 @@ class PreparedPlanSqlMaterializerTest {
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
-                "prepared-plan-sql-binding-metadata-unsupported",
+                CODE_BINDING_METADATA_UNSUPPORTED,
             )
         }
 
         val oracleTime = binding(
             0,
             InputValue.TimeValue(LocalTime.of(12, 34, 56)),
-            "java.time.LocalTime",
+            JAVA_LOCAL_TIME,
             null,
-            "org.apache.ibatis.type.LocalTimeTypeHandler",
+            HANDLER_LOCAL_TIME,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
@@ -431,7 +431,7 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
-            "prepared-plan-sql-binding-metadata-unsupported",
+            CODE_BINDING_METADATA_UNSUPPORTED,
         )
     }
 
@@ -450,7 +450,7 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
     }
 
@@ -460,9 +460,9 @@ class PreparedPlanSqlMaterializerTest {
         try {
             Locale.setDefault(Locale.forLanguageTag("ar-EG"))
             val bindings = listOf(
-                binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_000_000)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
-                binding(1, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 500_000_000, ZoneOffset.ofHoursMinutes(9, 30))), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
-                binding(2, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 500_000)), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
+                binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_000_000)), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
+                binding(1, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 500_000_000, ZoneOffset.ofHoursMinutes(9, 30))), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
+                binding(2, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 500_000)), JAVA_INSTANT, null, HANDLER_INSTANT),
             )
             val pg = ready(
                 NativeExecutionPlanMaterializer.materialize(
@@ -492,9 +492,9 @@ class PreparedPlanSqlMaterializerTest {
         val b = binding(
             0,
             InputValue.OffsetDateTimeValue(secondOffset),
-            "java.time.OffsetDateTime",
+            JAVA_OFFSET_DATE_TIME,
             null,
-            "org.apache.ibatis.type.OffsetDateTimeTypeHandler",
+            HANDLER_OFFSET_DATE_TIME,
         )
 
         assertEquals(
@@ -514,7 +514,7 @@ class PreparedPlanSqlMaterializerTest {
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), dbId, dialect), acceptAllValidator),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                "prepared-plan-sql-binding-value-unsupported",
+                CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
     }
@@ -534,7 +534,7 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
 
         val longMin = binding(
@@ -573,7 +573,7 @@ class PreparedPlanSqlMaterializerTest {
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                "prepared-plan-sql-binding-value-unsupported",
+                CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
     }
@@ -618,7 +618,7 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
 
         val bigDecOverflow = binding(
@@ -634,7 +634,7 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
 
         // Trailing space preserved with VARCHAR2 non-padded comparison semantics
@@ -669,7 +669,7 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
     }
 
@@ -706,11 +706,11 @@ class PreparedPlanSqlMaterializerTest {
 
         // MySQL temporal year bounds (1000..9999) and microsecond precision (nano % 1000 == 0)
         listOf(
-            binding(0, InputValue.DateValue(LocalDate.of(999, 12, 31)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
-            binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
-            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_789)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
-            binding(0, InputValue.DateTimeValue(LocalDateTime.of(999, 12, 31, 0, 0, 0)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
-            binding(0, InputValue.DateTimeValue(LocalDateTime.of(2026, 1, 1, 12, 34, 56, 1)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
+            binding(0, InputValue.DateValue(LocalDate.of(999, 12, 31)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_789)), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(999, 12, 31, 0, 0, 0)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(2026, 1, 1, 12, 34, 56, 1)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
         ).forEach { badMysql ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
@@ -718,18 +718,18 @@ class PreparedPlanSqlMaterializerTest {
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                "prepared-plan-sql-binding-value-unsupported",
+                CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
 
         // Oracle temporal year bounds (-4712..9999, excluding year 0)
         listOf(
-            binding(0, InputValue.DateValue(LocalDate.of(0, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
-            binding(0, InputValue.DateValue(LocalDate.of(-4713, 12, 31)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
-            binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
-            binding(0, InputValue.DateTimeValue(LocalDateTime.of(10000, 1, 1, 0, 0, 0)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
-            binding(0, InputValue.InstantValue(Instant.parse("+10000-01-01T00:00:00Z")), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
-            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:00:00-02:00")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+            binding(0, InputValue.DateValue(LocalDate.of(0, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.DateValue(LocalDate.of(-4713, 12, 31)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(10000, 1, 1, 0, 0, 0)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+            binding(0, InputValue.InstantValue(Instant.parse("+10000-01-01T00:00:00Z")), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:00:00-02:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         ).forEach { badOracle ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
@@ -737,7 +737,7 @@ class PreparedPlanSqlMaterializerTest {
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                "prepared-plan-sql-binding-value-unsupported",
+                CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
     }
@@ -816,7 +816,7 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
     }
 
@@ -851,7 +851,7 @@ class PreparedPlanSqlMaterializerTest {
                         acceptAllValidator,
                     ),
                     PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                    "prepared-plan-sql-binding-value-unsupported",
+                    CODE_BINDING_VALUE_UNSUPPORTED,
                 )
             }
         }
@@ -888,14 +888,14 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
     }
 
     @Test
     fun mssqlRejectsDatesOutsideSupportedYearRangeAcrossAllTemporalTypes() {
-        val maxDate = binding(0, InputValue.DateValue(LocalDate.of(9999, 12, 31)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler")
-        val minDate = binding(0, InputValue.DateValue(LocalDate.of(1, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler")
+        val maxDate = binding(0, InputValue.DateValue(LocalDate.of(9999, 12, 31)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE)
+        val minDate = binding(0, InputValue.DateValue(LocalDate.of(1, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE)
         assertEquals(
             "SELECT CAST('9999-12-31' AS date)",
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxDate), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
@@ -905,32 +905,32 @@ class PreparedPlanSqlMaterializerTest {
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(minDate), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
 
-        val maxDateTime = binding(0, InputValue.DateTimeValue(LocalDateTime.of(9999, 12, 31, 23, 59, 59)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler")
+        val maxDateTime = binding(0, InputValue.DateTimeValue(LocalDateTime.of(9999, 12, 31, 23, 59, 59)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME)
         assertEquals(
             "SELECT CAST('9999-12-31T23:59:59' AS datetime2)",
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxDateTime), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
 
-        val maxInstant = binding(0, InputValue.InstantValue(Instant.parse("9999-12-31T23:59:59Z")), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler")
+        val maxInstant = binding(0, InputValue.InstantValue(Instant.parse("9999-12-31T23:59:59Z")), JAVA_INSTANT, null, HANDLER_INSTANT)
         assertEquals(
             "SELECT CAST('9999-12-31T23:59:59+00:00' AS datetimeoffset)",
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxInstant), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
 
-        val maxOffset = binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:59:59+00:00")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler")
+        val maxOffset = binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:59:59+00:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME)
         assertEquals(
             "SELECT CAST('9999-12-31T23:59:59+00:00' AS datetimeoffset)",
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxOffset), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
 
         listOf(
-            binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
-            binding(0, InputValue.DateValue(LocalDate.of(0, 12, 31)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
-            binding(0, InputValue.DateTimeValue(LocalDateTime.of(10000, 1, 1, 0, 0, 0)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
-            binding(0, InputValue.InstantValue(Instant.parse("+10000-01-01T00:00:00Z")), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
-            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("+10000-01-01T00:00:00Z")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
-            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:00:00-02:00")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
-            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("0001-01-01T00:00:00+02:00")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+            binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.DateValue(LocalDate.of(0, 12, 31)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(10000, 1, 1, 0, 0, 0)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+            binding(0, InputValue.InstantValue(Instant.parse("+10000-01-01T00:00:00Z")), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("+10000-01-01T00:00:00Z")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:00:00-02:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("0001-01-01T00:00:00+02:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         ).forEach { outOfRange ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
@@ -938,7 +938,7 @@ class PreparedPlanSqlMaterializerTest {
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                "prepared-plan-sql-binding-value-unsupported",
+                CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
     }
@@ -957,9 +957,9 @@ class PreparedPlanSqlMaterializerTest {
                 val b = binding(
                     0,
                     InputValue.InstantValue(instant),
-                    "java.time.Instant",
+                    JAVA_INSTANT,
                     null,
-                    "org.apache.ibatis.type.InstantTypeHandler",
+                    HANDLER_INSTANT,
                 )
                 assertFailure(
                     NativeExecutionPlanMaterializer.materialize(
@@ -967,7 +967,7 @@ class PreparedPlanSqlMaterializerTest {
                         acceptAllValidator,
                     ),
                     PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                    "prepared-plan-sql-binding-value-unsupported",
+                    CODE_BINDING_VALUE_UNSUPPORTED,
                 )
             }
         }
@@ -1005,7 +1005,7 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
 
         val exact65Scale30 = binding(
@@ -1046,7 +1046,7 @@ class PreparedPlanSqlMaterializerTest {
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                "prepared-plan-sql-binding-value-unsupported",
+                CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
     }
@@ -1054,10 +1054,10 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun mssqlTemporalRejectsSub100NanosecondPrecisionAndPreservesExactScaleSeven() {
         val exactScale7 = listOf(
-            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_700)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
-            binding(1, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_700)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
-            binding(2, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 123_456_700)), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
-            binding(3, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_700, ZoneOffset.ofHours(9))), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_700)), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
+            binding(1, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_700)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+            binding(2, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 123_456_700)), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(3, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_700, ZoneOffset.ofHours(9))), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         )
         val readySql = ready(
             NativeExecutionPlanMaterializer.materialize(
@@ -1071,10 +1071,10 @@ class PreparedPlanSqlMaterializerTest {
         )
 
         val excessPrecision = listOf(
-            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_789)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
-            binding(0, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_789)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
-            binding(0, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 123_456_789)), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
-            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_789, ZoneOffset.ofHours(9))), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_789)), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_789)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+            binding(0, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 123_456_789)), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_789, ZoneOffset.ofHours(9))), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         )
         excessPrecision.forEach { bad ->
             assertFailure(
@@ -1083,7 +1083,7 @@ class PreparedPlanSqlMaterializerTest {
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                "prepared-plan-sql-binding-value-unsupported",
+                CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
     }
@@ -1144,7 +1144,7 @@ class PreparedPlanSqlMaterializerTest {
         assertFailure(
             invalidText,
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
 
         val invalidBinary = NativeExecutionPlanMaterializer.materialize(
@@ -1167,7 +1167,7 @@ class PreparedPlanSqlMaterializerTest {
         assertFailure(
             invalidBinary,
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
     }
 
@@ -1193,7 +1193,7 @@ class PreparedPlanSqlMaterializerTest {
         val failure = assertFailure(
             result,
             PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
-            "prepared-plan-sql-binding-metadata-unsupported",
+            CODE_BINDING_METADATA_UNSUPPORTED,
         )
         assertTrue(secret !in failure.toString())
     }
@@ -1219,7 +1219,7 @@ class PreparedPlanSqlMaterializerTest {
         assertFailure(
             result,
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
     }
 
@@ -1251,14 +1251,14 @@ class PreparedPlanSqlMaterializerTest {
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
-                "prepared-plan-sql-binding-metadata-unsupported",
+                CODE_BINDING_METADATA_UNSUPPORTED,
             )
         }
         val overflow = stock.copy(value = InputValue.IntegerValue(BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE)))
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(overflow)), acceptAllValidator),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-            "prepared-plan-sql-binding-value-unsupported",
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
     }
 
@@ -1392,5 +1392,22 @@ class PreparedPlanSqlMaterializerTest {
         assertEquals(kind, failure.kind)
         assertEquals(code, failure.code)
         return failure
+    }
+
+    private companion object {
+        private const val CODE_PLACEHOLDER_TOPOLOGY_UNSUPPORTED =
+            "prepared-plan-sql-placeholder-topology-unsupported"
+        private const val CODE_BINDING_VALUE_UNSUPPORTED = "prepared-plan-sql-binding-value-unsupported"
+        private const val CODE_BINDING_METADATA_UNSUPPORTED = "prepared-plan-sql-binding-metadata-unsupported"
+        private const val JAVA_LOCAL_DATE = "java.time.LocalDate"
+        private const val HANDLER_LOCAL_DATE = "org.apache.ibatis.type.LocalDateTypeHandler"
+        private const val JAVA_LOCAL_TIME = "java.time.LocalTime"
+        private const val HANDLER_LOCAL_TIME = "org.apache.ibatis.type.LocalTimeTypeHandler"
+        private const val JAVA_LOCAL_DATE_TIME = "java.time.LocalDateTime"
+        private const val HANDLER_LOCAL_DATE_TIME = "org.apache.ibatis.type.LocalDateTimeTypeHandler"
+        private const val JAVA_INSTANT = "java.time.Instant"
+        private const val HANDLER_INSTANT = "org.apache.ibatis.type.InstantTypeHandler"
+        private const val JAVA_OFFSET_DATE_TIME = "java.time.OffsetDateTime"
+        private const val HANDLER_OFFSET_DATE_TIME = "org.apache.ibatis.type.OffsetDateTimeTypeHandler"
     }
 }

@@ -349,16 +349,21 @@ public final class OgnlSandboxGuard {
     }
 
     private static boolean isAllowedObjectTarget(Object target) {
-        if (target == null) {
-            return true;
-        }
-        Class<?> cls = target.getClass();
-        return cls.isArray()
+        return target == null
+            || isAllowedContainerTarget(target)
+            || isAllowedScalarTarget(target);
+    }
+
+    private static boolean isAllowedContainerTarget(Object target) {
+        return target.getClass().isArray()
             || target instanceof Map<?, ?>
             || target instanceof Collection<?>
             || target instanceof Iterator<?>
-            || target instanceof Enumeration<?>
-            || target instanceof CharSequence
+            || target instanceof Enumeration<?>;
+    }
+
+    private static boolean isAllowedScalarTarget(Object target) {
+        return target instanceof CharSequence
             || target instanceof Number
             || target instanceof Boolean
             || target instanceof Character

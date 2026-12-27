@@ -454,8 +454,8 @@ object MyBatisInvocationContractFactory {
                     directChildren(document.document.documentElement)
                         .filter { it.tagName == "sql" }
                         .forEach { fragment ->
-                            val id = fragment.getAttribute("id").trim()
-                            if (id.isNotEmpty()) {
+                            val id = fragment.getAttribute("id")
+                            if (id.isNotBlank()) {
                                 put("${document.namespace}.$id", FragmentRef(document, fragment))
                             }
                         }
@@ -501,7 +501,7 @@ object MyBatisInvocationContractFactory {
                         directChildren(node)
                             .filter { it.tagName == "property" }
                             .forEach { property ->
-                                val name = property.getAttribute("name").trim()
+                                val name = property.getAttribute("name")
                                 val value = substitute(property.getAttribute("value"), variables)
                                 if (name.isNotEmpty()) childVariables[name] = value
                             }
@@ -643,7 +643,7 @@ object MyBatisInvocationContractFactory {
             val document = ByteArrayInputStream(
                 projected.content.toByteArray(StandardCharsets.UTF_8),
             ).use(builder::parse)
-            val namespace = document.documentElement.getAttribute("namespace").trim()
+            val namespace = document.documentElement.getAttribute("namespace")
             return ParsedDocument(projected, namespace, document)
         }
 
@@ -656,7 +656,7 @@ object MyBatisInvocationContractFactory {
             val mapper = generateSequence(include.parentNode) { it.parentNode }
                 .filterIsInstance<Element>()
                 .firstOrNull { it.tagName == "mapper" }
-            val namespace = mapper?.getAttribute("namespace")?.trim().orEmpty()
+            val namespace = mapper?.getAttribute("namespace").orEmpty()
             val qualified = "$namespace.$refid"
             return if (qualified in fragments) qualified else refid
         }
@@ -665,7 +665,7 @@ object MyBatisInvocationContractFactory {
             value: String,
             variables: Map<String, String>,
         ): String = rawInterpolation.replace(value) { match ->
-            variables[match.groupValues[1].trim()] ?: match.value
+            variables[match.groupValues[1]] ?: match.value
         }
 
         private fun directChildren(parent: Element): List<Element> = buildList {

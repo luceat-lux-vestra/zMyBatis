@@ -104,8 +104,8 @@ internal object XmlMapperPreparationProjection {
             if (root.tagName != "mapper") {
                 return failed(PreparationFailureKind.MYBATIS_PARSE, PARSE_FAILURE)
             }
-            val namespace = root.getAttribute("namespace").trim()
-            if (namespace.isEmpty()) {
+            val namespace = root.getAttribute("namespace")
+            if (namespace.isBlank()) {
                 return failed(PreparationFailureKind.MYBATIS_PARSE, PARSE_FAILURE)
             }
             parsed += ParsedMapper(
@@ -125,7 +125,7 @@ internal object XmlMapperPreparationProjection {
         val rootStatements = directChildren(rootMapper.document.documentElement)
             .filter {
                 it.tagName in statementElementNames &&
-                    it.getAttribute("id").trim() == statementId.statementId
+                    it.getAttribute("id") == statementId.statementId
             }
         if (rootStatements.isEmpty()) {
             val statementExistsElsewhere = parsed
@@ -134,7 +134,7 @@ internal object XmlMapperPreparationProjection {
                 .flatMap { directChildren(it.document.documentElement).asSequence() }
                 .any {
                     it.tagName in statementElementNames &&
-                        it.getAttribute("id").trim() == statementId.statementId
+                        it.getAttribute("id") == statementId.statementId
                 }
             return if (statementExistsElsewhere) {
                 failed(PreparationFailureKind.PREPARATION_INVARIANT, ROOT_RESOURCE_MISMATCH)
@@ -203,7 +203,7 @@ internal object XmlMapperPreparationProjection {
         }.toList()
 
         val resolvedFragments = when (
-            val resolved = XmlIncludeGraphResolver.resolve<FragmentCandidate, Element, Unit>(
+            val resolved = XmlIncludeGraphResolver.resolve<FragmentCandidate, Element, Nothing>(
                 rootIncludes = rootIncludes,
                 candidatesByCanonicalName = candidatesByCanonicalName,
                 effectiveDatabaseId = effectiveDatabaseId,
@@ -268,7 +268,7 @@ internal object XmlMapperPreparationProjection {
     }
 
     private fun mapIncludeFailure(
-        failure: XmlIncludeGraphResolver.ResolutionFailure<FragmentCandidate, Element>,
+        failure: XmlIncludeGraphResolver.ResolutionFailure<FragmentCandidate, Element, Nothing>,
     ): PreparationFailure = when (failure) {
         is XmlIncludeGraphResolver.ResolutionFailure.UnsupportedReference ->
             PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
@@ -283,8 +283,8 @@ internal object XmlMapperPreparationProjection {
             PreparationFailure(PreparationFailureKind.MYBATIS_PARSE, INCLUDE_CYCLE)
         is XmlIncludeGraphResolver.ResolutionFailure.BudgetExceeded ->
             PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.reason)
-        is XmlIncludeGraphResolver.ResolutionFailure.NodeRejected<*> ->
-            PreparationFailure(PreparationFailureKind.PREPARATION_INVARIANT, PROJECTION_INVARIANT)
+        is XmlIncludeGraphResolver.ResolutionFailure.NodeRejected ->
+            failure.error
     }
 
     private fun runtimeMappingFailure(

@@ -352,7 +352,11 @@ object XmlStatementSourceGraphResolver {
     }
 
     private fun mapFailure(
-        failure: XmlIncludeGraphResolver.ResolutionFailure<FragmentCandidate, XmlMapperIncludeReference>,
+        failure: XmlIncludeGraphResolver.ResolutionFailure<
+            FragmentCandidate,
+            XmlMapperIncludeReference,
+            XmlStatementSourceGraphFailure,
+            >,
     ): XmlStatementSourceGraphFailure = when (failure) {
         is XmlIncludeGraphResolver.ResolutionFailure.UnsupportedReference ->
             XmlStatementSourceGraphFailure.UnsupportedReference(
@@ -390,8 +394,8 @@ object XmlStatementSourceGraphResolver {
             )
         is XmlIncludeGraphResolver.ResolutionFailure.BudgetExceeded ->
             XmlStatementSourceGraphFailure.BudgetExceeded(failure.reason)
-        is XmlIncludeGraphResolver.ResolutionFailure.NodeRejected<*> ->
-            failure.error as XmlStatementSourceGraphFailure
+        is XmlIncludeGraphResolver.ResolutionFailure.NodeRejected ->
+            failure.error
     }
 
     private fun firstDocumentFailure(

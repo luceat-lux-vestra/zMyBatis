@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -586,6 +587,58 @@ public class SlotTrackingLanguageDriverTest {
         assertEquals("READY", iterSandbox.get("status"));
         assertEquals(stockIter.getSql(), iterSandbox.get("sql"));
         assertEquals(2, ((int[]) iterSandbox.get("bindMarkerOffsets")).length);
+    }
+
+    @Test
+    public void foreachPreservesCallerAndNestedBindingsNamedLikeSyntheticCollectionKey() throws Exception {
+        String script = "<script>"
+            + "SELECT ${__zmybatis_foreach_collection__}, "
+            + "<foreach collection=\"items\" item=\"outer\" separator=\",\">"
+            + "<foreach collection=\"inner\" item=\"inVal\" separator=\",\">"
+            + "/*${__zmybatis_foreach_collection__}*/ #{__zmybatis_foreach_collection__}, #{outer}, #{inVal}"
+            + "</foreach>"
+            + "</foreach>, #{__zmybatis_foreach_collection__}"
+            + "</script>";
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("__zmybatis_foreach_collection__", "KEEP_USER_VALUE");
+        params.put("items", List.of("a", "b"));
+        params.put("inner", List.of(1));
+
+        BoundSql stock = stockScriptBoundSql(script, params);
+        Map<String, Object> sandbox = invokeSandboxScript(script, "MULTI", params, null);
+        assertEquals("READY", sandbox.get("status"));
+        assertEquals(stock.getSql(), sandbox.get("sql"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> mappings = (List<Map<String, Object>>) sandbox.get("mappings");
+        assertEquals(7, mappings.size());
+        assertEquals("KEEP_USER_VALUE", mappings.get(0).get("value"));
+        assertEquals("KEEP_USER_VALUE", mappings.get(3).get("value"));
+        assertEquals("KEEP_USER_VALUE", mappings.get(6).get("value"));
+    }
+
+    @Test
+    public void sandboxEnumValueValidatesOrdinalSentinelAndCrossTypeSemantics() {
+        SandboxEnumValue alphaUnknown = new SandboxEnumValue("com.acme.Status", "ALPHA", false, -1, false, false);
+        SandboxEnumValue zebraUnknown = new SandboxEnumValue("com.acme.Status", "ZEBRA", false, -1, false, false);
+        SandboxEnumValue otherType = new SandboxEnumValue("com.acme.Other", "ALPHA", false, 0, false, false);
+
+        assertTrue(alphaUnknown.compareTo(zebraUnknown) < 0);
+        assertFalse(alphaUnknown.equals(otherType));
+        assertFalse(alphaUnknown.equals("ALPHA"));
+
+        try {
+            alphaUnknown.compareTo(otherType);
+            fail("Expected cross-type compareTo to throw IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            // Expected cross-type ordering failure
+        }
+
+        try {
+            new SandboxEnumValue("com.acme.Status", "ALPHA", false, -2, false, false);
+            fail("Expected ordinal < -1 to throw IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            // Expected invalid ordinal failure
+        }
     }
 
     private static BoundSql stockXmlBoundSql(String mapperXml, String statementId, Object param) {

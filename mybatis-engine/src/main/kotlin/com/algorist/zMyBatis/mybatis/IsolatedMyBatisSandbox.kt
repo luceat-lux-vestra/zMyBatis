@@ -183,50 +183,47 @@ internal object IsolatedMyBatisSandbox {
         val type = value.javaClass
         if (!jdkOwned(type)) return false
         return when (value) {
-            is Map.Entry<*, *> -> {
-                if (!visited.add(value)) return false
-                try {
-                    safeInboundValue(value.key, visited) && safeInboundValue(value.value, visited)
-                } finally {
-                    visited.remove(value)
+            is Map.Entry<*, *> -> withVisited(value, visited) {
+                safeInboundValue(value.key, visited) && safeInboundValue(value.value, visited)
+            }
+
+            is Map<*, *> -> withVisited(value, visited) {
+                value.entries.all { (key, item) ->
+                    safeInboundValue(key, visited) && safeInboundValue(item, visited)
                 }
             }
 
-            is Map<*, *> -> {
-                if (!visited.add(value)) return false
-                try {
-                    value.entries.all { (key, item) ->
-                        safeInboundValue(key, visited) && safeInboundValue(item, visited)
-                    }
-                } finally {
-                    visited.remove(value)
-                }
-            }
-
-            is Collection<*> -> {
-                if (!visited.add(value)) return false
-                try {
-                    value.all { safeInboundValue(it, visited) }
-                } finally {
-                    visited.remove(value)
-                }
+            is Collection<*> -> withVisited(value, visited) {
+                value.all { safeInboundValue(it, visited) }
             }
 
             else -> {
                 if (type.isArray) {
-                    if (!visited.add(value)) return false
-                    try {
+                    withVisited(value, visited) {
                         (0 until ReflectArray.getLength(value)).all { index ->
                             safeInboundValue(ReflectArray.get(value, index), visited)
                         }
-                    } finally {
-                        visited.remove(value)
                     }
                 } else {
                     true
                 }
             }
         }
+    }
+
+    private inline fun withVisited(
+        value: Any,
+        visited: MutableSet<Any>,
+        block: () -> Boolean,
+    ): Boolean {
+        if (!visited.add(value)) return false
+        val accepted: Boolean
+        try {
+            accepted = block()
+        } finally {
+            visited.remove(value)
+        }
+        return accepted
     }
 
     internal fun jdkOwned(type: Class<*>): Boolean = when {

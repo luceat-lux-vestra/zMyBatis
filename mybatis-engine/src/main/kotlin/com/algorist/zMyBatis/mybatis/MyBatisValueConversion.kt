@@ -325,8 +325,6 @@ internal object MyBatisValueConversion {
                     if (converted.toInstant() != value.value) outOfRange() else RuntimeValueResult.Ready(converted)
                 } catch (_: IllegalArgumentException) {
                     outOfRange()
-                } catch (_: ArithmeticException) {
-                    outOfRange()
                 }
                 else -> typeMismatch()
             }

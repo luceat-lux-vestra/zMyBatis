@@ -539,51 +539,14 @@ public final class MyBatisSandboxAgent {
             return CrossLoaderCopy.ready(enumValue.constantName());
         }
         if (value instanceof Map<?, ?> map) {
-            Map<Object, Object> copy = new LinkedHashMap<>();
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                CrossLoaderCopy copiedKey = copyAcrossLoader(entry.getKey(), sandboxLoader);
-                if (!copiedKey.supported) {
-                    return copiedKey;
-                }
-                CrossLoaderCopy copiedValue = copyAcrossLoader(entry.getValue(), sandboxLoader);
-                if (!copiedValue.supported) {
-                    return copiedValue;
-                }
-                copy.put(copiedKey.value, copiedValue.value);
-            }
-            return CrossLoaderCopy.ready(copy);
+            return copyMapAcrossLoader(map, sandboxLoader);
         }
         if (value instanceof List<?> list) {
-            List<Object> copy = new ArrayList<>(list.size());
-            for (Object item : list) {
-                CrossLoaderCopy copied = copyAcrossLoader(item, sandboxLoader);
-                if (!copied.supported) {
-                    return copied;
-                }
-                copy.add(copied.value);
-            }
-            return CrossLoaderCopy.ready(copy);
+            return copyListAcrossLoader(list, sandboxLoader);
         }
         Class<?> type = value.getClass();
         if (type.isArray()) {
-            Class<?> componentType = type.getComponentType();
-            if (!componentType.isPrimitive() && !SandboxParameterBuilder.isJdkOwned(componentType)) {
-                return CrossLoaderCopy.unsupported(type.getName());
-            }
-            int size = Array.getLength(value);
-            Object copy = Array.newInstance(componentType, size);
-            for (int i = 0; i < size; i++) {
-                CrossLoaderCopy copied = copyAcrossLoader(Array.get(value, i), sandboxLoader);
-                if (!copied.supported) {
-                    return copied;
-                }
-                try {
-                    Array.set(copy, i, copied.value);
-                } catch (IllegalArgumentException e) {
-                    return CrossLoaderCopy.unsupported(type.getName());
-                }
-            }
-            return CrossLoaderCopy.ready(copy);
+            return copyArrayAcrossLoader(value, type, sandboxLoader);
         }
         ClassLoader valueLoader = type.getClassLoader();
         if (valueLoader == sandboxLoader) {
@@ -593,6 +556,58 @@ public final class MyBatisSandboxAgent {
             return CrossLoaderCopy.ready(value);
         }
         return CrossLoaderCopy.unsupported(type.getName());
+    }
+
+    private static CrossLoaderCopy copyMapAcrossLoader(Map<?, ?> map, ClassLoader sandboxLoader) {
+        Map<Object, Object> copy = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            CrossLoaderCopy copiedKey = copyAcrossLoader(entry.getKey(), sandboxLoader);
+            if (!copiedKey.supported) {
+                return copiedKey;
+            }
+            CrossLoaderCopy copiedValue = copyAcrossLoader(entry.getValue(), sandboxLoader);
+            if (!copiedValue.supported) {
+                return copiedValue;
+            }
+            copy.put(copiedKey.value, copiedValue.value);
+        }
+        return CrossLoaderCopy.ready(copy);
+    }
+
+    private static CrossLoaderCopy copyListAcrossLoader(List<?> list, ClassLoader sandboxLoader) {
+        List<Object> copy = new ArrayList<>(list.size());
+        for (Object item : list) {
+            CrossLoaderCopy copied = copyAcrossLoader(item, sandboxLoader);
+            if (!copied.supported) {
+                return copied;
+            }
+            copy.add(copied.value);
+        }
+        return CrossLoaderCopy.ready(copy);
+    }
+
+    private static CrossLoaderCopy copyArrayAcrossLoader(
+            Object array,
+            Class<?> arrayType,
+            ClassLoader sandboxLoader) {
+        Class<?> componentType = arrayType.getComponentType();
+        if (!componentType.isPrimitive() && !SandboxParameterBuilder.isJdkOwned(componentType)) {
+            return CrossLoaderCopy.unsupported(arrayType.getName());
+        }
+        int size = Array.getLength(array);
+        Object copy = Array.newInstance(componentType, size);
+        for (int i = 0; i < size; i++) {
+            CrossLoaderCopy copied = copyAcrossLoader(Array.get(array, i), sandboxLoader);
+            if (!copied.supported) {
+                return copied;
+            }
+            try {
+                Array.set(copy, i, copied.value);
+            } catch (IllegalArgumentException e) {
+                return CrossLoaderCopy.unsupported(arrayType.getName());
+            }
+        }
+        return CrossLoaderCopy.ready(copy);
     }
 
     private static Map<String, Object> ready(

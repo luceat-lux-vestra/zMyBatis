@@ -269,13 +269,13 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             if (collectionValue instanceof SandboxDtoMap) {
                 throw new SandboxDtoMap.DtoForEachIterationUnsupportedException();
             }
-            boolean hadPrevious = bindings.containsKey(SYNTHETIC_COLLECTION_KEY);
-            Object previous = bindings.put(SYNTHETIC_COLLECTION_KEY, collectionValue);
+            String syntheticKey = allocateUniqueSyntheticKey(bindings);
+            bindings.put(syntheticKey, collectionValue);
             try {
                 ForEachSqlNode delegate = new ForEachSqlNode(
                     configuration,
                     contents,
-                    SYNTHETIC_COLLECTION_KEY,
+                    syntheticKey,
                     nullable,
                     index,
                     item,
@@ -285,12 +285,29 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                 );
                 return delegate.apply(context);
             } finally {
-                if (hadPrevious) {
-                    bindings.put(SYNTHETIC_COLLECTION_KEY, previous);
-                } else {
-                    bindings.remove(SYNTHETIC_COLLECTION_KEY);
+                if (bindings.get(syntheticKey) == collectionValue) {
+                    bindings.remove(syntheticKey);
                 }
             }
+        }
+
+        private static String allocateUniqueSyntheticKey(Map<String, Object> bindings) {
+            if (!isKeyInUse(bindings, SYNTHETIC_COLLECTION_KEY)) {
+                return SYNTHETIC_COLLECTION_KEY;
+            }
+            int suffix = 1;
+            while (isKeyInUse(bindings, SYNTHETIC_COLLECTION_KEY + suffix)) {
+                suffix++;
+            }
+            return SYNTHETIC_COLLECTION_KEY + suffix;
+        }
+
+        private static boolean isKeyInUse(Map<String, Object> bindings, String candidate) {
+            if (bindings.containsKey(candidate)) {
+                return true;
+            }
+            Object parameter = bindings.get(DynamicContext.PARAMETER_OBJECT_KEY);
+            return parameter instanceof Map<?, ?> parameterMap && parameterMap.containsKey(candidate);
         }
     }
 

@@ -786,19 +786,19 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find">SELECT 1 <foreach collection="_parameter" item="entry"><if test="entry > right">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <foreach collection="args" item="entry"><if test="entry > right">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <foreach collection="statuses" item="a"><foreach collection="statuses" item="b"><if test="a > b">AND 1 = 1</if></foreach></foreach></select>""",
-            """<select id="find"><bind name="statuses" value="{left, right}"/><bind name="aliasStatuses" value="statuses"/>SELECT 1 <foreach collection="aliasStatuses" item="a"><if test="a > right">AND 1 = 1</if></foreach></select>""",
-            """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <if test="statuses[0] > right">WHERE 1 = 1</if></select>""",
-            """<select id="find"><if test="limit > 5"><bind name="statuses" value="{left, right}"/></if>SELECT 1 <foreach collection="statuses" item="a"><if test="a > right">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="statuses" value="{left, right}"/><bind name="aliasStatuses" value="statuses"/>SELECT 1 <foreach collection="aliasStatuses" item="a"><if test="a > 'ALPHA'">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <if test="statuses[0] > 'ALPHA'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><if test="limit > 5"><bind name="statuses" value="{left, right}"/></if>SELECT 1 <foreach collection="statuses" item="a"><if test="a > 'ALPHA'">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <if test="statuses.first > statuses.second">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="m" value="#{'length': left}"/><bind name="n" value="#{'length': right}"/>SELECT 1 <if test="m.length &lt; n.length">WHERE 1 = 1</if></select>""",
-            """<select id="find"><bind name="statuses" value="#{'size': left}"/>SELECT 1 <if test="statuses['size'] > right">WHERE 1 = 1</if></select>""",
-            """<select id="find"><bind name="nested" value="#{'inner': #{'x': left}}"/>SELECT 1 <if test="nested.inner.x > right">WHERE 1 = 1</if></select>""",
-            """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <foreach collection="statuses.values" item="v"><if test="v > right">AND 1 = 1</if></foreach></select>""",
-            """<select id="find"><bind name="matrix" value="{{left, right}}"/>SELECT 1 <foreach collection="matrix" item="row"><foreach collection="row" item="cell"><if test="cell > right">AND 1 = 1</if></foreach></foreach></select>""",
+            """<select id="find"><bind name="statuses" value="#{'size': left}"/>SELECT 1 <if test="statuses['size'] > 'ALPHA'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="nested" value="#{'inner': #{'x': left}}"/>SELECT 1 <if test="nested.inner.x > 'ALPHA'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <foreach collection="statuses.values" item="v"><if test="v > 'ALPHA'">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="matrix" value="{{left, right}}"/>SELECT 1 <foreach collection="matrix" item="row"><foreach collection="row" item="cell"><if test="cell > 'ALPHA'">AND 1 = 1</if></foreach></foreach></select>""",
             """<select id="find">SELECT 1 <if test="(left || right) > 'ALPHA'">WHERE 1 = 1</if></select>""",
             """<select id="find">SELECT 1 <if test="['left'] > ['right']">WHERE 1 = 1</if></select>""",
-            """<select id="find">SELECT 1 <if test="['_parameter'].left > right">WHERE 1 = 1</if></select>""",
-            """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <if test="['args']['left'] > right">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="['_parameter'].left > 'ALPHA'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <if test="['args']['left'] > 'ALPHA'">WHERE 1 = 1</if></select>""",
         ).forEach { body ->
             val src = xmlSource(body = body, parameters = listOf(leftEnum, rightEnum, limitParam))
             val contract = MyBatisInvocationContractFactory.build(src)
@@ -821,9 +821,9 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // transport alters key equality (e.g. byStatus['ZEBRA'] lookup, key collision, foreach index ordering)
         listOf(
             """<select id="find">SELECT 1 <foreach collection="#{left: 1}" index="a" item="v1"><foreach collection="#{right: 1}" index="b" item="v2"><if test="a > b">AND 1 = 1</if></foreach></foreach></select>""",
-            """<select id="find"><bind name="byStatus" value="#{left: 1}"/>SELECT 1 <foreach collection="byStatus" index="a" item="v"><if test="a > right">AND 1 = 1</if></foreach></select>""",
-            """<select id="find"><bind name="byStatus" value="#{left: 1}"/>SELECT 1 <foreach collection="byStatus.keySet" item="k"><if test="k > right">AND 1 = 1</if></foreach></select>""",
-            """<select id="find"><bind name="nestedMaps" value="{#{left: 1}}"/>SELECT 1 <foreach collection="nestedMaps" index="i" item="m"><foreach collection="m" index="k" item="v"><if test="k > right">AND 1 = 1</if></foreach></foreach></select>""",
+            """<select id="find"><bind name="byStatus" value="#{left: 1}"/>SELECT 1 <foreach collection="byStatus" index="a" item="v"><if test="a > 'ALPHA'">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="byStatus" value="#{left: 1}"/>SELECT 1 <foreach collection="byStatus.keySet" item="k"><if test="k > 'ALPHA'">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="nestedMaps" value="{#{left: 1}}"/>SELECT 1 <foreach collection="nestedMaps" index="i" item="m"><foreach collection="m" index="k" item="v"><if test="k > 'ALPHA'">AND 1 = 1</if></foreach></foreach></select>""",
             """<select id="find"><bind name="byStatus" value="#{right: 2}"/>SELECT 1 <if test="byStatus['ZEBRA'] > 1">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="byStatus" value="#{['right']: 2}"/>SELECT 1 <if test="byStatus['ZEBRA'] > 1">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="args" value="_parameter"/><bind name="byStatus" value="#{['args']['right']: 2}"/>SELECT 1 <if test="byStatus['ZEBRA'] > 1">WHERE 1 = 1</if></select>""",
@@ -1153,6 +1153,160 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         )
         val dtoSelfPrepared = prepareXml(dtoSelfAndNullSrc, dtoSelfContract, dtoSelfEnv, pgTarget.effectiveDatabaseId)
         assertEquals("SELECT 1 WHERE id = ?", normalize(dtoSelfPrepared.sqlWithPlaceholders))
+    }
+
+    fun testRepeatedBindExpressionAfterDependencyReassignmentPreservesChronologicalOriginOrder() {
+        val pgTarget = target("PostgreSQL", SqlDialect.POSTGRESQL)
+
+        // 1. Rebinding `x` from a constant to caller `userId` and then repeating `<bind name="col" value="x"/>`
+        //    must not deduplicate away the later `col -> x` entry; unapproved raw `userId` must fail closed.
+        val unapprovedRawSrc = xmlSource(
+            body = """
+                <select id="find">
+                  <bind name="x" value="'1'"/>
+                  <bind name="col" value="x"/>
+                  <bind name="x" value="userId"/>
+                  <bind name="col" value="x"/>
+                  SELECT ${raw("col")}
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "userId", "java.lang.String", "userId")),
+        )
+        val unapprovedContract = MyBatisInvocationContractFactory.build(unapprovedRawSrc)
+        assertFalse(unapprovedContract.requirements.single().usesRawInterpolation)
+        val unapprovedEnv = environment(
+            unapprovedContract,
+            listOf(unapprovedContract.requirements.single().id to InputValue.Text("evil_col")),
+        )
+        val unapprovedReq = (
+            MyBatisPreparationRequest.create(
+                unapprovedRawSrc,
+                unapprovedContract,
+                unapprovedEnv,
+                pgTarget.effectiveDatabaseId,
+            ) as PreparationRequestResult.Ready
+            ).request
+        val unapprovedRes = XmlMapperPreparationEngine.prepare(unapprovedReq)
+        assertTrue(
+            "Expected reassigned bind origin to fail closed without raw approval, got $unapprovedRes",
+            unapprovedRes is PreparationResult.Failed,
+        )
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (unapprovedRes as PreparationResult.Failed).failure.kind)
+        assertEquals("xml-preparation-raw-input-unsupported", unapprovedRes.failure.code)
+
+        // 2. Same rebind sequence pointing at a custom-toString() enum (even if raw-approved on another path)
+        //    must fail closed with ENUM_RAW_TO_STRING_UNSUPPORTED.
+        val customEnumParam = JavaMethodParameterMetadata(
+            index = 0,
+            sourceName = "status",
+            typeIdentity = JavaTypeIdentity("com.acme.CustomStatus"),
+            myBatisParamAlias = "status",
+            enumMetadata = JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = true),
+        )
+        val enumRebindSrc = xmlSource(
+            body = """
+                <select id="find">
+                  <if test="false">SELECT ${raw("status")}</if>
+                  <bind name="x" value="'1'"/>
+                  <bind name="col" value="x"/>
+                  <bind name="x" value="status"/>
+                  <bind name="col" value="x"/>
+                  SELECT ${raw("col")}
+                </select>
+            """.trimIndent(),
+            parameters = listOf(customEnumParam),
+        )
+        val enumRebindContract = MyBatisInvocationContractFactory.build(enumRebindSrc)
+        assertTrue(enumRebindContract.requirements.single().usesRawInterpolation)
+        val enumRebindEnv = environment(
+            enumRebindContract,
+            listOf(enumRebindContract.requirements.single().id to InputValue.Text("OPEN")),
+        )
+        val enumRebindReq = (
+            MyBatisPreparationRequest.create(
+                enumRebindSrc,
+                enumRebindContract,
+                enumRebindEnv,
+                pgTarget.effectiveDatabaseId,
+            ) as PreparationRequestResult.Ready
+            ).request
+        val enumRebindRes = XmlMapperPreparationEngine.prepare(enumRebindReq)
+        assertTrue(
+            "Expected custom-toString enum via reassigned bind origin to fail closed, got $enumRebindRes",
+            enumRebindRes is PreparationResult.Failed,
+        )
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (enumRebindRes as PreparationResult.Failed).failure.kind)
+        assertEquals("mybatis-enum-raw-to-string-unsupported", enumRebindRes.failure.code)
+    }
+
+    fun testPaddedFragmentIdsMatchVerbatimAcrossContractDiscoveryAndOgnlAdmission() {
+        val pgTarget = target("PostgreSQL", SqlDialect.POSTGRESQL)
+
+        // 1. Contract discovery must retain raw-input authorization and bound parameters inside `<sql id="columns ">`.
+        val paddedRawSrc = xmlSource(
+            body = """
+                <sql id="columns ">${raw("column")} FROM orders WHERE id = #{id}</sql>
+                <select id="find">SELECT <include refid="columns "/></select>
+            """.trimIndent(),
+            parameters = listOf(
+                parameter(0, "column", "java.lang.String", "column"),
+                parameter(1, "id", "java.lang.Long", "id"),
+            ),
+        )
+        val paddedContract = MyBatisInvocationContractFactory.build(paddedRawSrc)
+        val colId = paddedContract.aliases.single { it.name == "column" }.requirementId
+        val idParamId = paddedContract.aliases.single { it.name == "id" }.requirementId
+        val colReq = paddedContract.requirements.single { it.id == colId }
+        val idReq = paddedContract.requirements.single { it.id == idParamId }
+        assertTrue("Padded include fragment must propagate raw approval to @Param(\"column\")", colReq.usesRawInterpolation)
+        assertFalse(idReq.usesRawInterpolation)
+
+        val paddedEnv = environment(
+            paddedContract,
+            listOf(
+                colReq.id to InputValue.Text("order_name"),
+                idReq.id to InputValue.IntegerValue(BigInteger.valueOf(7L)),
+            ),
+        )
+        val prepared = prepareXml(paddedRawSrc, paddedContract, paddedEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT order_name FROM orders WHERE id = ?", normalize(prepared.sqlWithPlaceholders))
+        assertTrue(prepared.rawInterpolations.isNotEmpty())
+
+        // 2. DynamicOgnlSafetyAdmission must also resolve padded `<sql id="cmp ">` verbatim and reject enum comparisons.
+        val enumParam = JavaMethodParameterMetadata(
+            index = 0,
+            sourceName = "left",
+            typeIdentity = JavaTypeIdentity("com.acme.Status"),
+            myBatisParamAlias = "left",
+            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+        )
+        val paddedEnumSrc = xmlSource(
+            body = """
+                <sql id="cmp "><if test="left &gt; 'ALPHA'">WHERE 1 = 1</if></sql>
+                <select id="find">SELECT 1 <include refid="cmp "/></select>
+            """.trimIndent(),
+            parameters = listOf(enumParam),
+        )
+        val paddedEnumContract = MyBatisInvocationContractFactory.build(paddedEnumSrc)
+        val paddedEnumEnv = environment(
+            paddedEnumContract,
+            listOf(paddedEnumContract.requirements.single().id to InputValue.Text("ALPHA")),
+        )
+        val paddedEnumReq = (
+            MyBatisPreparationRequest.create(
+                paddedEnumSrc,
+                paddedEnumContract,
+                paddedEnumEnv,
+                pgTarget.effectiveDatabaseId,
+            ) as PreparationRequestResult.Ready
+            ).request
+        val paddedEnumRes = XmlMapperPreparationEngine.prepare(paddedEnumReq)
+        assertTrue(
+            "Expected enum relational comparison in padded <sql id=\"cmp \"> to fail closed, got $paddedEnumRes",
+            paddedEnumRes is PreparationResult.Failed,
+        )
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (paddedEnumRes as PreparationResult.Failed).failure.kind)
+        assertEquals("mybatis-enum-relational-comparison-unsupported", paddedEnumRes.failure.code)
     }
 
     private fun xmlSource(

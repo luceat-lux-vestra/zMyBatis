@@ -22,19 +22,21 @@ internal object SqlTemporalLiteralRenderer {
     private const val MSSQL_MAX_OFFSET_SECONDS = 14 * 3600
     private const val MSSQL_MIN_NANO_STEP = 100
     private const val SUB_MICROSECOND_NANO_STEP = 1_000
+    private const val SQL_DATE_PREFIX = "DATE '"
+    private const val SQL_TIMESTAMP_PREFIX = "TIMESTAMP '"
 
     fun renderDate(dialect: SqlDialect, value: LocalDate): RenderResult {
         val formatted = DateTimeFormatter.ISO_LOCAL_DATE.format(value)
         return when (dialect) {
             SqlDialect.POSTGRESQL, SqlDialect.H2 ->
-                RenderResult.Ready("DATE '$formatted'")
+                RenderResult.Ready("$SQL_DATE_PREFIX$formatted'")
             SqlDialect.MYSQL -> {
                 if (!isSupportedMysqlYear(value.year)) return RenderResult.ValueUnsupported
-                RenderResult.Ready("DATE '$formatted'")
+                RenderResult.Ready("$SQL_DATE_PREFIX$formatted'")
             }
             SqlDialect.ORACLE -> {
                 if (!isSupportedOracleYear(value.year)) return RenderResult.ValueUnsupported
-                RenderResult.Ready("DATE '$formatted'")
+                RenderResult.Ready("$SQL_DATE_PREFIX$formatted'")
             }
             SqlDialect.MSSQL -> {
                 if (!isSupportedMssqlYear(value.year)) return RenderResult.ValueUnsupported
@@ -62,16 +64,16 @@ internal object SqlTemporalLiteralRenderer {
         val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(value.toLocalDate())
         return when (dialect) {
             SqlDialect.POSTGRESQL, SqlDialect.H2 ->
-                RenderResult.Ready("TIMESTAMP '$datePart ${formatLocalTime(value.toLocalTime())}'")
+                RenderResult.Ready("$SQL_TIMESTAMP_PREFIX$datePart ${formatLocalTime(value.toLocalTime())}'")
             SqlDialect.MYSQL -> {
                 if (!isSupportedMysqlYear(value.year) || value.nano % SUB_MICROSECOND_NANO_STEP != 0) {
                     return RenderResult.ValueUnsupported
                 }
-                RenderResult.Ready("TIMESTAMP '$datePart ${formatLocalTime(value.toLocalTime())}'")
+                RenderResult.Ready("$SQL_TIMESTAMP_PREFIX$datePart ${formatLocalTime(value.toLocalTime())}'")
             }
             SqlDialect.ORACLE -> {
                 if (!isSupportedOracleYear(value.year)) return RenderResult.ValueUnsupported
-                RenderResult.Ready("TIMESTAMP '$datePart ${formatLocalTime(value.toLocalTime())}'")
+                RenderResult.Ready("$SQL_TIMESTAMP_PREFIX$datePart ${formatLocalTime(value.toLocalTime())}'")
             }
             SqlDialect.MSSQL -> {
                 if (!isSupportedMssqlYear(value.year) || value.nano % MSSQL_MIN_NANO_STEP != 0) {
@@ -105,7 +107,7 @@ internal object SqlTemporalLiteralRenderer {
                 if (!isSupportedOracleYear(utc.year)) return RenderResult.ValueUnsupported
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
                 val timePart = formatLocalTime(utc.toLocalTime())
-                RenderResult.Ready("TIMESTAMP '$datePart $timePart +00:00'")
+                RenderResult.Ready("$SQL_TIMESTAMP_PREFIX$datePart $timePart +00:00'")
             }
             SqlDialect.MSSQL -> {
                 if (!isSupportedMssqlYear(utc.year) || value.nano % MSSQL_MIN_NANO_STEP != 0) {
@@ -147,7 +149,7 @@ internal object SqlTemporalLiteralRenderer {
                 }
                 val offsetText = formatNumericOffset(value.offset, allowSeconds = false)
                     ?: return RenderResult.ValueUnsupported
-                RenderResult.Ready("TIMESTAMP '$datePart $timePart $offsetText'")
+                RenderResult.Ready("$SQL_TIMESTAMP_PREFIX$datePart $timePart $offsetText'")
             }
             SqlDialect.MSSQL -> renderMssqlOffsetDateTime(value, datePart)
             SqlDialect.H2 -> {

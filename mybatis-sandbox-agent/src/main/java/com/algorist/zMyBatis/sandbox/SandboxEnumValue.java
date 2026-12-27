@@ -10,8 +10,12 @@ import java.util.Objects;
  * <p>Mirrors stock MyBatis 3.6.0 shaded OGNL enum semantics:
  * <ul>
  *   <li>Same-type enum {@code ==}/{@code !=} and {@code null} checks match stock OGNL.</li>
- *   <li>Cross-type enum equality and enum-to-{@link String} comparisons throw
- *       {@link IllegalArgumentException}, matching stock {@code OgnlOps.compareWithConversion}.</li>
+ *   <li>Ordering comparisons ({@link #compareTo}) across differing enum types throw
+ *       {@link IllegalArgumentException}, matching stock {@code OgnlOps.compareWithConversion};
+ *       {@link #equals(Object)} returns {@code false} for non-matching values without throwing.</li>
+ *   <li>An {@code ordinal} of {@code -1} denotes unavailable enum declaration-order metadata (when
+ *       {@code enumConstants} is absent), in which case {@link #compareTo} falls back to
+ *       {@link #constantName()} ordering; values below {@code -1} are rejected at construction.</li>
  *   <li>Calling {@link #toString()} on an enum with a custom {@code toString()} override throws
  *       {@link EnumToStringUnsupportedException} so raw interpolation or string coercion fails
  *       closed instead of silently emitting {@link #constantName()}.</li>
@@ -34,6 +38,9 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
             boolean definesOrdinalPropertyGetter) {
         this.enumType = Objects.requireNonNull(enumType, "enumType");
         this.constantName = Objects.requireNonNull(constantName, "constantName");
+        if (ordinal < -1) {
+            throw new IllegalArgumentException("ordinal must be >= -1");
+        }
         this.overridesToString = overridesToString;
         this.ordinal = ordinal;
         this.definesNamePropertyGetter = definesNamePropertyGetter;

@@ -65,22 +65,19 @@ internal class DatabaseToolsSqlLexicalContextValidator(
                 if (tokenType == SqlTokens.MYSQL_PRAGMA_BEGIN || tokenType == SqlTokens.MYSQL_PRAGMA_END) {
                     return SqlLexicalContextValidationResult.REJECTED
                 }
-                if (tokenType in SqlTokens.BLOCK_COMMENT_TOKENS) {
-                    if (isMySqlConditionalComment(sql, start, end)) {
-                        return SqlLexicalContextValidationResult.REJECTED
-                    }
+                if (tokenType in SqlTokens.BLOCK_COMMENT_TOKENS && isMySqlConditionalComment(sql, start, end)) {
+                    return SqlLexicalContextValidationResult.REJECTED
                 }
-                if (tokenType == SqlTokens.SQL_STRING_TOKEN || tokenType == SqlTokens.SQL_IDENT_DELIMITED) {
-                    if (hasAmbiguousMySqlBackslashQuote(sql, start, end)) {
-                        return SqlLexicalContextValidationResult.REJECTED
-                    }
+                if (
+                    (tokenType == SqlTokens.SQL_STRING_TOKEN || tokenType == SqlTokens.SQL_IDENT_DELIMITED) &&
+                    hasAmbiguousMySqlBackslashQuote(sql, start, end)
+                ) {
+                    return SqlLexicalContextValidationResult.REJECTED
                 }
             }
 
-            if (dialect == SqlDialect.H2) {
-                if (start < end && sql[start] == '[') {
-                    return SqlLexicalContextValidationResult.REJECTED
-                }
+            if (dialect == SqlDialect.H2 && start < end && sql[start] == '[') {
+                return SqlLexicalContextValidationResult.REJECTED
             }
 
             if (tokenType == SqlCommonTokens.SQL_QUESTION_MARK && end == start + 1 && start in expectedOffsets) {
