@@ -69,8 +69,7 @@ internal object IsolatedOgnlAstAdmission {
         "length",
     )
 
-    private val mapCollectionViewProperties = setOf(
-        "values",
+    private val mapKeyViewProperties = setOf(
         "keys",
         "keySet",
     )
@@ -101,6 +100,8 @@ internal object IsolatedOgnlAstAdmission {
     data class EnumTrackingState(
         val enumIdentifiers: Set<String> = emptySet(),
         val enumCollectionAliases: Set<String> = emptySet(),
+        val enumKeyMapAliases: Set<String> = emptySet(),
+        val enumKeyMapContainerAliases: Set<String> = emptySet(),
         val paramMapAliases: Set<String> = emptySet(),
         val paramMapEnumProperties: Set<String> = emptySet(),
         val singleDirectEnum: Boolean = false,
@@ -110,11 +111,15 @@ internal object IsolatedOgnlAstAdmission {
             get() = singleDirectEnum ||
                 enumIdentifiers.isNotEmpty() ||
                 enumCollectionAliases.isNotEmpty() ||
+                enumKeyMapAliases.isNotEmpty() ||
+                enumKeyMapContainerAliases.isNotEmpty() ||
                 paramMapEnumProperties.isNotEmpty()
 
         fun join(other: EnumTrackingState): EnumTrackingState = EnumTrackingState(
             enumIdentifiers = enumIdentifiers + other.enumIdentifiers,
             enumCollectionAliases = enumCollectionAliases + other.enumCollectionAliases,
+            enumKeyMapAliases = enumKeyMapAliases + other.enumKeyMapAliases,
+            enumKeyMapContainerAliases = enumKeyMapContainerAliases + other.enumKeyMapContainerAliases,
             paramMapAliases = paramMapAliases + other.paramMapAliases,
             paramMapEnumProperties = paramMapEnumProperties + other.paramMapEnumProperties,
             singleDirectEnum = singleDirectEnum || other.singleDirectEnum,
@@ -123,16 +128,16 @@ internal object IsolatedOgnlAstAdmission {
 
         fun withBinding(
             name: String,
-            mayEvaluateToEnum: Boolean,
-            mayEvaluateToParamMap: Boolean,
-            mayBeEnumContainer: Boolean = false,
+            classification: EnumExpressionClassification,
         ): EnumTrackingState = EnumTrackingState(
-            enumIdentifiers = if (mayEvaluateToEnum) enumIdentifiers + name else enumIdentifiers - name,
-            enumCollectionAliases = if (mayBeEnumContainer) enumCollectionAliases + name else enumCollectionAliases - name,
-            paramMapAliases = if (mayEvaluateToParamMap) paramMapAliases + name else paramMapAliases - name,
+            enumIdentifiers = if (classification.mayEvaluateToEnum) enumIdentifiers + name else enumIdentifiers - name,
+            enumCollectionAliases = if (classification.mayBeEnumContainer) enumCollectionAliases + name else enumCollectionAliases - name,
+            enumKeyMapAliases = if (classification.mayHaveEnumKeys) enumKeyMapAliases + name else enumKeyMapAliases - name,
+            enumKeyMapContainerAliases = if (classification.mayValueBeEnumKeyMap) enumKeyMapContainerAliases + name else enumKeyMapContainerAliases - name,
+            paramMapAliases = if (classification.mayEvaluateToParamMap) paramMapAliases + name else paramMapAliases - name,
             paramMapEnumProperties = paramMapEnumProperties,
             singleDirectEnum = singleDirectEnum,
-            nonEnumBindNames = if (mayEvaluateToEnum) nonEnumBindNames - name else nonEnumBindNames + name,
+            nonEnumBindNames = if (classification.mayEvaluateToEnum) nonEnumBindNames - name else nonEnumBindNames + name,
         )
     }
 
@@ -140,15 +145,25 @@ internal object IsolatedOgnlAstAdmission {
         val mayEvaluateToEnum: Boolean = false,
         val mayEvaluateToParamMap: Boolean = false,
         val mayBeEnumContainer: Boolean = false,
+        val mayHaveEnumKeys: Boolean = false,
+        val mayValueBeEnumKeyMap: Boolean = false,
     ) {
         fun mayYieldEnumElements(state: EnumTrackingState): Boolean =
             mayBeEnumContainer || (mayEvaluateToParamMap && state.paramMapEnumProperties.isNotEmpty())
+
+        fun hasAnyEnumTaint(state: EnumTrackingState): Boolean =
+            mayEvaluateToEnum ||
+                mayYieldEnumElements(state) ||
+                mayHaveEnumKeys ||
+                mayValueBeEnumKeyMap
 
         fun join(other: EnumExpressionClassification): EnumExpressionClassification =
             EnumExpressionClassification(
                 mayEvaluateToEnum = mayEvaluateToEnum || other.mayEvaluateToEnum,
                 mayEvaluateToParamMap = mayEvaluateToParamMap || other.mayEvaluateToParamMap,
                 mayBeEnumContainer = mayBeEnumContainer || other.mayBeEnumContainer,
+                mayHaveEnumKeys = mayHaveEnumKeys || other.mayHaveEnumKeys,
+                mayValueBeEnumKeyMap = mayValueBeEnumKeyMap || other.mayValueBeEnumKeyMap,
             )
 
         companion object {
@@ -157,6 +172,8 @@ internal object IsolatedOgnlAstAdmission {
                 mayEvaluateToEnum = true,
                 mayEvaluateToParamMap = false,
                 mayBeEnumContainer = true,
+                mayHaveEnumKeys = true,
+                mayValueBeEnumKeyMap = true,
             )
         }
     }
@@ -310,6 +327,8 @@ internal object IsolatedOgnlAstAdmission {
                             (state.singleDirectEnum && name != "_databaseId" && name !in state.nonEnumBindNames),
                         mayEvaluateToParamMap = name in state.paramMapAliases,
                         mayBeEnumContainer = name in state.enumCollectionAliases,
+                        mayHaveEnumKeys = name in state.enumKeyMapAliases,
+                        mayValueBeEnumKeyMap = name in state.enumKeyMapContainerAliases,
                     )
                 }
             }
@@ -325,28 +344,57 @@ internal object IsolatedOgnlAstAdmission {
             }
             "ASTList" -> {
                 val count = StaticOgnlAstParser.childCount(node)
-                val hasEnumElement = (0 until count).any { idx ->
+                var hasEnumValue = false
+                var hasEnumKeyMap = false
+                for (idx in 0 until count) {
                     val item = evaluateEnumValue(StaticOgnlAstParser.child(node, idx), state, depth + 1)
-                    item.mayEvaluateToEnum || item.mayYieldEnumElements(state)
+                    if (item.mayEvaluateToEnum || item.mayYieldEnumElements(state)) {
+                        hasEnumValue = true
+                    }
+                    if (item.mayHaveEnumKeys || item.mayValueBeEnumKeyMap) {
+                        hasEnumKeyMap = true
+                    }
                 }
-                if (hasEnumElement) {
-                    EnumExpressionClassification(mayBeEnumContainer = true)
+                if (hasEnumValue || hasEnumKeyMap) {
+                    EnumExpressionClassification(
+                        mayBeEnumContainer = hasEnumValue,
+                        mayValueBeEnumKeyMap = hasEnumKeyMap,
+                    )
                 } else {
                     EnumExpressionClassification.NONE
                 }
             }
             "ASTMap" -> {
                 val count = StaticOgnlAstParser.childCount(node)
-                val hasEnumEntry = (0 until count).any { idx ->
+                var hasEnumKey = false
+                var hasEnumValue = false
+                var hasNestedEnumKeyMap = false
+                for (idx in 0 until count) {
                     val entry = StaticOgnlAstParser.child(node, idx)
-                    entry.javaClass.simpleName == "ASTKeyValue" &&
-                        (0 until StaticOgnlAstParser.childCount(entry)).any { childIdx ->
-                            val part = evaluateEnumValue(StaticOgnlAstParser.child(entry, childIdx), state, depth + 1)
-                            part.mayEvaluateToEnum || part.mayYieldEnumElements(state)
+                    if (entry.javaClass.simpleName != "ASTKeyValue") continue
+                    val entryCount = StaticOgnlAstParser.childCount(entry)
+                    if (entryCount >= 1) {
+                        val keyClass = evaluateEnumValue(StaticOgnlAstParser.child(entry, 0), state, depth + 1)
+                        if (keyClass.hasAnyEnumTaint(state)) {
+                            hasEnumKey = true
                         }
+                    }
+                    if (entryCount >= 2) {
+                        val valueClass = evaluateEnumValue(StaticOgnlAstParser.child(entry, 1), state, depth + 1)
+                        if (valueClass.mayEvaluateToEnum || valueClass.mayYieldEnumElements(state)) {
+                            hasEnumValue = true
+                        }
+                        if (valueClass.mayHaveEnumKeys || valueClass.mayValueBeEnumKeyMap) {
+                            hasNestedEnumKeyMap = true
+                        }
+                    }
                 }
-                if (hasEnumEntry) {
-                    EnumExpressionClassification(mayBeEnumContainer = true)
+                if (hasEnumKey || hasEnumValue || hasNestedEnumKeyMap) {
+                    EnumExpressionClassification(
+                        mayBeEnumContainer = hasEnumValue,
+                        mayHaveEnumKeys = hasEnumKey,
+                        mayValueBeEnumKeyMap = hasNestedEnumKeyMap,
+                    )
                 } else {
                     EnumExpressionClassification.NONE
                 }
@@ -396,21 +444,45 @@ internal object IsolatedOgnlAstAdmission {
             )
         }
 
-        if (receiver.mayBeEnumContainer) {
+        if (receiver.mayBeEnumContainer || receiver.mayHaveEnumKeys || receiver.mayValueBeEnumKeyMap) {
             // Matches OGNL MapPropertyAccessor / ListPropertyAccessor / ArrayPropertyAccessor:
-            // non-indexed dot access to size/isEmpty/length returns numeric/boolean metadata,
-            // non-indexed values/keys/keySet returns a collection view, and any other dot key
-            // or indexed access (including map['size']) retrieves an element/entry.
+            // non-indexed dot access to size/isEmpty/length returns numeric/boolean metadata;
+            // non-indexed keys/keySet yields a collection of map keys; non-indexed values yields
+            // a collection of map values; any other dot key or indexed access (including map['size'])
+            // retrieves an element/value.
             outcome = outcome.join(
                 when {
                     !indexed && propName in collectionMetadataProperties ->
                         EnumExpressionClassification.NONE
-                    !indexed && propName in mapCollectionViewProperties ->
-                        EnumExpressionClassification(mayBeEnumContainer = true)
-                    else -> EnumExpressionClassification(
-                        mayEvaluateToEnum = true,
-                        mayBeEnumContainer = true,
-                    )
+                    !indexed && propName in mapKeyViewProperties ->
+                        if (receiver.mayHaveEnumKeys) {
+                            EnumExpressionClassification(
+                                mayBeEnumContainer = true,
+                                mayValueBeEnumKeyMap = true,
+                            )
+                        } else {
+                            EnumExpressionClassification.NONE
+                        }
+                    !indexed && propName == "values" ->
+                        if (receiver.mayBeEnumContainer || receiver.mayValueBeEnumKeyMap) {
+                            EnumExpressionClassification(
+                                mayBeEnumContainer = receiver.mayBeEnumContainer,
+                                mayValueBeEnumKeyMap = receiver.mayValueBeEnumKeyMap,
+                            )
+                        } else {
+                            EnumExpressionClassification.NONE
+                        }
+                    else ->
+                        if (receiver.mayBeEnumContainer || receiver.mayValueBeEnumKeyMap) {
+                            EnumExpressionClassification(
+                                mayEvaluateToEnum = receiver.mayBeEnumContainer,
+                                mayBeEnumContainer = receiver.mayBeEnumContainer,
+                                mayHaveEnumKeys = receiver.mayValueBeEnumKeyMap,
+                                mayValueBeEnumKeyMap = receiver.mayValueBeEnumKeyMap,
+                            )
+                        } else {
+                            EnumExpressionClassification.NONE
+                        }
                 },
             )
         }

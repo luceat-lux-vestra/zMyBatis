@@ -470,14 +470,7 @@ internal object DynamicOgnlSafetyAdmission {
                         WalkOutcome.Ok(state)
                     } else {
                         val classification = IsolatedOgnlAstAdmission.classifyEnumExpression(expr, state)
-                        WalkOutcome.Ok(
-                            state.withBinding(
-                                name = name,
-                                mayEvaluateToEnum = classification.mayEvaluateToEnum,
-                                mayEvaluateToParamMap = classification.mayEvaluateToParamMap,
-                                mayBeEnumContainer = classification.mayBeEnumContainer,
-                            ),
-                        )
+                        WalkOutcome.Ok(state.withBinding(name, classification))
                     }
                 }
             }
@@ -579,21 +572,23 @@ internal object DynamicOgnlSafetyAdmission {
                 var iterState = state
                 val indexName = element.getAttribute("index").trim()
                 if (indexName.isNotEmpty()) {
-                    iterState = iterState.withBinding(
-                        name = indexName,
-                        mayEvaluateToEnum = false,
-                        mayEvaluateToParamMap = false,
-                        mayBeEnumContainer = false,
-                    )
+                    val indexClassification = if (classification.mayHaveEnumKeys) {
+                        IsolatedOgnlAstAdmission.EnumExpressionClassification.TOP
+                    } else {
+                        IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE
+                    }
+                    iterState = iterState.withBinding(indexName, indexClassification)
                 }
                 val itemName = element.getAttribute("item").trim()
                 if (itemName.isNotEmpty()) {
-                    iterState = iterState.withBinding(
-                        name = itemName,
+                    val itemClassification = IsolatedOgnlAstAdmission.EnumExpressionClassification(
                         mayEvaluateToEnum = classification.mayYieldEnumElements(state),
                         mayEvaluateToParamMap = false,
                         mayBeEnumContainer = classification.mayBeEnumContainer,
+                        mayHaveEnumKeys = classification.mayValueBeEnumKeyMap,
+                        mayValueBeEnumKeyMap = classification.mayValueBeEnumKeyMap,
                     )
+                    iterState = iterState.withBinding(itemName, itemClassification)
                 }
                 when (
                     val inner = walkChildren(
