@@ -101,25 +101,7 @@ class ContractInputSwingRendererProjectFixtureTest : BasePlatformTestCase() {
     private fun field(editorKind: ContractInputEditorKind): ContractInputField {
         val raw = editorKind == ContractInputEditorKind.RAW_TEXT
         val inputKind = if (raw) InputKind.RAW_INTERPOLATION else InputKind.BOUND
-        val expectedType = when (editorKind) {
-            ContractInputEditorKind.TEXT -> ExpectedInputType(InputShape.SCALAR, InputScalarType.STRING)
-            ContractInputEditorKind.CHAR -> ExpectedInputType(InputShape.SCALAR, InputScalarType.CHAR)
-            ContractInputEditorKind.ENUM -> ExpectedInputType(InputShape.SCALAR, InputScalarType.ENUM, enumConstants = listOf("ACTIVE"))
-            ContractInputEditorKind.BOOLEAN -> ExpectedInputType(InputShape.SCALAR, InputScalarType.BOOLEAN)
-            ContractInputEditorKind.INTEGER -> ExpectedInputType(InputShape.SCALAR, InputScalarType.INTEGER)
-            ContractInputEditorKind.DECIMAL -> ExpectedInputType(InputShape.SCALAR, InputScalarType.DECIMAL)
-            ContractInputEditorKind.UUID -> ExpectedInputType(InputShape.SCALAR, InputScalarType.UUID)
-            ContractInputEditorKind.DATE -> ExpectedInputType(InputShape.TEMPORAL, InputScalarType.DATE)
-            ContractInputEditorKind.TIME -> ExpectedInputType(InputShape.TEMPORAL, InputScalarType.TIME)
-            ContractInputEditorKind.DATE_TIME -> ExpectedInputType(InputShape.TEMPORAL, InputScalarType.DATE_TIME)
-            ContractInputEditorKind.INSTANT -> ExpectedInputType(InputShape.TEMPORAL, InputScalarType.INSTANT)
-            ContractInputEditorKind.OFFSET_DATE_TIME -> ExpectedInputType(InputShape.TEMPORAL, InputScalarType.OFFSET_DATE_TIME)
-            ContractInputEditorKind.JSON_OBJECT -> ExpectedInputType(InputShape.OBJECT)
-            ContractInputEditorKind.JSON_LIST -> ExpectedInputType(InputShape.LIST)
-            ContractInputEditorKind.JSON_ARRAY -> ExpectedInputType(InputShape.ARRAY)
-            ContractInputEditorKind.JSON_MAP -> ExpectedInputType(InputShape.MAP)
-            ContractInputEditorKind.RAW_TEXT -> ExpectedInputType(InputShape.RAW_TEXT, InputScalarType.STRING)
-        }
+        val expectedType = EXPECTED_TYPE_BY_KIND.getValue(editorKind)
         val requirementId = InputRequirementId("fixture-${editorKind.name.lowercase()}")
         val provenance = InputProvenance(
             listOf(
@@ -151,5 +133,29 @@ class ContractInputSwingRendererProjectFixtureTest : BasePlatformTestCase() {
     private companion object {
         val FILE = SourceFileId("fixture://contract-input-renderer")
         val REVISION = SourceRevision("fixture-revision")
+        val EXPECTED_TYPE_BY_KIND: Map<ContractInputEditorKind, ExpectedInputType> = mapOf(
+            ContractInputEditorKind.TEXT to ExpectedInputType(InputShape.SCALAR, InputScalarType.STRING),
+            ContractInputEditorKind.CHAR to ExpectedInputType(InputShape.SCALAR, InputScalarType.CHAR),
+            ContractInputEditorKind.ENUM to ExpectedInputType(
+                InputShape.SCALAR,
+                InputScalarType.ENUM,
+                enumConstants = listOf("ACTIVE"),
+            ),
+            ContractInputEditorKind.BOOLEAN to ExpectedInputType(InputShape.SCALAR, InputScalarType.BOOLEAN),
+            ContractInputEditorKind.INTEGER to ExpectedInputType(InputShape.SCALAR, InputScalarType.INTEGER),
+            ContractInputEditorKind.DECIMAL to ExpectedInputType(InputShape.SCALAR, InputScalarType.DECIMAL),
+            ContractInputEditorKind.UUID to ExpectedInputType(InputShape.SCALAR, InputScalarType.UUID),
+            ContractInputEditorKind.DATE to ExpectedInputType(InputShape.TEMPORAL, InputScalarType.DATE),
+            ContractInputEditorKind.TIME to ExpectedInputType(InputShape.TEMPORAL, InputScalarType.TIME),
+            ContractInputEditorKind.DATE_TIME to ExpectedInputType(InputShape.TEMPORAL, InputScalarType.DATE_TIME),
+            ContractInputEditorKind.INSTANT to ExpectedInputType(InputShape.TEMPORAL, InputScalarType.INSTANT),
+            ContractInputEditorKind.OFFSET_DATE_TIME to
+                ExpectedInputType(InputShape.TEMPORAL, InputScalarType.OFFSET_DATE_TIME),
+            ContractInputEditorKind.JSON_OBJECT to ExpectedInputType(InputShape.OBJECT),
+            ContractInputEditorKind.JSON_LIST to ExpectedInputType(InputShape.LIST),
+            ContractInputEditorKind.JSON_ARRAY to ExpectedInputType(InputShape.ARRAY),
+            ContractInputEditorKind.JSON_MAP to ExpectedInputType(InputShape.MAP),
+            ContractInputEditorKind.RAW_TEXT to ExpectedInputType(InputShape.RAW_TEXT, InputScalarType.STRING),
+        )
     }
 }

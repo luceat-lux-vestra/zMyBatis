@@ -35,7 +35,7 @@ class XmlMapperPreparationProjectionParityTest {
         assertFalse(projected.contains("<resultMap"))
         assertFalse(projected.contains("resultMap="))
         assertFalse(projected.contains("resultType="))
-        assertTrue(projected.contains("parameterType=\"map\""))
+        assertTrue(projected.contains(PARAMETER_TYPE_MAP_ATTR))
     }
 
     @Test
@@ -49,7 +49,7 @@ class XmlMapperPreparationProjectionParityTest {
 
         val projected = ready(fixture).documents.single { it.rootStatementDocument }.content
         assertFalse(projected.contains("resultType="))
-        assertTrue(projected.contains("parameterType=\"map\""))
+        assertTrue(projected.contains(PARAMETER_TYPE_MAP_ATTR))
     }
 
     @Test
@@ -262,7 +262,7 @@ class XmlMapperPreparationProjectionParityTest {
         )
         val projected = ready(dtoFixture, null)
         val rootContent = projected.documents.single { it.rootStatementDocument }.content
-        assertTrue(rootContent.contains("parameterType=\"map\""))
+        assertTrue(rootContent.contains(PARAMETER_TYPE_MAP_ATTR))
         assertFalse(rootContent.contains("example.Payload"))
 
         listOf(
@@ -493,4 +493,8 @@ class XmlMapperPreparationProjectionParityTest {
         val mappingValue: Boolean,
         val additionalParameter: Boolean,
     )
+
+    private companion object {
+        private const val PARAMETER_TYPE_MAP_ATTR = "parameterType=\"map\""
+    }
 }

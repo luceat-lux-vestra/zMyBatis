@@ -394,78 +394,69 @@ private fun MessageDigest.sourceEvidence(source: SourceEvidence) {
 private fun MessageDigest.inputValue(value: InputValue) {
     when (value) {
         InputValue.NullValue -> field("null")
-        is InputValue.Text -> {
-            field("text")
-            field(value.value)
-        }
-        is InputValue.RawText -> {
-            field("raw-text")
-            field(value.value)
-        }
-        is InputValue.BooleanValue -> {
-            field("boolean")
-            field(value.value.toString())
-        }
-        is InputValue.IntegerValue -> {
-            field("integer")
-            field(value.value.toString())
-        }
+        is InputValue.Text -> taggedText("text", value.value)
+        is InputValue.RawText -> taggedText("raw-text", value.value)
+        is InputValue.BooleanValue -> taggedText("boolean", value.value.toString())
+        is InputValue.IntegerValue -> taggedText("integer", value.value.toString())
         is InputValue.DecimalValue -> {
             field("decimal")
             field(value.value.unscaledValue().toString())
             field(value.value.scale().toString())
         }
-        is InputValue.DateValue -> {
-            field("date")
-            field(value.value.toString())
-        }
-        is InputValue.TimeValue -> {
-            field("time")
-            field(value.value.toString())
-        }
-        is InputValue.DateTimeValue -> {
-            field("date-time")
-            field(value.value.toString())
-        }
-        is InputValue.InstantValue -> {
-            field("instant")
-            field(value.value.toString())
-        }
-        is InputValue.OffsetDateTimeValue -> {
-            field("offset-date-time")
-            field(value.value.toString())
-        }
-        is InputValue.UuidValue -> {
-            field("uuid")
-            field(value.value.toString())
-        }
-        is InputValue.ObjectValue -> {
-            field("object")
-            field(value.entries.size.toString())
-            value.entries.entries.sortedBy { it.key }.forEach { (key, item) ->
-                field(key)
-                inputValue(item)
-            }
-        }
-        is InputValue.MapValue -> {
-            field("map")
-            field(value.entries.size.toString())
-            value.entries.entries.sortedBy { it.key }.forEach { (key, item) ->
-                field(key)
-                inputValue(item)
-            }
-        }
-        is InputValue.ListValue -> {
-            field("list")
-            field(value.elements.size.toString())
-            value.elements.forEach(::inputValue)
-        }
-        is InputValue.ArrayValue -> {
-            field("array")
-            field(value.elements.size.toString())
-            value.elements.forEach(::inputValue)
-        }
+        is InputValue.DateValue,
+        is InputValue.TimeValue,
+        is InputValue.DateTimeValue,
+        is InputValue.InstantValue,
+        is InputValue.OffsetDateTimeValue,
+        -> temporalInputValue(value)
+        is InputValue.UuidValue -> taggedText("uuid", value.value.toString())
+        is InputValue.ObjectValue,
+        is InputValue.MapValue,
+        is InputValue.ListValue,
+        is InputValue.ArrayValue,
+        -> structuredInputValue(value)
     }
+}
+
+private fun MessageDigest.taggedText(tag: String, text: String) {
+    field(tag)
+    field(text)
+}
+
+private fun MessageDigest.temporalInputValue(value: InputValue) {
+    when (value) {
+        is InputValue.DateValue -> taggedText("date", value.value.toString())
+        is InputValue.TimeValue -> taggedText("time", value.value.toString())
+        is InputValue.DateTimeValue -> taggedText("date-time", value.value.toString())
+        is InputValue.InstantValue -> taggedText("instant", value.value.toString())
+        is InputValue.OffsetDateTimeValue -> taggedText("offset-date-time", value.value.toString())
+        else -> error("unexpected temporal input value: ${value::class.simpleName}")
+    }
+}
+
+private fun MessageDigest.structuredInputValue(value: InputValue) {
+    when (value) {
+        is InputValue.ObjectValue -> objectOrMapFields("object", value.entries)
+        is InputValue.MapValue -> objectOrMapFields("map", value.entries)
+        is InputValue.ListValue -> sequenceFields("list", value.elements)
+        is InputValue.ArrayValue -> sequenceFields("array", value.elements)
+        else -> error("unexpected structured input value: ${value::class.simpleName}")
+    }
+}
+
+private fun MessageDigest.objectOrMapFields(tag: String, entries: Map<String, InputValue>) {
+    field(tag)
+    field(entries.size.toString())
+    entries.entries.sortedBy { it.key }.forEach { (key, item) ->
+        field(key)
+        inputValue(item)
+    }
+}
+
+private fun MessageDigest.sequenceFields(tag: String, elements: List<InputValue>) {
+    field(tag)
+    field(elements.size.toString())
+    elements.forEach(::inputValue)
 }
 
 private fun MessageDigest.statementId(statementId: StatementId) {

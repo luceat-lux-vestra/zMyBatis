@@ -72,6 +72,9 @@ enum class JavaAnnotationSourceCaptureFailure {
 object JavaAnnotationSourceCaptureAdapter {
     private const val DEFAULT_MAX_DEPENDENT_CONTENT_LENGTH = 2 * 1024 * 1024
     private const val PARAM_ANNOTATION = "org.apache.ibatis.annotations.Param"
+    private const val JAVA_LANG_ENUM = "java.lang.Enum"
+    private const val JAVA_LANG_OBJECT = "java.lang.Object"
+    private const val ATTR_VALUE = "value"
     private const val LANG_ANNOTATION = "org.apache.ibatis.annotations.Lang"
 
     private val statementAnnotations = linkedMapOf(
@@ -103,141 +106,200 @@ object JavaAnnotationSourceCaptureAdapter {
             "max dependent content length must be positive and leave room for the overflow probe"
         }
 
-        val beforeSynchronization = when (val result = ActiveEditorSourceSnapshotAdapter.capture(editor)) {
-            is ActiveEditorSourceCaptureResult.Captured -> result.capture
-            ActiveEditorSourceCaptureResult.MissingVirtualFile -> return failed(
-                JavaAnnotationSourceCaptureFailure.MISSING_VIRTUAL_FILE,
-            )
-            ActiveEditorSourceCaptureResult.SourceChangedDuringCapture -> return failed(
-                JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE,
-            )
-            is ActiveEditorSourceCaptureResult.InvalidCaretOffset -> return failed(
-                JavaAnnotationSourceCaptureFailure.INVALID_CARET_OFFSET,
-            )
+        val active = when (val captured = captureSynchronizedActiveJavaFile(project, editor)) {
+            is ActiveJavaFileOutcome.Ready -> captured
+            is ActiveJavaFileOutcome.Failed -> return failed(captured.failure)
         }
-
-        val documentManager = PsiDocumentManager.getInstance(project)
-        documentManager.commitDocument(editor.document)
-
-        val afterSynchronization = when (val result = ActiveEditorSourceSnapshotAdapter.capture(editor)) {
-            is ActiveEditorSourceCaptureResult.Captured -> result.capture
-            ActiveEditorSourceCaptureResult.MissingVirtualFile -> return failed(
-                JavaAnnotationSourceCaptureFailure.MISSING_VIRTUAL_FILE,
-            )
-            ActiveEditorSourceCaptureResult.SourceChangedDuringCapture -> return failed(
-                JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE,
-            )
-            is ActiveEditorSourceCaptureResult.InvalidCaretOffset -> return failed(
-                JavaAnnotationSourceCaptureFailure.INVALID_CARET_OFFSET,
-            )
-        }
-
-        if (beforeSynchronization != afterSynchronization) {
-            return failed(JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
-        }
-
-        val psiFile = documentManager.getPsiFile(editor.document)
-            ?: return failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-        if (psiFile !is PsiJavaFile) {
-            return failed(
-                if (psiFile.language.id.equals("kotlin", ignoreCase = true)) {
-                    JavaAnnotationSourceCaptureFailure.UNSUPPORTED_KOTLIN_SOURCE
-                } else {
-                    JavaAnnotationSourceCaptureFailure.UNSUPPORTED_SOURCE_LANGUAGE
-                },
-            )
-        }
-        if (psiFile.text != afterSynchronization.snapshot.content) {
-            return failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-        }
-
-        val element = elementAtCaret(psiFile, afterSynchronization.caretOffset)
-            ?: return failed(JavaAnnotationSourceCaptureFailure.MISSING_METHOD)
-        val method = PsiTreeUtil.getParentOfType(element, PsiMethod::class.java, false)
-            ?: return failed(JavaAnnotationSourceCaptureFailure.MISSING_METHOD)
-        if (method.containingFile !== psiFile || !rangeMatchesSnapshot(method, afterSynchronization.snapshot)) {
-            return failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-        }
-        if (method.hasModifierProperty(PsiModifier.DEFAULT)) {
-            return failed(JavaAnnotationSourceCaptureFailure.UNSUPPORTED_METHOD_FORM)
-        }
-
-        val methodAnnotations = method.modifierList.annotations.toList()
-        if (
-            methodAnnotations.any { annotation ->
-                providerAnnotations.any { annotationMatches(annotation, it) } ||
-                    providerAnnotationContainers.any { annotationMatches(annotation, it) }
-            }
+        val method = when (
+            val resolved = resolveCaretMethod(active.psiFile, active.snapshot, active.caretOffset)
         ) {
-            return failed(JavaAnnotationSourceCaptureFailure.PROVIDER_ANNOTATION)
-        }
-        if (method.hasAnnotation(LANG_ANNOTATION)) {
-            return failed(JavaAnnotationSourceCaptureFailure.UNSUPPORTED_LANGUAGE_DRIVER)
+            is CaretMethodOutcome.Ready -> resolved.method
+            is CaretMethodOutcome.Failed -> return failed(resolved.failure)
         }
         val statementAnnotationVariants = when (
-            val resolution = resolveStatementAnnotations(methodAnnotations)
+            val validated = validateAndExtractStatementAnnotations(method)
         ) {
-            is StatementAnnotationsResolution.Ready -> resolution.annotations
-            StatementAnnotationsResolution.Failed ->
-                return failed(JavaAnnotationSourceCaptureFailure.AMBIGUOUS_STATEMENT_ANNOTATION)
+            is StatementAnnotationsOutcome.Ready -> validated.annotations
+            is StatementAnnotationsOutcome.Failed -> return failed(validated.failure)
         }
-        if (statementAnnotationVariants.isEmpty()) {
-            return failed(JavaAnnotationSourceCaptureFailure.MISSING_STATEMENT_ANNOTATION)
-        }
-        if (
-            statementAnnotationVariants.any { (annotation, statementKind) ->
-                statementKind == StatementKind.SELECT &&
-                    annotation.findDeclaredAttributeValue("affectData") != null
-            }
-        ) {
-            return failed(JavaAnnotationSourceCaptureFailure.UNSUPPORTED_AFFECT_DATA)
-        }
-
         val qualifiedMapperType = method.containingClass?.qualifiedName
             ?.takeIf(String::isNotBlank)
             ?: return failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_MAPPER_TYPE)
-
-        val parameterTypeIdentities = mutableListOf<JavaTypeIdentity>()
-        method.parameterList.parameters.forEach { parameter ->
-            val identity = parameterTypeIdentity(parameter.type)
-                ?: return failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
-            parameterTypeIdentities += identity
-        }
+        val parameterTypeIdentities = collectParameterTypeIdentities(method)
+            ?: return failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
 
         val state = CaptureState(
             project = project,
-            activeSnapshot = afterSynchronization.snapshot,
+            activeSnapshot = active.snapshot,
             maxDependentContentLength = maxDependentContentLength,
         )
+        val parameters = when (
+            val captured = captureJavaMethodParameters(method, parameterTypeIdentities, active.snapshot.fileId, state)
+        ) {
+            is MethodParametersOutcome.Ready -> captured.parameters
+            is MethodParametersOutcome.Failed -> return failed(captured.failure)
+        }
+        val resolvedVariants = when (
+            val resolved = resolveAnnotationVariants(statementAnnotationVariants, active.snapshot.fileId, state)
+        ) {
+            is VariantsOutcome.Ready -> resolved.variants
+            is VariantsOutcome.Failed -> return failed(resolved.failure)
+        }
+        return buildStatementVariantsCapture(
+            method = method,
+            qualifiedMapperType = qualifiedMapperType,
+            parameterTypeIdentities = parameterTypeIdentities,
+            parameters = parameters,
+            resolvedVariants = resolvedVariants,
+            activeSnapshot = active.snapshot,
+            state = state,
+        )
+    }
 
+    private sealed interface ActiveJavaFileOutcome {
+        data class Ready(val psiFile: PsiJavaFile, val snapshot: SourceSnapshot, val caretOffset: Int) : ActiveJavaFileOutcome
+        data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : ActiveJavaFileOutcome
+    }
+
+    private sealed interface CaretMethodOutcome {
+        data class Ready(val method: PsiMethod) : CaretMethodOutcome
+        data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : CaretMethodOutcome
+    }
+
+    private sealed interface StatementAnnotationsOutcome {
+        data class Ready(val annotations: List<Pair<PsiAnnotation, StatementKind>>) : StatementAnnotationsOutcome
+        data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : StatementAnnotationsOutcome
+    }
+
+    private sealed interface MethodParametersOutcome {
+        data class Ready(val parameters: List<JavaMethodParameterMetadata>) : MethodParametersOutcome
+        data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : MethodParametersOutcome
+    }
+
+    private sealed interface VariantsOutcome {
+        data class Ready(val variants: List<ResolvedStatementVariant>) : VariantsOutcome
+        data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : VariantsOutcome
+    }
+
+    private fun captureSynchronizedActiveJavaFile(project: Project, editor: Editor): ActiveJavaFileOutcome {
+        val before = when (val res = captureEditorSnapshot(editor)) {
+            is EditorSnapshotOutcome.Ready -> res.capture
+            is EditorSnapshotOutcome.Failed -> return ActiveJavaFileOutcome.Failed(res.failure)
+        }
+        val documentManager = PsiDocumentManager.getInstance(project)
+        documentManager.commitDocument(editor.document)
+        val after = when (val res = captureEditorSnapshot(editor)) {
+            is EditorSnapshotOutcome.Ready -> res.capture
+            is EditorSnapshotOutcome.Failed -> return ActiveJavaFileOutcome.Failed(res.failure)
+        }
+        if (before != after) {
+            return ActiveJavaFileOutcome.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+        }
+        val psiFile = documentManager.getPsiFile(editor.document)
+            ?: return ActiveJavaFileOutcome.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+        if (psiFile !is PsiJavaFile) {
+            val langFailure = if (psiFile.language.id.equals("kotlin", ignoreCase = true)) {
+                JavaAnnotationSourceCaptureFailure.UNSUPPORTED_KOTLIN_SOURCE
+            } else {
+                JavaAnnotationSourceCaptureFailure.UNSUPPORTED_SOURCE_LANGUAGE
+            }
+            return ActiveJavaFileOutcome.Failed(langFailure)
+        }
+        if (psiFile.text != after.snapshot.content) {
+            return ActiveJavaFileOutcome.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+        }
+        return ActiveJavaFileOutcome.Ready(psiFile, after.snapshot, after.caretOffset)
+    }
+
+    private sealed interface EditorSnapshotOutcome {
+        data class Ready(val capture: ActiveEditorSourceCapture) : EditorSnapshotOutcome
+        data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : EditorSnapshotOutcome
+    }
+
+    private fun captureEditorSnapshot(editor: Editor): EditorSnapshotOutcome =
+        when (val result = ActiveEditorSourceSnapshotAdapter.capture(editor)) {
+            is ActiveEditorSourceCaptureResult.Captured -> EditorSnapshotOutcome.Ready(result.capture)
+            ActiveEditorSourceCaptureResult.MissingVirtualFile ->
+                EditorSnapshotOutcome.Failed(JavaAnnotationSourceCaptureFailure.MISSING_VIRTUAL_FILE)
+            ActiveEditorSourceCaptureResult.SourceChangedDuringCapture ->
+                EditorSnapshotOutcome.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+            is ActiveEditorSourceCaptureResult.InvalidCaretOffset ->
+                EditorSnapshotOutcome.Failed(JavaAnnotationSourceCaptureFailure.INVALID_CARET_OFFSET)
+        }
+
+    private fun resolveCaretMethod(
+        psiFile: PsiJavaFile,
+        snapshot: SourceSnapshot,
+        caretOffset: Int,
+    ): CaretMethodOutcome {
+        val element = elementAtCaret(psiFile, caretOffset)
+            ?: return CaretMethodOutcome.Failed(JavaAnnotationSourceCaptureFailure.MISSING_METHOD)
+        val method = PsiTreeUtil.getParentOfType(element, PsiMethod::class.java, false)
+            ?: return CaretMethodOutcome.Failed(JavaAnnotationSourceCaptureFailure.MISSING_METHOD)
+        if (method.containingFile !== psiFile || !rangeMatchesSnapshot(method, snapshot)) {
+            return CaretMethodOutcome.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+        }
+        if (method.hasModifierProperty(PsiModifier.DEFAULT)) {
+            return CaretMethodOutcome.Failed(JavaAnnotationSourceCaptureFailure.UNSUPPORTED_METHOD_FORM)
+        }
+        return CaretMethodOutcome.Ready(method)
+    }
+
+    private fun validateAndExtractStatementAnnotations(method: PsiMethod): StatementAnnotationsOutcome {
+        val methodAnnotations = method.modifierList.annotations.toList()
+        val hasProvider = methodAnnotations.any { annotation ->
+            providerAnnotations.any { annotationMatches(annotation, it) } ||
+                providerAnnotationContainers.any { annotationMatches(annotation, it) }
+        }
+        if (hasProvider) {
+            return StatementAnnotationsOutcome.Failed(JavaAnnotationSourceCaptureFailure.PROVIDER_ANNOTATION)
+        }
+        if (method.hasAnnotation(LANG_ANNOTATION)) {
+            return StatementAnnotationsOutcome.Failed(JavaAnnotationSourceCaptureFailure.UNSUPPORTED_LANGUAGE_DRIVER)
+        }
+        val variants = when (val resolution = resolveStatementAnnotations(methodAnnotations)) {
+            is StatementAnnotationsResolution.Ready -> resolution.annotations
+            StatementAnnotationsResolution.Failed ->
+                return StatementAnnotationsOutcome.Failed(
+                    JavaAnnotationSourceCaptureFailure.AMBIGUOUS_STATEMENT_ANNOTATION,
+                )
+        }
+        if (variants.isEmpty()) {
+            return StatementAnnotationsOutcome.Failed(JavaAnnotationSourceCaptureFailure.MISSING_STATEMENT_ANNOTATION)
+        }
+        val hasAffectData = variants.any { (annotation, kind) ->
+            kind == StatementKind.SELECT && annotation.findDeclaredAttributeValue("affectData") != null
+        }
+        if (hasAffectData) {
+            return StatementAnnotationsOutcome.Failed(JavaAnnotationSourceCaptureFailure.UNSUPPORTED_AFFECT_DATA)
+        }
+        return StatementAnnotationsOutcome.Ready(variants)
+    }
+
+    private fun collectParameterTypeIdentities(method: PsiMethod): List<JavaTypeIdentity>? {
+        val identities = mutableListOf<JavaTypeIdentity>()
+        method.parameterList.parameters.forEach { parameter ->
+            identities += parameterTypeIdentity(parameter.type) ?: return null
+        }
+        return identities
+    }
+
+    private fun captureJavaMethodParameters(
+        method: PsiMethod,
+        parameterTypeIdentities: List<JavaTypeIdentity>,
+        activeFileId: SourceFileId,
+        state: CaptureState,
+    ): MethodParametersOutcome {
         val parameters = mutableListOf<JavaMethodParameterMetadata>()
         method.parameterList.parameters.forEachIndexed { index, parameter ->
-            val paramAnnotation = parameter.getAnnotation(PARAM_ANNOTATION)
-            val paramAlias = if (paramAnnotation == null) {
-                null
-            } else {
-                when (
-                    val resolution = resolveAnnotationSingleString(
-                        paramAnnotation,
-                        afterSynchronization.snapshot.fileId,
-                        state,
-                    )
-                ) {
-                    is StringResolution.Resolved -> resolution.value.takeIf(String::isNotBlank)
-                        ?: return failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAM_ALIAS)
-                    is StringResolution.Failed -> return failed(
-                        if (resolution.failure == JavaAnnotationSourceCaptureFailure.UNRESOLVED_ANNOTATION_VALUE) {
-                            JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAM_ALIAS
-                        } else {
-                            resolution.failure
-                        },
-                    )
-                }
+            val paramAlias = when (val aliasRes = captureParamAnnotationAlias(parameter, activeFileId, state)) {
+                is AliasOutcome.Ready -> aliasRes.alias
+                is AliasOutcome.Failed -> return MethodParametersOutcome.Failed(aliasRes.failure)
             }
             val enumMeta = when (val enumRes = captureEnumMetadata(parameter.type, state)) {
                 is EnumResolution.None -> null
                 is EnumResolution.Resolved -> enumRes.metadata
-                is EnumResolution.Failed -> return failed(enumRes.failure)
+                is EnumResolution.Failed -> return MethodParametersOutcome.Failed(enumRes.failure)
             }
             parameters += JavaMethodParameterMetadata(
                 index = index,
@@ -247,42 +309,84 @@ object JavaAnnotationSourceCaptureAdapter {
                 enumMetadata = enumMeta,
             )
         }
+        return MethodParametersOutcome.Ready(parameters)
+    }
 
+    private sealed interface AliasOutcome {
+        data class Ready(val alias: String?) : AliasOutcome
+        data class Failed(val failure: JavaAnnotationSourceCaptureFailure) : AliasOutcome
+    }
+
+    private fun captureParamAnnotationAlias(
+        parameter: com.intellij.psi.PsiParameter,
+        activeFileId: SourceFileId,
+        state: CaptureState,
+    ): AliasOutcome {
+        val paramAnnotation = parameter.getAnnotation(PARAM_ANNOTATION) ?: return AliasOutcome.Ready(null)
+        return when (val resolution = resolveAnnotationSingleString(paramAnnotation, activeFileId, state)) {
+            is StringResolution.Resolved -> resolution.value.takeIf(String::isNotBlank)
+                ?.let { AliasOutcome.Ready(it) }
+                ?: AliasOutcome.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAM_ALIAS)
+            is StringResolution.Failed -> {
+                val failure = if (resolution.failure == JavaAnnotationSourceCaptureFailure.UNRESOLVED_ANNOTATION_VALUE) {
+                    JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAM_ALIAS
+                } else {
+                    resolution.failure
+                }
+                AliasOutcome.Failed(failure)
+            }
+        }
+    }
+
+    private fun resolveAnnotationVariants(
+        statementAnnotationVariants: List<Pair<PsiAnnotation, StatementKind>>,
+        activeFileId: SourceFileId,
+        state: CaptureState,
+    ): VariantsOutcome {
         val resolvedVariants = mutableListOf<ResolvedStatementVariant>()
         statementAnnotationVariants.forEach { (annotation, statementKind) ->
-            val databaseId = annotation.findDeclaredAttributeValue("databaseId")?.let { member ->
-                when (
-                    val resolution = resolveStringMember(
-                        member,
-                        afterSynchronization.snapshot.fileId,
-                        state,
-                    )
-                ) {
-                    // MyBatis annotations use the empty string as the default key, but all
-                    // non-empty values (including whitespace) are matched exactly.
-                    is StringResolution.Resolved -> resolution.value.takeIf(String::isNotEmpty)
-                    is StringResolution.Failed -> return failed(resolution.failure)
-                }
+            val databaseId = when (val dbRes = resolveVariantDatabaseId(annotation, activeFileId, state)) {
+                is AliasOutcome.Ready -> dbRes.alias
+                is AliasOutcome.Failed -> return VariantsOutcome.Failed(dbRes.failure)
             }
-            val sqlSegments = when (
-                val resolution = resolveAnnotationStrings(
-                    annotation,
-                    afterSynchronization.snapshot.fileId,
-                    state,
-                )
-            ) {
+            val sqlSegments = when (val resolution = resolveAnnotationStrings(annotation, activeFileId, state)) {
                 is StringsResolution.Resolved -> resolution.values
-                is StringsResolution.Failed -> return failed(resolution.failure)
+                is StringsResolution.Failed -> return VariantsOutcome.Failed(resolution.failure)
             }
             resolvedVariants += ResolvedStatementVariant(databaseId, statementKind, sqlSegments)
         }
         if (resolvedVariants.groupBy { it.databaseId }.values.any { it.size != 1 }) {
-            return failed(JavaAnnotationSourceCaptureFailure.AMBIGUOUS_STATEMENT_ANNOTATION)
+            return VariantsOutcome.Failed(JavaAnnotationSourceCaptureFailure.AMBIGUOUS_STATEMENT_ANNOTATION)
         }
+        return VariantsOutcome.Ready(resolvedVariants)
+    }
 
+    private fun resolveVariantDatabaseId(
+        annotation: PsiAnnotation,
+        activeFileId: SourceFileId,
+        state: CaptureState,
+    ): AliasOutcome {
+        val member = annotation.findDeclaredAttributeValue("databaseId") ?: return AliasOutcome.Ready(null)
+        return when (val resolution = resolveStringMember(member, activeFileId, state)) {
+            // MyBatis annotations use the empty string as the default key, but all
+            // non-empty values (including whitespace) are matched exactly.
+            is StringResolution.Resolved -> AliasOutcome.Ready(resolution.value.takeIf(String::isNotEmpty))
+            is StringResolution.Failed -> AliasOutcome.Failed(resolution.failure)
+        }
+    }
+
+    private fun buildStatementVariantsCapture(
+        method: PsiMethod,
+        qualifiedMapperType: String,
+        parameterTypeIdentities: List<JavaTypeIdentity>,
+        parameters: List<JavaMethodParameterMetadata>,
+        resolvedVariants: List<ResolvedStatementVariant>,
+        activeSnapshot: SourceSnapshot,
+        state: CaptureState,
+    ): JavaAnnotationSourceCaptureResult {
         val methodRange = method.textRange
         val statementId = JavaStatementId(
-            sourceFileId = afterSynchronization.snapshot.fileId,
+            sourceFileId = activeSnapshot.fileId,
             qualifiedMapperType = qualifiedMapperType,
             methodSignature = MethodSignature(method.name, parameterTypeIdentities),
         )
@@ -291,7 +395,6 @@ object JavaAnnotationSourceCaptureAdapter {
             kind = resolvedVariants.first().statementKind,
             sourceRange = SourceRange(methodRange.startOffset, methodRange.endOffset),
         )
-
         val graph = try {
             StatementSourceGraph(
                 rootStatement = statement,
@@ -301,7 +404,6 @@ object JavaAnnotationSourceCaptureAdapter {
         } catch (_: IllegalArgumentException) {
             return failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
         }
-
         return JavaAnnotationSourceCaptureResult.Captured(
             JavaAnnotationStatementVariantsCapture(
                 sourceGraph = graph,
@@ -418,7 +520,7 @@ object JavaAnnotationSourceCaptureAdapter {
         fun visit(current: PsiClass) {
             for (superClass in current.supers) {
                 val qualified = superClass.qualifiedName
-                if (qualified == "java.lang.Enum" || qualified == "java.lang.Object") continue
+                if (qualified == JAVA_LANG_ENUM || qualified == JAVA_LANG_OBJECT) continue
                 if (!visited.add(superClass)) continue
                 if (isEditableJavaSourceEnum(superClass)) {
                     result += superClass
@@ -442,7 +544,7 @@ object JavaAnnotationSourceCaptureAdapter {
         val hasClassOverride = psiClass.findMethodsByName("toString", true).any { method ->
             method.parameterList.isEmpty &&
                 !method.hasModifierProperty(PsiModifier.ABSTRACT) &&
-                method.containingClass?.qualifiedName !in setOf("java.lang.Enum", "java.lang.Object")
+                method.containingClass?.qualifiedName !in setOf(JAVA_LANG_ENUM, JAVA_LANG_OBJECT)
         }
         if (hasClassOverride) return true
         return psiClass.fields.filterIsInstance<PsiEnumConstant>().any { constant ->
@@ -456,7 +558,7 @@ object JavaAnnotationSourceCaptureAdapter {
         val hasClassGetter = methodNames.any { name ->
             psiClass.findMethodsByName(name, true).any { method ->
                 method.parameterList.isEmpty &&
-                    method.containingClass?.qualifiedName !in setOf("java.lang.Enum", "java.lang.Object")
+                    method.containingClass?.qualifiedName !in setOf(JAVA_LANG_ENUM, JAVA_LANG_OBJECT)
             }
         }
         if (hasClassGetter) return true
@@ -852,35 +954,49 @@ object JavaAnnotationSourceCaptureAdapter {
             return FieldResolution.Resolved(field, capturedBeforeSynchronization)
         }
 
-        fun authoritativeSuperType(initialSuperType: PsiClass): EnumClassResolution {
-            val qualifiedName = initialSuperType.qualifiedName
+        fun authoritativeSuperType(initialSuperType: PsiClass): EnumClassResolution =
+            authoritativePsiClass(initialSuperType, requireEnum = false)
+
+        fun authoritativeEnumClass(initialEnumClass: PsiClass): EnumClassResolution =
+            authoritativePsiClass(initialEnumClass, requireEnum = true)
+
+        private fun authoritativePsiClass(
+            initialClass: PsiClass,
+            requireEnum: Boolean,
+        ): EnumClassResolution {
+            val qualifiedName = initialClass.qualifiedName
                 ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
-            val initialFile = initialSuperType.containingFile
+            val initialFile = initialClass.containingFile
                 ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
             val virtualFile = initialFile.virtualFile
                 ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
-
             val capturedBefore = when (val result = captureAdditionalAuthoritySnapshot(initialFile)) {
                 is SnapshotResolution.Resolved -> result.snapshot
                 is SnapshotResolution.Failed -> return EnumClassResolution.Failed(result.failure)
             }
-
             val fileDocumentManager = FileDocumentManager.getInstance()
             val cachedDocument = fileDocumentManager.getCachedDocument(virtualFile)
-            if (cachedDocument == null) {
-                if (initialFile.text != capturedBefore.content || !rangeMatchesSnapshot(initialSuperType, capturedBefore)) {
-                    return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-                }
-                return EnumClassResolution.Resolved(initialSuperType)
-            }
-
             val documentManager = PsiDocumentManager.getInstance(project)
-            if (documentManager.isCommitted(cachedDocument) && !fileDocumentManager.isDocumentUnsaved(cachedDocument)) {
-                if (initialFile.text != capturedBefore.content || !rangeMatchesSnapshot(initialSuperType, capturedBefore)) {
-                    return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+            if (
+                cachedDocument == null ||
+                (documentManager.isCommitted(cachedDocument) && !fileDocumentManager.isDocumentUnsaved(cachedDocument))
+            ) {
+                return if (matchesSnapshotAndRange(initialFile, initialClass, capturedBefore)) {
+                    EnumClassResolution.Resolved(initialClass)
+                } else {
+                    EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
                 }
-                return EnumClassResolution.Resolved(initialSuperType)
             }
+            return synchronizeAndResolvePsiClass(documentManager, cachedDocument, qualifiedName, capturedBefore, requireEnum)
+        }
+
+        private fun synchronizeAndResolvePsiClass(
+            documentManager: PsiDocumentManager,
+            cachedDocument: com.intellij.openapi.editor.Document,
+            qualifiedName: String,
+            capturedBefore: SourceSnapshot,
+            requireEnum: Boolean,
+        ): EnumClassResolution {
             if (!documentManager.isCommitted(cachedDocument)) {
                 documentManager.commitDocument(cachedDocument)
             }
@@ -893,70 +1009,21 @@ object JavaAnnotationSourceCaptureAdapter {
             if (capturedBefore != capturedAfter) {
                 return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
             }
-            if (synchronizedFile.text != capturedBefore.content) {
-                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-            }
-            val resolvedSuper = PsiTreeUtil.findChildrenOfType(synchronizedFile, PsiClass::class.java)
-                .singleOrNull { it.qualifiedName == qualifiedName }
+            val resolved = PsiTreeUtil.findChildrenOfType(synchronizedFile, PsiClass::class.java)
+                .singleOrNull { it.qualifiedName == qualifiedName && (!requireEnum || it.isEnum) }
                 ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
-            if (!rangeMatchesSnapshot(resolvedSuper, capturedBefore)) {
-                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+            return if (matchesSnapshotAndRange(synchronizedFile, resolved, capturedBefore)) {
+                EnumClassResolution.Resolved(resolved)
+            } else {
+                EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
             }
-            return EnumClassResolution.Resolved(resolvedSuper)
         }
 
-        fun authoritativeEnumClass(initialEnumClass: PsiClass): EnumClassResolution {
-            val qualifiedName = initialEnumClass.qualifiedName
-                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
-            val initialFile = initialEnumClass.containingFile
-                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
-            val virtualFile = initialFile.virtualFile
-                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
-
-            val capturedBefore = when (val result = captureAdditionalAuthoritySnapshot(initialFile)) {
-                is SnapshotResolution.Resolved -> result.snapshot
-                is SnapshotResolution.Failed -> return EnumClassResolution.Failed(result.failure)
-            }
-
-            val fileDocumentManager = FileDocumentManager.getInstance()
-            val cachedDocument = fileDocumentManager.getCachedDocument(virtualFile)
-            if (cachedDocument == null) {
-                if (initialFile.text != capturedBefore.content || !rangeMatchesSnapshot(initialEnumClass, capturedBefore)) {
-                    return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-                }
-                return EnumClassResolution.Resolved(initialEnumClass)
-            }
-
-            val documentManager = PsiDocumentManager.getInstance(project)
-            if (documentManager.isCommitted(cachedDocument) && !fileDocumentManager.isDocumentUnsaved(cachedDocument)) {
-                if (initialFile.text != capturedBefore.content || !rangeMatchesSnapshot(initialEnumClass, capturedBefore)) {
-                    return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-                }
-                return EnumClassResolution.Resolved(initialEnumClass)
-            }
-            if (!documentManager.isCommitted(cachedDocument)) {
-                documentManager.commitDocument(cachedDocument)
-            }
-            val synchronizedFile = documentManager.getPsiFile(cachedDocument)
-                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-            val capturedAfter = when (val result = captureAdditionalAuthoritySnapshot(synchronizedFile)) {
-                is SnapshotResolution.Resolved -> result.snapshot
-                is SnapshotResolution.Failed -> return EnumClassResolution.Failed(result.failure)
-            }
-            if (capturedBefore != capturedAfter) {
-                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
-            }
-            if (synchronizedFile.text != capturedBefore.content) {
-                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-            }
-            val resolvedEnum = PsiTreeUtil.findChildrenOfType(synchronizedFile, PsiClass::class.java)
-                .singleOrNull { it.qualifiedName == qualifiedName && it.isEnum }
-                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
-            if (!rangeMatchesSnapshot(resolvedEnum, capturedBefore)) {
-                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
-            }
-            return EnumClassResolution.Resolved(resolvedEnum)
-        }
+        private fun matchesSnapshotAndRange(
+            file: com.intellij.psi.PsiFile,
+            target: PsiClass,
+            snapshot: SourceSnapshot,
+        ): Boolean = file.text == snapshot.content && rangeMatchesSnapshot(target, snapshot)
 
         private fun captureAdditionalAuthoritySnapshot(file: com.intellij.psi.PsiFile?): SnapshotResolution {
             val virtualFile = file?.virtualFile

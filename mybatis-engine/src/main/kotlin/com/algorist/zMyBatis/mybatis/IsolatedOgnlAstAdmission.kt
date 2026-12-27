@@ -9,11 +9,22 @@ import java.util.ArrayDeque
  * limits are enforced before stock MyBatis runs inside the Layer 2 sandbox.
  */
 internal object IsolatedOgnlAstAdmission {
+    private const val NODE_CHAIN = "ASTChain"
+    private const val NODE_CONST = "ASTConst"
+    private const val NODE_MAP = "ASTMap"
+    private const val NODE_KEY_VALUE = "ASTKeyValue"
+    private const val NODE_PROPERTY = "ASTProperty"
+    private const val REASON_AST_NODE_BUDGET = "OGNL[ast-node-budget]"
+    private const val REASON_AST_DEPTH = "OGNL[ast-depth]"
+    private const val REASON_PROPERTY_SHAPE = "ASTProperty[shape]"
+    private const val REASON_PROPERTY_DYNAMIC = "ASTProperty[dynamic]"
+    private const val REASON_PROPERTY_CLASS = "ASTProperty[class]"
+
     private val allowedNodeTypes = setOf(
         "ASTAdd",
         "ASTAnd",
-        "ASTChain",
-        "ASTConst",
+        NODE_CHAIN,
+        NODE_CONST,
         "ASTDivide",
         "ASTEq",
         "ASTGreater",
@@ -25,7 +36,7 @@ internal object IsolatedOgnlAstAdmission {
         "ASTNot",
         "ASTNotEq",
         "ASTOr",
-        "ASTProperty",
+        NODE_PROPERTY,
         "ASTRemainder",
         "ASTSubtract",
     )
@@ -251,23 +262,23 @@ internal object IsolatedOgnlAstAdmission {
         root: Any,
         expectedProperty: String,
     ): Result {
-        if (root.javaClass.simpleName != "ASTProperty") {
+        if (root.javaClass.simpleName != NODE_PROPERTY) {
             return Result.Unsupported("ASTProperty[exact-root-required]", expectedProperty)
         }
         if (StaticOgnlAstParser.isIndexedAccess(root)) {
             return Result.Unsupported("ASTProperty[indexed]", expectedProperty)
         }
         if (StaticOgnlAstParser.childCount(root) != 1) {
-            return Result.Unsupported("ASTProperty[shape]", expectedProperty)
+            return Result.Unsupported(REASON_PROPERTY_SHAPE, expectedProperty)
         }
         val constant = StaticOgnlAstParser.child(root, 0)
-        if (constant.javaClass.simpleName != "ASTConst") {
-            return Result.Unsupported("ASTProperty[dynamic]", expectedProperty)
+        if (constant.javaClass.simpleName != NODE_CONST) {
+            return Result.Unsupported(REASON_PROPERTY_DYNAMIC, expectedProperty)
         }
         val property = StaticOgnlAstParser.constValue(constant) as? String
-            ?: return Result.Unsupported("ASTProperty[dynamic]", expectedProperty)
+            ?: return Result.Unsupported(REASON_PROPERTY_DYNAMIC, expectedProperty)
         if (property in deniedPropertyNames) {
-            return Result.Unsupported("ASTProperty[class]", expectedProperty)
+            return Result.Unsupported(REASON_PROPERTY_CLASS, expectedProperty)
         }
         return if (property == expectedProperty) {
             Result.Admitted
@@ -287,53 +298,76 @@ internal object IsolatedOgnlAstAdmission {
 
         while (pending.isNotEmpty()) {
             if (++visitedNodes > StaticOgnlAstParser.MAX_AST_NODES) {
-                return Result.Unsupported("OGNL[ast-node-budget]")
+                return Result.Unsupported(REASON_AST_NODE_BUDGET)
             }
             val (node, depth) = pending.removeLast()
             if (depth > StaticOgnlAstParser.MAX_AST_DEPTH) {
-                return Result.Unsupported("OGNL[ast-depth]")
+                return Result.Unsupported(REASON_AST_DEPTH)
             }
-
-            val nodeType = node.javaClass.simpleName
             val count = StaticOgnlAstParser.childCount(node)
-            if (nodeType == "ASTMap") {
-                for (index in 0 until count) {
-                    val entry = StaticOgnlAstParser.child(node, index)
-                    if (
-                        entry.javaClass.simpleName == "ASTKeyValue" &&
-                        StaticOgnlAstParser.childCount(entry) >= 1 &&
-                        evaluateEnumValue(StaticOgnlAstParser.child(entry, 0), state, depth = 1).hasAnyEnumTaint(state)
-                    ) {
-                        return Result.Unsupported(ENUM_KEYED_MAP_NODE)
-                    }
-                }
-            }
-            if (nodeType in relationalComparisonNodeTypes && count == 2) {
-                val left = StaticOgnlAstParser.child(node, 0)
-                val right = StaticOgnlAstParser.child(node, 1)
-                if (
-                    evaluateEnumValue(left, state, depth = 1).mayEvaluateToEnum ||
-                    evaluateEnumValue(right, state, depth = 1).mayEvaluateToEnum
-                ) {
-                    return Result.Unsupported("EnumRelationalComparison[$nodeType]")
-                }
-            }
-            if (customToStringState.hasEnums && nodeType in stringCoercionNodeTypes && count >= 1) {
-                val coercesCustomEnum = (0 until count).any { idx ->
-                    evaluateEnumValue(StaticOgnlAstParser.child(node, idx), customToStringState, depth = 1)
-                        .hasAnyEnumTaint(customToStringState)
-                }
-                if (coercesCustomEnum) {
-                    return Result.Unsupported("$ENUM_STRING_COERCION_NODE_PREFIX$nodeType]")
-                }
-            }
-
+            inspectEnumAstNode(node, count, state, customToStringState)?.let { return it }
             for (index in count - 1 downTo 0) {
                 pending.addLast(StaticOgnlAstParser.child(node, index) to depth + 1)
             }
         }
         return Result.Admitted
     }
+
+    private fun inspectEnumAstNode(
+        node: Any,
+        count: Int,
+        state: EnumTrackingState,
+        customToStringState: EnumTrackingState,
+    ): Result? {
+        val nodeType = node.javaClass.simpleName
+        if (nodeType == NODE_MAP && hasEnumTaintedMapKey(node, count, state)) {
+            return Result.Unsupported(ENUM_KEYED_MAP_NODE)
+        }
+        if (isDisallowedEnumRelationalNode(node, nodeType, count, state)) {
+            return Result.Unsupported("EnumRelationalComparison[$nodeType]")
+        }
+        if (isDisallowedCustomEnumCoercion(node, nodeType, count, customToStringState)) {
+            return Result.Unsupported("$ENUM_STRING_COERCION_NODE_PREFIX$nodeType]")
+        }
+        return null
+    }
+
+    private fun hasEnumTaintedMapKey(
+        mapNode: Any,
+        count: Int,
+        state: EnumTrackingState,
+    ): Boolean = (0 until count).any { index ->
+        val entry = StaticOgnlAstParser.child(mapNode, index)
+        entry.javaClass.simpleName == NODE_KEY_VALUE &&
+            StaticOgnlAstParser.childCount(entry) >= 1 &&
+            evaluateEnumValue(StaticOgnlAstParser.child(entry, 0), state, depth = 1).hasAnyEnumTaint(state)
+    }
+
+    private fun isDisallowedEnumRelationalNode(
+        node: Any,
+        nodeType: String,
+        count: Int,
+        state: EnumTrackingState,
+    ): Boolean {
+        if (nodeType !in relationalComparisonNodeTypes || count != 2) return false
+        val left = StaticOgnlAstParser.child(node, 0)
+        val right = StaticOgnlAstParser.child(node, 1)
+        return evaluateEnumValue(left, state, depth = 1).mayEvaluateToEnum ||
+            evaluateEnumValue(right, state, depth = 1).mayEvaluateToEnum
+    }
+
+    private fun isDisallowedCustomEnumCoercion(
+        node: Any,
+        nodeType: String,
+        count: Int,
+        customToStringState: EnumTrackingState,
+    ): Boolean = customToStringState.hasEnums &&
+        nodeType in stringCoercionNodeTypes &&
+        count >= 1 &&
+        (0 until count).any { idx ->
+            evaluateEnumValue(StaticOgnlAstParser.child(node, idx), customToStringState, depth = 1)
+                .hasAnyEnumTaint(customToStringState)
+        }
 
     private fun evaluateEnumValue(
         node: Any,
@@ -342,73 +376,102 @@ internal object IsolatedOgnlAstAdmission {
     ): EnumExpressionClassification {
         if (depth > StaticOgnlAstParser.MAX_AST_DEPTH) return EnumExpressionClassification.TOP
         return when (node.javaClass.simpleName) {
-            "ASTProperty" -> {
-                // At root level, DynamicContext$ContextAccessor resolves both `name` and `['name']`
-                // against the same ContextMap bindings (casting keys to String). Collection-specific
-                // indexed vs. dot property semantics are handled separately in stepChain().
-                val name = constantStringChild(node) ?: return EnumExpressionClassification.NONE
-                EnumExpressionClassification(
-                    mayEvaluateToEnum = name in state.enumIdentifiers ||
-                        (state.singleDirectEnum && name != "_databaseId" && name !in state.nonEnumBindNames),
-                    mayEvaluateToParamMap = name in state.paramMapAliases,
-                    mayBeEnumContainer = name in state.enumCollectionAliases,
-                )
-            }
-            "ASTChain" -> {
-                val count = StaticOgnlAstParser.childCount(node)
-                if (count < 2) return EnumExpressionClassification.NONE
-                var current = evaluateEnumValue(StaticOgnlAstParser.child(node, 0), state, depth + 1)
-                for (index in 1 until count) {
-                    current = stepChain(current, StaticOgnlAstParser.child(node, index), state)
-                    if (current == EnumExpressionClassification.NONE) break
-                }
-                current
-            }
-            "ASTList" -> {
-                val count = StaticOgnlAstParser.childCount(node)
-                val hasEnumElement = (0 until count).any { idx ->
-                    val item = evaluateEnumValue(StaticOgnlAstParser.child(node, idx), state, depth + 1)
-                    item.hasAnyEnumTaint(state)
-                }
-                if (hasEnumElement) {
-                    EnumExpressionClassification(mayBeEnumContainer = true)
-                } else {
-                    EnumExpressionClassification.NONE
-                }
-            }
-            "ASTMap" -> {
-                val count = StaticOgnlAstParser.childCount(node)
-                val hasEnumValue = (0 until count).any { idx ->
-                    val entry = StaticOgnlAstParser.child(node, idx)
-                    entry.javaClass.simpleName == "ASTKeyValue" &&
-                        StaticOgnlAstParser.childCount(entry) >= 2 &&
-                        evaluateEnumValue(StaticOgnlAstParser.child(entry, 1), state, depth + 1).hasAnyEnumTaint(state)
-                }
-                if (hasEnumValue) {
-                    EnumExpressionClassification(mayBeEnumContainer = true)
-                } else {
-                    EnumExpressionClassification.NONE
-                }
-            }
-            "ASTTest" -> {
-                if (StaticOgnlAstParser.childCount(node) != 3) {
-                    EnumExpressionClassification.NONE
-                } else {
-                    evaluateEnumValue(StaticOgnlAstParser.child(node, 1), state, depth + 1)
-                        .join(evaluateEnumValue(StaticOgnlAstParser.child(node, 2), state, depth + 1))
-                }
-            }
-            "ASTOr", "ASTAnd" -> {
-                // In OGNL, `||` and `&&` return the selected operand value directly (not a Boolean).
-                val count = StaticOgnlAstParser.childCount(node)
-                var merged = EnumExpressionClassification.NONE
-                for (index in 0 until count) {
-                    merged = merged.join(evaluateEnumValue(StaticOgnlAstParser.child(node, index), state, depth + 1))
-                }
-                merged
-            }
+            NODE_PROPERTY -> evaluateRootProperty(node, state)
+            NODE_CHAIN -> evaluateAstChain(node, state, depth)
+            "ASTList" -> evaluateAstList(node, state, depth)
+            NODE_MAP -> evaluateAstMap(node, state, depth)
+            "ASTTest" -> evaluateAstTest(node, state, depth)
+            "ASTOr", "ASTAnd" -> evaluateLogicalChildren(node, state, depth)
             else -> EnumExpressionClassification.NONE
         }
+    }
+
+    private fun evaluateRootProperty(node: Any, state: EnumTrackingState): EnumExpressionClassification {
+        // At root level, DynamicContext$ContextAccessor resolves both `name` and `['name']`
+        // against the same ContextMap bindings (casting keys to String). Collection-specific
+        // indexed vs. dot property semantics are handled separately in stepChain().
+        val name = constantStringChild(node) ?: return EnumExpressionClassification.NONE
+        val isDirectEnum = state.singleDirectEnum && name != "_databaseId" && name !in state.nonEnumBindNames
+        return EnumExpressionClassification(
+            mayEvaluateToEnum = name in state.enumIdentifiers || isDirectEnum,
+            mayEvaluateToParamMap = name in state.paramMapAliases,
+            mayBeEnumContainer = name in state.enumCollectionAliases,
+        )
+    }
+
+    private fun evaluateAstChain(
+        node: Any,
+        state: EnumTrackingState,
+        depth: Int,
+    ): EnumExpressionClassification {
+        val count = StaticOgnlAstParser.childCount(node)
+        if (count < 2) return EnumExpressionClassification.NONE
+        var current = evaluateEnumValue(StaticOgnlAstParser.child(node, 0), state, depth + 1)
+        for (index in 1 until count) {
+            current = stepChain(current, StaticOgnlAstParser.child(node, index), state)
+            if (current == EnumExpressionClassification.NONE) break
+        }
+        return current
+    }
+
+    private fun evaluateAstList(
+        node: Any,
+        state: EnumTrackingState,
+        depth: Int,
+    ): EnumExpressionClassification {
+        val count = StaticOgnlAstParser.childCount(node)
+        val hasEnumElement = (0 until count).any { idx ->
+            evaluateEnumValue(StaticOgnlAstParser.child(node, idx), state, depth + 1).hasAnyEnumTaint(state)
+        }
+        return if (hasEnumElement) {
+            EnumExpressionClassification(mayBeEnumContainer = true)
+        } else {
+            EnumExpressionClassification.NONE
+        }
+    }
+
+    private fun evaluateAstMap(
+        node: Any,
+        state: EnumTrackingState,
+        depth: Int,
+    ): EnumExpressionClassification {
+        val count = StaticOgnlAstParser.childCount(node)
+        val hasEnumValue = (0 until count).any { idx ->
+            val entry = StaticOgnlAstParser.child(node, idx)
+            entry.javaClass.simpleName == NODE_KEY_VALUE &&
+                StaticOgnlAstParser.childCount(entry) >= 2 &&
+                evaluateEnumValue(StaticOgnlAstParser.child(entry, 1), state, depth + 1).hasAnyEnumTaint(state)
+        }
+        return if (hasEnumValue) {
+            EnumExpressionClassification(mayBeEnumContainer = true)
+        } else {
+            EnumExpressionClassification.NONE
+        }
+    }
+
+    private fun evaluateAstTest(
+        node: Any,
+        state: EnumTrackingState,
+        depth: Int,
+    ): EnumExpressionClassification = if (StaticOgnlAstParser.childCount(node) != 3) {
+        EnumExpressionClassification.NONE
+    } else {
+        evaluateEnumValue(StaticOgnlAstParser.child(node, 1), state, depth + 1)
+            .join(evaluateEnumValue(StaticOgnlAstParser.child(node, 2), state, depth + 1))
+    }
+
+    private fun evaluateLogicalChildren(
+        node: Any,
+        state: EnumTrackingState,
+        depth: Int,
+    ): EnumExpressionClassification {
+        // In OGNL, `||` and `&&` return the selected operand value directly (not a Boolean).
+        val count = StaticOgnlAstParser.childCount(node)
+        var merged = EnumExpressionClassification.NONE
+        for (index in 0 until count) {
+            merged = merged.join(evaluateEnumValue(StaticOgnlAstParser.child(node, index), state, depth + 1))
+        }
+        return merged
     }
 
     private fun stepChain(
@@ -416,55 +479,56 @@ internal object IsolatedOgnlAstAdmission {
         step: Any,
         state: EnumTrackingState,
     ): EnumExpressionClassification {
-        if (step.javaClass.simpleName != "ASTProperty") {
+        if (step.javaClass.simpleName != NODE_PROPERTY) {
             return EnumExpressionClassification.NONE
         }
         val indexed = StaticOgnlAstParser.isIndexedAccess(step)
         val propName = constantStringChild(step)
         var outcome = EnumExpressionClassification.NONE
-
         if (receiver.mayEvaluateToParamMap) {
-            outcome = outcome.join(
-                when {
-                    propName != null && propName in state.paramMapEnumProperties ->
-                        EnumExpressionClassification(mayEvaluateToEnum = true)
-                    !indexed && propName == "values" && state.paramMapEnumProperties.isNotEmpty() ->
-                        EnumExpressionClassification(mayBeEnumContainer = true)
-                    else -> EnumExpressionClassification.NONE
-                },
-            )
+            outcome = outcome.join(stepParamMapProperty(propName, indexed, state))
         }
-
         if (receiver.mayBeEnumContainer) {
-            // Matches OGNL MapPropertyAccessor / ListPropertyAccessor:
-            // non-indexed dot access to size/isEmpty returns numeric/boolean metadata (whereas
-            // `length` is an ordinary map key on MapPropertyAccessor and must keep enum tracking);
-            // non-indexed keys/keySet yields non-enum keys (maps with enum-tainted keys are
-            // refused fail-closed at ASTMap construction); non-indexed values yields a collection
-            // of map values; any other dot key or indexed access (including map['size']) retrieves
-            // an element/value.
-            outcome = outcome.join(
-                when {
-                    !indexed && (propName in collectionMetadataProperties || propName in mapKeyViewProperties) ->
-                        EnumExpressionClassification.NONE
-                    !indexed && propName == "values" ->
-                        EnumExpressionClassification(mayBeEnumContainer = true)
-                    else ->
-                        EnumExpressionClassification(
-                            mayEvaluateToEnum = true,
-                            mayBeEnumContainer = true,
-                        )
-                },
-            )
+            outcome = outcome.join(stepEnumContainerProperty(propName, indexed))
         }
-
         return outcome
     }
+
+    private fun stepParamMapProperty(
+        propName: String?,
+        indexed: Boolean,
+        state: EnumTrackingState,
+    ): EnumExpressionClassification = when {
+        propName != null && propName in state.paramMapEnumProperties ->
+            EnumExpressionClassification(mayEvaluateToEnum = true)
+        !indexed && propName == "values" && state.paramMapEnumProperties.isNotEmpty() ->
+            EnumExpressionClassification(mayBeEnumContainer = true)
+        else -> EnumExpressionClassification.NONE
+    }
+
+    private fun stepEnumContainerProperty(
+        propName: String?,
+        indexed: Boolean,
+    ): EnumExpressionClassification =
+        // Matches OGNL MapPropertyAccessor / ListPropertyAccessor:
+        // non-indexed dot access to size/isEmpty returns numeric/boolean metadata (whereas
+        // `length` is an ordinary map key on MapPropertyAccessor and must keep enum tracking);
+        // non-indexed keys/keySet yields non-enum keys (maps with enum-tainted keys are
+        // refused fail-closed at ASTMap construction); non-indexed values yields a collection
+        // of map values; any other dot key or indexed access (including map['size']) retrieves
+        // an element/value.
+        when {
+            !indexed && (propName in collectionMetadataProperties || propName in mapKeyViewProperties) ->
+                EnumExpressionClassification.NONE
+            !indexed && propName == "values" ->
+                EnumExpressionClassification(mayBeEnumContainer = true)
+            else -> EnumExpressionClassification(mayEvaluateToEnum = true, mayBeEnumContainer = true)
+        }
 
     private fun constantStringChild(propertyNode: Any): String? {
         if (StaticOgnlAstParser.childCount(propertyNode) != 1) return null
         val child0 = StaticOgnlAstParser.child(propertyNode, 0)
-        if (child0.javaClass.simpleName != "ASTConst") return null
+        if (child0.javaClass.simpleName != NODE_CONST) return null
         return StaticOgnlAstParser.constValue(child0) as? String
     }
 
@@ -475,11 +539,11 @@ internal object IsolatedOgnlAstAdmission {
 
         while (pending.isNotEmpty()) {
             if (++visitedNodes > StaticOgnlAstParser.MAX_AST_NODES) {
-                return Result.Unsupported("OGNL[ast-node-budget]")
+                return Result.Unsupported(REASON_AST_NODE_BUDGET)
             }
             val (node, depth) = pending.removeLast()
             if (depth > StaticOgnlAstParser.MAX_AST_DEPTH) {
-                return Result.Unsupported("OGNL[ast-depth]")
+                return Result.Unsupported(REASON_AST_DEPTH)
             }
 
             val nodeType = node.javaClass.simpleName
@@ -487,13 +551,13 @@ internal object IsolatedOgnlAstAdmission {
                 return Result.Unsupported(nodeType)
             }
 
-            if (nodeType == "ASTMap") {
+            if (nodeType == NODE_MAP) {
                 if (hasExplicitMapClassName(node)) {
                     return Result.Unsupported("ASTMap[class]")
                 }
             }
 
-            if (nodeType == "ASTProperty") {
+            if (nodeType == NODE_PROPERTY) {
                 inspectCapabilityProperty(node)?.let { return it }
             }
 
@@ -509,20 +573,20 @@ internal object IsolatedOgnlAstAdmission {
     private fun inspectCapabilityProperty(node: Any): Result? {
         val count = StaticOgnlAstParser.childCount(node)
         if (count != 1) {
-            return Result.Unsupported("ASTProperty[shape]")
+            return Result.Unsupported(REASON_PROPERTY_SHAPE)
         }
         val child0 = StaticOgnlAstParser.child(node, 0)
         val indexed = StaticOgnlAstParser.isIndexedAccess(node)
 
         if (indexed) {
-            if (child0.javaClass.simpleName != "ASTConst") {
+            if (child0.javaClass.simpleName != NODE_CONST) {
                 return Result.Unsupported("ASTProperty[dynamic-index]")
             }
             val indexValue = StaticOgnlAstParser.constValue(child0)
             return when (indexValue) {
                 is String ->
                     if (indexValue in deniedPropertyNames) {
-                        Result.Unsupported("ASTProperty[class]")
+                        Result.Unsupported(REASON_PROPERTY_CLASS)
                     } else {
                         null
                     }

@@ -52,7 +52,7 @@ class PreparedPlanSqlMaterializerTest {
             bindings = listOf(
                 bigint(0, 41),
                 varchar(1, "O'Reilly\\path"),
-                typedNull(2, "VARCHAR"),
+                typedNull(2, JDBC_VARCHAR),
             ),
         )
 
@@ -93,7 +93,7 @@ class PreparedPlanSqlMaterializerTest {
         assertEquals(zeroBindingSql, zeroBindingArtifact.executionSql)
 
         val boundResult = NativeExecutionPlanMaterializer.materialize(
-            plan(sql = "SELECT ?", bindings = listOf(bigint(0, 1))),
+            plan(sql = SQL_SELECT_ONE_Q, bindings = listOf(bigint(0, 1))),
         )
         assertFailure(
             boundResult,
@@ -118,7 +118,7 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun missingBindMarkerOffsetsFailClosed() {
         val result = NativeExecutionPlanMaterializer.materialize(
-            plan(sql = "SELECT ?", bindings = listOf(bigint(0, 1)), bindMarkerOffsets = null),
+            plan(sql = SQL_SELECT_ONE_Q, bindings = listOf(bigint(0, 1)), bindMarkerOffsets = null),
             acceptAllValidator,
         )
         assertFailure(
@@ -132,7 +132,7 @@ class PreparedPlanSqlMaterializerTest {
     fun ansiDialectFailsClosedForBoundPlans() {
         val result = NativeExecutionPlanMaterializer.materialize(
             plan(
-                sql = "SELECT ?",
+                sql = SQL_SELECT_ONE_Q,
                 bindings = listOf(bigint(0, 1)),
                 databaseId = null,
                 sqlDialect = SqlDialect.ANSI,
@@ -167,13 +167,13 @@ class PreparedPlanSqlMaterializerTest {
                   CASE WHEN ?::varchar IS NULL THEN 'NULL' ELSE 'NON_NULL' END
             """.trimIndent(),
             bindings = listOf(
-                binding(0, InputValue.IntegerValue(BigInteger.valueOf(7)), "java.lang.Byte", "TINYINT", "org.apache.ibatis.type.ByteTypeHandler"),
-                binding(1, InputValue.IntegerValue(BigInteger.valueOf(8)), "java.lang.Short", "SMALLINT", "org.apache.ibatis.type.ShortTypeHandler"),
-                binding(2, InputValue.IntegerValue(BigInteger.valueOf(9)), "java.lang.Integer", "INTEGER", "org.apache.ibatis.type.IntegerTypeHandler"),
+                binding(0, InputValue.IntegerValue(BigInteger.valueOf(7)), JAVA_BYTE, "TINYINT", HANDLER_BYTE),
+                binding(1, InputValue.IntegerValue(BigInteger.valueOf(8)), JAVA_SHORT, "SMALLINT", HANDLER_SHORT),
+                binding(2, InputValue.IntegerValue(BigInteger.valueOf(9)), JAVA_INTEGER, "INTEGER", HANDLER_INTEGER),
                 bigint(3, 42),
-                binding(4, InputValue.DecimalValue(BigDecimal("11.25")), "java.lang.Float", "REAL", "org.apache.ibatis.type.FloatTypeHandler"),
-                binding(5, InputValue.DecimalValue(BigDecimal("12.5")), "java.lang.Double", "DOUBLE", "org.apache.ibatis.type.DoubleTypeHandler"),
-                binding(6, InputValue.DecimalValue(BigDecimal("13.75")), "java.math.BigDecimal", "DECIMAL", "org.apache.ibatis.type.BigDecimalTypeHandler"),
+                binding(4, InputValue.DecimalValue(BigDecimal("11.25")), JAVA_FLOAT, "REAL", HANDLER_FLOAT),
+                binding(5, InputValue.DecimalValue(BigDecimal("12.5")), JAVA_DOUBLE, "DOUBLE", HANDLER_DOUBLE),
+                binding(6, InputValue.DecimalValue(BigDecimal("13.75")), JAVA_BIG_DECIMAL, JDBC_DECIMAL, HANDLER_BIG_DECIMAL),
                 binding(7, InputValue.BooleanValue(true), "java.lang.Boolean", "BOOLEAN", "org.apache.ibatis.type.BooleanTypeHandler"),
                 varchar(8, "captured-proof"),
                 binding(
@@ -185,9 +185,9 @@ class PreparedPlanSqlMaterializerTest {
                             InputValue.IntegerValue(BigInteger.valueOf(3)),
                         ),
                     ),
-                    "byte[]",
+                    JAVA_BYTE_ARRAY,
                     "VARBINARY",
-                    "org.apache.ibatis.type.ByteArrayTypeHandler",
+                    HANDLER_BYTE_ARRAY,
                 ),
                 binding(10, InputValue.DateValue(LocalDate.of(2026, 11, 18)), JAVA_LOCAL_DATE, "DATE", HANDLER_LOCAL_DATE),
                 binding(11, InputValue.TimeValue(LocalTime.of(12, 34, 56)), JAVA_LOCAL_TIME, "TIME", HANDLER_LOCAL_TIME),
@@ -198,7 +198,7 @@ class PreparedPlanSqlMaterializerTest {
                     "TIMESTAMP",
                     HANDLER_LOCAL_DATE_TIME,
                 ),
-                typedNull(13, "VARCHAR"),
+                typedNull(13, JDBC_VARCHAR),
             ),
         )
 
@@ -231,7 +231,7 @@ class PreparedPlanSqlMaterializerTest {
         for (value in listOf(42L, -42L, Long.MIN_VALUE, Long.MAX_VALUE)) {
             val artifact = ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan(sql = "SELECT pg_typeof(?)::text", bindings = listOf(bigint(0, value))),
+                    plan(sql = SQL_SELECT_PG_TYPEOF, bindings = listOf(bigint(0, value))),
                     acceptAllValidator,
                 ),
             )
@@ -242,13 +242,13 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun admittedScalarTypesRemainExplicitAndProtectNegativeTokenBoundaries() {
         val bindings = listOf(
-            binding(0, InputValue.IntegerValue(BigInteger.valueOf(-128)), "java.lang.Byte", "TINYINT", "org.apache.ibatis.type.ByteTypeHandler"),
-            binding(1, InputValue.IntegerValue(BigInteger.valueOf(32767)), "java.lang.Short", "SMALLINT", "org.apache.ibatis.type.ShortTypeHandler"),
-            binding(2, InputValue.IntegerValue(BigInteger.valueOf(Int.MIN_VALUE.toLong())), "java.lang.Integer", "INTEGER", "org.apache.ibatis.type.IntegerTypeHandler"),
-            binding(3, InputValue.DecimalValue(BigDecimal("0.1")), "java.lang.Float", "REAL", "org.apache.ibatis.type.FloatTypeHandler"),
-            binding(4, InputValue.DecimalValue(BigDecimal("0.1")), "java.lang.Double", "DOUBLE", "org.apache.ibatis.type.DoubleTypeHandler"),
-            binding(5, InputValue.DecimalValue(BigDecimal("42")), "java.math.BigDecimal", "DECIMAL", "org.apache.ibatis.type.BigDecimalTypeHandler"),
-            binding(6, InputValue.DecimalValue(BigDecimal("13.7500")), "java.math.BigDecimal", "DECIMAL", "org.apache.ibatis.type.BigDecimalTypeHandler"),
+            binding(0, InputValue.IntegerValue(BigInteger.valueOf(-128)), JAVA_BYTE, "TINYINT", HANDLER_BYTE),
+            binding(1, InputValue.IntegerValue(BigInteger.valueOf(32767)), JAVA_SHORT, "SMALLINT", HANDLER_SHORT),
+            binding(2, InputValue.IntegerValue(BigInteger.valueOf(Int.MIN_VALUE.toLong())), JAVA_INTEGER, "INTEGER", HANDLER_INTEGER),
+            binding(3, InputValue.DecimalValue(BigDecimal("0.1")), JAVA_FLOAT, "REAL", HANDLER_FLOAT),
+            binding(4, InputValue.DecimalValue(BigDecimal("0.1")), JAVA_DOUBLE, "DOUBLE", HANDLER_DOUBLE),
+            binding(5, InputValue.DecimalValue(BigDecimal("42")), JAVA_BIG_DECIMAL, JDBC_DECIMAL, HANDLER_BIG_DECIMAL),
+            binding(6, InputValue.DecimalValue(BigDecimal("13.7500")), JAVA_BIG_DECIMAL, JDBC_DECIMAL, HANDLER_BIG_DECIMAL),
             varchar(7, "O'Reilly\\path"),
         )
         val artifact = ready(
@@ -270,17 +270,17 @@ class PreparedPlanSqlMaterializerTest {
         val negativeInt = binding(
             0,
             InputValue.IntegerValue(BigInteger.valueOf(-5)),
-            "java.lang.Integer",
+            JAVA_INTEGER,
             null,
-            "org.apache.ibatis.type.IntegerTypeHandler",
+            HANDLER_INTEGER,
         )
         val expectedByDialect = mapOf(
             SqlDialect.POSTGRESQL to "SELECT balance-CAST('-5' AS integer) FROM accounts WHERE id = 1",
-            SqlDialect.MYSQL to "SELECT balance-(-5) FROM accounts WHERE id = 1",
-            SqlDialect.ORACLE to "SELECT balance-(-5) FROM accounts WHERE id = 1",
-            SqlDialect.MSSQL to "SELECT balance-(-5) FROM accounts WHERE id = 1",
+            SqlDialect.MYSQL to SQL_BALANCE_NEG_FIVE,
+            SqlDialect.ORACLE to SQL_BALANCE_NEG_FIVE,
+            SqlDialect.MSSQL to SQL_BALANCE_NEG_FIVE,
             SqlDialect.H2 to "SELECT balance-CAST('-5' AS INTEGER) FROM accounts WHERE id = 1",
-            SqlDialect.SQLITE to "SELECT balance-(-5) FROM accounts WHERE id = 1",
+            SqlDialect.SQLITE to SQL_BALANCE_NEG_FIVE,
         )
         expectedByDialect.forEach { (dialect, expectedSql) ->
             val artifact = ready(
@@ -304,17 +304,17 @@ class PreparedPlanSqlMaterializerTest {
         val instant = Instant.parse("2026-11-18T03:00:17Z")
         val offsetDateTime = OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 0, ZoneOffset.ofHours(9))
         val bindings = listOf(
-            binding(0, InputValue.Text("a\\b"), "java.lang.String", null, "org.apache.ibatis.type.StringTypeHandler"),
+            binding(0, InputValue.Text("a\\b"), JAVA_STRING, null, HANDLER_STRING),
             binding(1, InputValue.BooleanValue(true), "java.lang.Boolean", null, "org.apache.ibatis.type.BooleanTypeHandler"),
-            binding(2, InputValue.UuidValue(uuid), "java.util.UUID", null, "org.apache.ibatis.type.ObjectTypeHandler"),
-            binding(3, InputValue.ArrayValue(listOf(InputValue.IntegerValue(BigInteger.valueOf(10)))), "byte[]", null, "org.apache.ibatis.type.ByteArrayTypeHandler"),
+            binding(2, InputValue.UuidValue(uuid), "java.util.UUID", null, HANDLER_OBJECT),
+            binding(3, InputValue.ArrayValue(listOf(InputValue.IntegerValue(BigInteger.valueOf(10)))), JAVA_BYTE_ARRAY, null, HANDLER_BYTE_ARRAY),
             binding(4, InputValue.Text("A"), "java.lang.Character", null, "org.apache.ibatis.type.CharacterTypeHandler"),
-            binding(5, InputValue.NullValue, "java.lang.Object", null, "org.apache.ibatis.type.ObjectTypeHandler", effectiveJdbcType = "OTHER"),
+            binding(5, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, effectiveJdbcType = "OTHER"),
         )
 
         val mysql = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "MySQL", sqlDialect = SqlDialect.MYSQL),
+                plan(SQL_SELECT_SIX_Q, bindings, databaseId = DB_MYSQL, sqlDialect = SqlDialect.MYSQL),
                 acceptAllValidator,
             ),
         )
@@ -325,7 +325,7 @@ class PreparedPlanSqlMaterializerTest {
 
         val oracle = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "Oracle", sqlDialect = SqlDialect.ORACLE),
+                plan(SQL_SELECT_SIX_Q, bindings, databaseId = DB_ORACLE, sqlDialect = SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
         )
@@ -336,7 +336,7 @@ class PreparedPlanSqlMaterializerTest {
 
         val mssql = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "Microsoft SQL Server", sqlDialect = SqlDialect.MSSQL),
+                plan(SQL_SELECT_SIX_Q, bindings, databaseId = DB_MSSQL, sqlDialect = SqlDialect.MSSQL),
                 acceptAllValidator,
             ),
         )
@@ -347,7 +347,7 @@ class PreparedPlanSqlMaterializerTest {
 
         val h2 = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "H2", sqlDialect = SqlDialect.H2),
+                plan(SQL_SELECT_SIX_Q, bindings, databaseId = "H2", sqlDialect = SqlDialect.H2),
                 acceptAllValidator,
             ),
         )
@@ -358,7 +358,7 @@ class PreparedPlanSqlMaterializerTest {
 
         val sqlite = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, ?, ?, ?, ?, ?", bindings, databaseId = "SQLite", sqlDialect = SqlDialect.SQLITE),
+                plan(SQL_SELECT_SIX_Q, bindings, databaseId = DB_SQLITE, sqlDialect = SqlDialect.SQLITE),
                 acceptAllValidator,
             ),
         )
@@ -373,28 +373,28 @@ class PreparedPlanSqlMaterializerTest {
         )
         assertEquals(
             "SELECT TIMESTAMPTZ '2026-11-18T03:00:17Z', TIMESTAMPTZ '2026-11-18T12:34:56+09:00'",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "PostgreSQL", SqlDialect.POSTGRESQL), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, DB_POSTGRESQL, SqlDialect.POSTGRESQL), acceptAllValidator)).executionSql,
         )
         // MySQL has no timezone-aware TIMESTAMP literal independent of session time_zone;
         // Instant and OffsetDateTime fail closed rather than risking DST ambiguity via FROM_UNIXTIME.
         temporalBindings.forEach { tzTemporal ->
             assertFailure(
-                NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(tzTemporal.copy(index = 0)), "MySQL", SqlDialect.MYSQL), acceptAllValidator),
+                NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(tzTemporal.copy(index = 0)), DB_MYSQL, SqlDialect.MYSQL), acceptAllValidator),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
                 CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
         assertEquals(
             "SELECT TIMESTAMP '2026-11-18 03:00:17 +00:00', TIMESTAMP '2026-11-18 12:34:56 +09:00'",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "Oracle", SqlDialect.ORACLE), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, DB_ORACLE, SqlDialect.ORACLE), acceptAllValidator)).executionSql,
         )
         assertEquals(
             "SELECT CAST('2026-11-18T03:00:17+00:00' AS datetimeoffset), CAST('2026-11-18T12:34:56+09:00' AS datetimeoffset)",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
         assertEquals(
             "SELECT TIMESTAMP WITH TIME ZONE '2026-11-18 03:00:17+00:00', TIMESTAMP WITH TIME ZONE '2026-11-18 12:34:56+09:00'",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "H2", SqlDialect.H2), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, "H2", SqlDialect.H2), acceptAllValidator)).executionSql,
         )
     }
 
@@ -410,7 +410,7 @@ class PreparedPlanSqlMaterializerTest {
         sqliteCases.forEach { temporal ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(temporal), "SQLite", SqlDialect.SQLITE),
+                    plan(SQL_SELECT_ONE_Q, listOf(temporal), DB_SQLITE, SqlDialect.SQLITE),
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
@@ -427,7 +427,7 @@ class PreparedPlanSqlMaterializerTest {
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?", listOf(oracleTime), "Oracle", SqlDialect.ORACLE),
+                plan(SQL_SELECT_ONE_Q, listOf(oracleTime), DB_ORACLE, SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
@@ -440,13 +440,13 @@ class PreparedPlanSqlMaterializerTest {
         val overflow = binding(
             0,
             InputValue.DecimalValue(BigDecimal("9".repeat(39))),
-            "java.math.BigDecimal",
+            JAVA_BIG_DECIMAL,
             null,
-            "org.apache.ibatis.type.BigDecimalTypeHandler",
+            HANDLER_BIG_DECIMAL,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?", listOf(overflow), "Microsoft SQL Server", SqlDialect.MSSQL),
+                plan(SQL_SELECT_ONE_Q, listOf(overflow), DB_MSSQL, SqlDialect.MSSQL),
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -466,7 +466,7 @@ class PreparedPlanSqlMaterializerTest {
             )
             val pg = ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?, ?, ?", bindings, "PostgreSQL", SqlDialect.POSTGRESQL),
+                    plan("SELECT ?, ?, ?", bindings, DB_POSTGRESQL, SqlDialect.POSTGRESQL),
                     acceptAllValidator,
                 ),
             )
@@ -476,7 +476,7 @@ class PreparedPlanSqlMaterializerTest {
             )
             val mysql = ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(bindings[0]), "MySQL", SqlDialect.MYSQL),
+                    plan(SQL_SELECT_ONE_Q, listOf(bindings[0]), DB_MYSQL, SqlDialect.MYSQL),
                     acceptAllValidator,
                 ),
             )
@@ -499,20 +499,20 @@ class PreparedPlanSqlMaterializerTest {
 
         assertEquals(
             "SELECT TIMESTAMPTZ '2026-01-01T00:00:00+05:30:45'",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), "PostgreSQL", SqlDialect.POSTGRESQL), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(b), DB_POSTGRESQL, SqlDialect.POSTGRESQL), acceptAllValidator)).executionSql,
         )
         assertEquals(
             "SELECT TIMESTAMP WITH TIME ZONE '2026-01-01 00:00:00+05:30:45'",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), "H2", SqlDialect.H2), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(b), "H2", SqlDialect.H2), acceptAllValidator)).executionSql,
         )
         // Oracle, MSSQL, and MySQL (without verified UTC session) fail closed
         listOf(
-            "Oracle" to SqlDialect.ORACLE,
-            "Microsoft SQL Server" to SqlDialect.MSSQL,
-            "MySQL" to SqlDialect.MYSQL,
+            DB_ORACLE to SqlDialect.ORACLE,
+            DB_MSSQL to SqlDialect.MSSQL,
+            DB_MYSQL to SqlDialect.MYSQL,
         ).forEach { (dbId, dialect) ->
             assertFailure(
-                NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), dbId, dialect), acceptAllValidator),
+                NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(b), dbId, dialect), acceptAllValidator),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
                 CODE_BINDING_VALUE_UNSUPPORTED,
             )
@@ -524,13 +524,13 @@ class PreparedPlanSqlMaterializerTest {
         val overflow = binding(
             0,
             InputValue.IntegerValue(BigInteger("9223372036854775809")),
-            "java.math.BigInteger",
+            JAVA_BIG_INTEGER,
             null,
-            "org.apache.ibatis.type.BigIntegerTypeHandler",
+            HANDLER_BIG_INTEGER,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?", listOf(overflow), "SQLite", SqlDialect.SQLITE),
+                plan(SQL_SELECT_ONE_Q, listOf(overflow), DB_SQLITE, SqlDialect.SQLITE),
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -540,15 +540,15 @@ class PreparedPlanSqlMaterializerTest {
         val longMin = binding(
             0,
             InputValue.IntegerValue(BigInteger.valueOf(Long.MIN_VALUE)),
-            "java.lang.Long",
+            JAVA_LONG,
             null,
-            "org.apache.ibatis.type.LongTypeHandler",
+            HANDLER_LONG,
         )
         assertEquals(
             "SELECT (-9223372036854775807 - 1)",
             ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(longMin), "SQLite", SqlDialect.SQLITE),
+                    plan(SQL_SELECT_ONE_Q, listOf(longMin), DB_SQLITE, SqlDialect.SQLITE),
                     acceptAllValidator,
                 ),
             ).executionSql,
@@ -563,13 +563,13 @@ class PreparedPlanSqlMaterializerTest {
             val bigDec = binding(
                 0,
                 InputValue.DecimalValue(decimal),
-                "java.math.BigDecimal",
+                JAVA_BIG_DECIMAL,
                 null,
-                "org.apache.ibatis.type.BigDecimalTypeHandler",
+                HANDLER_BIG_DECIMAL,
             )
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(bigDec), "SQLite", SqlDialect.SQLITE),
+                    plan(SQL_SELECT_ONE_Q, listOf(bigDec), DB_SQLITE, SqlDialect.SQLITE),
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -583,20 +583,20 @@ class PreparedPlanSqlMaterializerTest {
         val largeDouble = binding(
             0,
             InputValue.DecimalValue(BigDecimal("1.0E40")),
-            "java.lang.Double",
+            JAVA_DOUBLE,
             null,
-            "org.apache.ibatis.type.DoubleTypeHandler",
+            HANDLER_DOUBLE,
         )
         val tinyFloat = binding(
             1,
             InputValue.DecimalValue(BigDecimal("1.0E-35")),
-            "java.lang.Float",
+            JAVA_FLOAT,
             null,
-            "org.apache.ibatis.type.FloatTypeHandler",
+            HANDLER_FLOAT,
         )
         val result = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, ?", listOf(largeDouble, tinyFloat), "Microsoft SQL Server", SqlDialect.MSSQL),
+                plan(SQL_SELECT_TWO_Q, listOf(largeDouble, tinyFloat), DB_MSSQL, SqlDialect.MSSQL),
                 acceptAllValidator,
             ),
         )
@@ -608,13 +608,13 @@ class PreparedPlanSqlMaterializerTest {
         val bigIntOverflow = binding(
             0,
             InputValue.IntegerValue(BigInteger("9".repeat(39))),
-            "java.math.BigInteger",
+            JAVA_BIG_INTEGER,
             null,
-            "org.apache.ibatis.type.BigIntegerTypeHandler",
+            HANDLER_BIG_INTEGER,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?", listOf(bigIntOverflow), "Oracle", SqlDialect.ORACLE),
+                plan(SQL_SELECT_ONE_Q, listOf(bigIntOverflow), DB_ORACLE, SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -624,13 +624,13 @@ class PreparedPlanSqlMaterializerTest {
         val bigDecOverflow = binding(
             0,
             InputValue.DecimalValue(BigDecimal("1." + "2".repeat(38))),
-            "java.math.BigDecimal",
+            JAVA_BIG_DECIMAL,
             null,
-            "org.apache.ibatis.type.BigDecimalTypeHandler",
+            HANDLER_BIG_DECIMAL,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?", listOf(bigDecOverflow), "Oracle", SqlDialect.ORACLE),
+                plan(SQL_SELECT_ONE_Q, listOf(bigDecOverflow), DB_ORACLE, SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -641,15 +641,15 @@ class PreparedPlanSqlMaterializerTest {
         val trailingSpace = binding(
             0,
             InputValue.Text("x "),
-            "java.lang.String",
+            JAVA_STRING,
             null,
-            "org.apache.ibatis.type.StringTypeHandler",
+            HANDLER_STRING,
         )
         assertEquals(
             "SELECT CAST('x ' AS VARCHAR2(4000)) = 'x' FROM dual",
             ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ? = 'x' FROM dual", listOf(trailingSpace), "Oracle", SqlDialect.ORACLE),
+                    plan("SELECT ? = 'x' FROM dual", listOf(trailingSpace), DB_ORACLE, SqlDialect.ORACLE),
                     acceptAllValidator,
                 ),
             ).executionSql,
@@ -659,13 +659,13 @@ class PreparedPlanSqlMaterializerTest {
         val oversized = binding(
             0,
             InputValue.Text("a".repeat(4001)),
-            "java.lang.String",
+            JAVA_STRING,
             null,
-            "org.apache.ibatis.type.StringTypeHandler",
+            HANDLER_STRING,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ? FROM dual", listOf(oversized), "Oracle", SqlDialect.ORACLE),
+                plan(SQL_SELECT_DUAL_Q, listOf(oversized), DB_ORACLE, SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -678,27 +678,27 @@ class PreparedPlanSqlMaterializerTest {
         val floatOne = binding(
             0,
             InputValue.DecimalValue(BigDecimal("1.0")),
-            "java.lang.Float",
+            JAVA_FLOAT,
             null,
-            "org.apache.ibatis.type.FloatTypeHandler",
+            HANDLER_FLOAT,
         )
         val doubleOne = binding(
             1,
             InputValue.DecimalValue(BigDecimal("1.0")),
-            "java.lang.Double",
+            JAVA_DOUBLE,
             null,
-            "org.apache.ibatis.type.DoubleTypeHandler",
+            HANDLER_DOUBLE,
         )
         val negDouble = binding(
             2,
             InputValue.DecimalValue(BigDecimal("-2.5")),
-            "java.lang.Double",
+            JAVA_DOUBLE,
             null,
-            "org.apache.ibatis.type.DoubleTypeHandler",
+            HANDLER_DOUBLE,
         )
         val mysqlFloat = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ? / 3, ? / 3, 1-?", listOf(floatOne, doubleOne, negDouble), "MySQL", SqlDialect.MYSQL),
+                plan("SELECT ? / 3, ? / 3, 1-?", listOf(floatOne, doubleOne, negDouble), DB_MYSQL, SqlDialect.MYSQL),
                 acceptAllValidator,
             ),
         )
@@ -714,7 +714,7 @@ class PreparedPlanSqlMaterializerTest {
         ).forEach { badMysql ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(badMysql), "MySQL", SqlDialect.MYSQL),
+                    plan(SQL_SELECT_ONE_Q, listOf(badMysql), DB_MYSQL, SqlDialect.MYSQL),
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -728,12 +728,12 @@ class PreparedPlanSqlMaterializerTest {
             binding(0, InputValue.DateValue(LocalDate.of(-4713, 12, 31)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
             binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
             binding(0, InputValue.DateTimeValue(LocalDateTime.of(10000, 1, 1, 0, 0, 0)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
-            binding(0, InputValue.InstantValue(Instant.parse("+10000-01-01T00:00:00Z")), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(0, InputValue.InstantValue(Instant.parse(YEAR_10000_INSTANT)), JAVA_INSTANT, null, HANDLER_INSTANT),
             binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:00:00-02:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         ).forEach { badOracle ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ? FROM dual", listOf(badOracle), "Oracle", SqlDialect.ORACLE),
+                    plan(SQL_SELECT_DUAL_Q, listOf(badOracle), DB_ORACLE, SqlDialect.ORACLE),
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -745,16 +745,16 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun oracleFloatingPointUsesNlsIndependentNativeLiteralsAcrossFullRange() {
         val bindings = listOf(
-            binding(0, InputValue.DecimalValue(BigDecimal("1.5")), "java.lang.Float", null, "org.apache.ibatis.type.FloatTypeHandler"),
-            binding(1, InputValue.DecimalValue(BigDecimal("-1.5")), "java.lang.Float", null, "org.apache.ibatis.type.FloatTypeHandler"),
-            binding(2, InputValue.DecimalValue(BigDecimal("1.0E200")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
-            binding(3, InputValue.DecimalValue(BigDecimal("-1.5")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
-            binding(4, InputValue.DecimalValue(BigDecimal("-1e-50")), "java.lang.Float", null, "org.apache.ibatis.type.FloatTypeHandler"),
-            binding(5, InputValue.DecimalValue(BigDecimal("-1e-400")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
+            binding(0, InputValue.DecimalValue(BigDecimal("1.5")), JAVA_FLOAT, null, HANDLER_FLOAT),
+            binding(1, InputValue.DecimalValue(BigDecimal("-1.5")), JAVA_FLOAT, null, HANDLER_FLOAT),
+            binding(2, InputValue.DecimalValue(BigDecimal("1.0E200")), JAVA_DOUBLE, null, HANDLER_DOUBLE),
+            binding(3, InputValue.DecimalValue(BigDecimal("-1.5")), JAVA_DOUBLE, null, HANDLER_DOUBLE),
+            binding(4, InputValue.DecimalValue(BigDecimal("-1e-50")), JAVA_FLOAT, null, HANDLER_FLOAT),
+            binding(5, InputValue.DecimalValue(BigDecimal("-1e-400")), JAVA_DOUBLE, null, HANDLER_DOUBLE),
         )
         val result = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, 1-?, ?, 1-?, 1-?, 1-? FROM dual", bindings, "Oracle", SqlDialect.ORACLE),
+                plan("SELECT ?, 1-?, ?, 1-?, 1-?, 1-? FROM dual", bindings, DB_ORACLE, SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
         )
@@ -764,15 +764,15 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun h2NumericBindingsUseExplicitTypePreservingCasts() {
         val bindings = listOf(
-            binding(0, InputValue.IntegerValue(BigInteger.valueOf(127)), "java.lang.Byte", null, "org.apache.ibatis.type.ByteTypeHandler"),
-            binding(1, InputValue.IntegerValue(BigInteger.valueOf(32767)), "java.lang.Short", null, "org.apache.ibatis.type.ShortTypeHandler"),
-            binding(2, InputValue.IntegerValue(BigInteger.valueOf(2147483647)), "java.lang.Long", null, "org.apache.ibatis.type.LongTypeHandler"),
-            binding(3, InputValue.IntegerValue(BigInteger("123456789012345678901234567890")), "java.math.BigInteger", null, "org.apache.ibatis.type.BigIntegerTypeHandler"),
-            binding(4, InputValue.DecimalValue(BigDecimal("1.5")), "java.lang.Float", null, "org.apache.ibatis.type.FloatTypeHandler"),
-            binding(5, InputValue.DecimalValue(BigDecimal("1.0E200")), "java.lang.Double", null, "org.apache.ibatis.type.DoubleTypeHandler"),
-            binding(6, InputValue.DecimalValue(BigDecimal("1")), "java.math.BigDecimal", null, "org.apache.ibatis.type.BigDecimalTypeHandler"),
-            binding(7, InputValue.DecimalValue(BigDecimal("1.50")), "java.math.BigDecimal", null, "org.apache.ibatis.type.BigDecimalTypeHandler"),
-            binding(8, InputValue.DecimalValue(BigDecimal("1E+3")), "java.math.BigDecimal", null, "org.apache.ibatis.type.BigDecimalTypeHandler"),
+            binding(0, InputValue.IntegerValue(BigInteger.valueOf(127)), JAVA_BYTE, null, HANDLER_BYTE),
+            binding(1, InputValue.IntegerValue(BigInteger.valueOf(32767)), JAVA_SHORT, null, HANDLER_SHORT),
+            binding(2, InputValue.IntegerValue(BigInteger.valueOf(2147483647)), JAVA_LONG, null, HANDLER_LONG),
+            binding(3, InputValue.IntegerValue(BigInteger("123456789012345678901234567890")), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER),
+            binding(4, InputValue.DecimalValue(BigDecimal("1.5")), JAVA_FLOAT, null, HANDLER_FLOAT),
+            binding(5, InputValue.DecimalValue(BigDecimal("1.0E200")), JAVA_DOUBLE, null, HANDLER_DOUBLE),
+            binding(6, InputValue.DecimalValue(BigDecimal("1")), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL),
+            binding(7, InputValue.DecimalValue(BigDecimal("1.50")), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL),
+            binding(8, InputValue.DecimalValue(BigDecimal("1E+3")), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL),
         )
         val result = ready(
             NativeExecutionPlanMaterializer.materialize(
@@ -791,13 +791,13 @@ class PreparedPlanSqlMaterializerTest {
         val atBoundary = binding(
             0,
             InputValue.ArrayValue(List(2000) { InputValue.IntegerValue(BigInteger.valueOf(0x0a)) }),
-            "byte[]",
+            JAVA_BYTE_ARRAY,
             null,
-            "org.apache.ibatis.type.ByteArrayTypeHandler",
+            HANDLER_BYTE_ARRAY,
         )
         val readySql = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ? FROM dual", listOf(atBoundary), "Oracle", SqlDialect.ORACLE),
+                plan(SQL_SELECT_DUAL_Q, listOf(atBoundary), DB_ORACLE, SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
         ).executionSql
@@ -806,13 +806,13 @@ class PreparedPlanSqlMaterializerTest {
         val aboveBoundary = binding(
             0,
             InputValue.ArrayValue(List(2001) { InputValue.IntegerValue(BigInteger.valueOf(0x0a)) }),
-            "byte[]",
+            JAVA_BYTE_ARRAY,
             null,
-            "org.apache.ibatis.type.ByteArrayTypeHandler",
+            HANDLER_BYTE_ARRAY,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ? FROM dual", listOf(aboveBoundary), "Oracle", SqlDialect.ORACLE),
+                plan(SQL_SELECT_DUAL_Q, listOf(aboveBoundary), DB_ORACLE, SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -825,29 +825,29 @@ class PreparedPlanSqlMaterializerTest {
         val hugePositiveExp = binding(
             0,
             InputValue.DecimalValue(BigDecimal("1E+1000000000")),
-            "java.math.BigDecimal",
+            JAVA_BIG_DECIMAL,
             null,
-            "org.apache.ibatis.type.BigDecimalTypeHandler",
+            HANDLER_BIG_DECIMAL,
         )
         val hugeNegativeExp = binding(
             0,
             InputValue.DecimalValue(BigDecimal("1E-1000000000")),
-            "java.math.BigDecimal",
+            JAVA_BIG_DECIMAL,
             null,
-            "org.apache.ibatis.type.BigDecimalTypeHandler",
+            HANDLER_BIG_DECIMAL,
         )
         listOf(
-            "PostgreSQL" to SqlDialect.POSTGRESQL,
-            "Oracle" to SqlDialect.ORACLE,
-            "Microsoft SQL Server" to SqlDialect.MSSQL,
+            DB_POSTGRESQL to SqlDialect.POSTGRESQL,
+            DB_ORACLE to SqlDialect.ORACLE,
+            DB_MSSQL to SqlDialect.MSSQL,
             "H2" to SqlDialect.H2,
-            "MySQL" to SqlDialect.MYSQL,
-            "SQLite" to SqlDialect.SQLITE,
+            DB_MYSQL to SqlDialect.MYSQL,
+            DB_SQLITE to SqlDialect.SQLITE,
         ).forEach { (dbId, dialect) ->
             listOf(hugePositiveExp, hugeNegativeExp).forEach { extreme ->
                 assertFailure(
                     NativeExecutionPlanMaterializer.materialize(
-                        plan("SELECT ?", listOf(extreme), dbId, dialect),
+                        plan(SQL_SELECT_ONE_Q, listOf(extreme), dbId, dialect),
                         acceptAllValidator,
                     ),
                     PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -860,15 +860,15 @@ class PreparedPlanSqlMaterializerTest {
         val zeroHugeScale = binding(
             0,
             InputValue.DecimalValue(BigDecimal("0E+1000000000")),
-            "java.math.BigDecimal",
+            JAVA_BIG_DECIMAL,
             null,
-            "org.apache.ibatis.type.BigDecimalTypeHandler",
+            HANDLER_BIG_DECIMAL,
         )
         assertEquals(
             "SELECT CAST('0' AS NUMERIC(1, 0))",
             ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(zeroHugeScale), "H2", SqlDialect.H2),
+                    plan(SQL_SELECT_ONE_Q, listOf(zeroHugeScale), "H2", SqlDialect.H2),
                     acceptAllValidator,
                 ),
             ).executionSql,
@@ -878,13 +878,13 @@ class PreparedPlanSqlMaterializerTest {
         val oracleScaleOverflow = binding(
             0,
             InputValue.DecimalValue(BigDecimal("100E+2147483647")),
-            "java.math.BigDecimal",
+            JAVA_BIG_DECIMAL,
             null,
-            "org.apache.ibatis.type.BigDecimalTypeHandler",
+            HANDLER_BIG_DECIMAL,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ? FROM dual", listOf(oracleScaleOverflow), "Oracle", SqlDialect.ORACLE),
+                plan(SQL_SELECT_DUAL_Q, listOf(oracleScaleOverflow), DB_ORACLE, SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -898,43 +898,43 @@ class PreparedPlanSqlMaterializerTest {
         val minDate = binding(0, InputValue.DateValue(LocalDate.of(1, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE)
         assertEquals(
             "SELECT CAST('9999-12-31' AS date)",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxDate), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(maxDate), DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
         assertEquals(
             "SELECT CAST('0001-01-01' AS date)",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(minDate), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(minDate), DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
 
         val maxDateTime = binding(0, InputValue.DateTimeValue(LocalDateTime.of(9999, 12, 31, 23, 59, 59)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME)
         assertEquals(
             "SELECT CAST('9999-12-31T23:59:59' AS datetime2)",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxDateTime), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(maxDateTime), DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
 
         val maxInstant = binding(0, InputValue.InstantValue(Instant.parse("9999-12-31T23:59:59Z")), JAVA_INSTANT, null, HANDLER_INSTANT)
         assertEquals(
             "SELECT CAST('9999-12-31T23:59:59+00:00' AS datetimeoffset)",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxInstant), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(maxInstant), DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
 
         val maxOffset = binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:59:59+00:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME)
         assertEquals(
             "SELECT CAST('9999-12-31T23:59:59+00:00' AS datetimeoffset)",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxOffset), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(maxOffset), DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
 
         listOf(
             binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
             binding(0, InputValue.DateValue(LocalDate.of(0, 12, 31)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
             binding(0, InputValue.DateTimeValue(LocalDateTime.of(10000, 1, 1, 0, 0, 0)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
-            binding(0, InputValue.InstantValue(Instant.parse("+10000-01-01T00:00:00Z")), JAVA_INSTANT, null, HANDLER_INSTANT),
-            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("+10000-01-01T00:00:00Z")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
+            binding(0, InputValue.InstantValue(Instant.parse(YEAR_10000_INSTANT)), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse(YEAR_10000_INSTANT)), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
             binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:00:00-02:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
             binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("0001-01-01T00:00:00+02:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         ).forEach { outOfRange ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(outOfRange), "Microsoft SQL Server", SqlDialect.MSSQL),
+                    plan(SQL_SELECT_ONE_Q, listOf(outOfRange), DB_MSSQL, SqlDialect.MSSQL),
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -947,11 +947,11 @@ class PreparedPlanSqlMaterializerTest {
     fun outOfRangeInstantsFailClosedWithoutDateTimeException() {
         val extremeInstants = listOf(Instant.MAX, Instant.MIN)
         listOf(
-            "PostgreSQL" to SqlDialect.POSTGRESQL,
-            "Oracle" to SqlDialect.ORACLE,
-            "Microsoft SQL Server" to SqlDialect.MSSQL,
+            DB_POSTGRESQL to SqlDialect.POSTGRESQL,
+            DB_ORACLE to SqlDialect.ORACLE,
+            DB_MSSQL to SqlDialect.MSSQL,
             "H2" to SqlDialect.H2,
-            "MySQL" to SqlDialect.MYSQL,
+            DB_MYSQL to SqlDialect.MYSQL,
         ).forEach { (dbId, dialect) ->
             extremeInstants.forEach { instant ->
                 val b = binding(
@@ -963,7 +963,7 @@ class PreparedPlanSqlMaterializerTest {
                 )
                 assertFailure(
                     NativeExecutionPlanMaterializer.materialize(
-                        plan("SELECT ?", listOf(b), dbId, dialect),
+                        plan(SQL_SELECT_ONE_Q, listOf(b), dbId, dialect),
                         acceptAllValidator,
                     ),
                     PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -978,15 +978,15 @@ class PreparedPlanSqlMaterializerTest {
         val exact65Int = binding(
             0,
             InputValue.IntegerValue(BigInteger("9".repeat(65))),
-            "java.math.BigInteger",
+            JAVA_BIG_INTEGER,
             null,
-            "org.apache.ibatis.type.BigIntegerTypeHandler",
+            HANDLER_BIG_INTEGER,
         )
         assertEquals(
             "SELECT ${"9".repeat(65)}",
             ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(exact65Int), "MySQL", SqlDialect.MYSQL),
+                    plan(SQL_SELECT_ONE_Q, listOf(exact65Int), DB_MYSQL, SqlDialect.MYSQL),
                     acceptAllValidator,
                 ),
             ).executionSql,
@@ -995,13 +995,13 @@ class PreparedPlanSqlMaterializerTest {
         val overflow66Int = binding(
             0,
             InputValue.IntegerValue(BigInteger("9".repeat(66))),
-            "java.math.BigInteger",
+            JAVA_BIG_INTEGER,
             null,
-            "org.apache.ibatis.type.BigIntegerTypeHandler",
+            HANDLER_BIG_INTEGER,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?", listOf(overflow66Int), "MySQL", SqlDialect.MYSQL),
+                plan(SQL_SELECT_ONE_Q, listOf(overflow66Int), DB_MYSQL, SqlDialect.MYSQL),
                 acceptAllValidator,
             ),
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -1011,15 +1011,15 @@ class PreparedPlanSqlMaterializerTest {
         val exact65Scale30 = binding(
             0,
             InputValue.DecimalValue(BigDecimal("${"1".repeat(35)}.${"2".repeat(30)}")),
-            "java.math.BigDecimal",
+            JAVA_BIG_DECIMAL,
             null,
-            "org.apache.ibatis.type.BigDecimalTypeHandler",
+            HANDLER_BIG_DECIMAL,
         )
         assertEquals(
             "SELECT ${"1".repeat(35)}.${"2".repeat(30)}",
             ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(exact65Scale30), "MySQL", SqlDialect.MYSQL),
+                    plan(SQL_SELECT_ONE_Q, listOf(exact65Scale30), DB_MYSQL, SqlDialect.MYSQL),
                     acceptAllValidator,
                 ),
             ).executionSql,
@@ -1028,21 +1028,21 @@ class PreparedPlanSqlMaterializerTest {
         val scale31 = binding(
             0,
             InputValue.DecimalValue(BigDecimal("0.${"0".repeat(30)}1")),
-            "java.math.BigDecimal",
+            JAVA_BIG_DECIMAL,
             null,
-            "org.apache.ibatis.type.BigDecimalTypeHandler",
+            HANDLER_BIG_DECIMAL,
         )
         val precision66 = binding(
             0,
             InputValue.DecimalValue(BigDecimal("${"1".repeat(36)}.${"2".repeat(30)}")),
-            "java.math.BigDecimal",
+            JAVA_BIG_DECIMAL,
             null,
-            "org.apache.ibatis.type.BigDecimalTypeHandler",
+            HANDLER_BIG_DECIMAL,
         )
         listOf(scale31, precision66).forEach { overflow ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(overflow), "MySQL", SqlDialect.MYSQL),
+                    plan(SQL_SELECT_ONE_Q, listOf(overflow), DB_MYSQL, SqlDialect.MYSQL),
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -1061,7 +1061,7 @@ class PreparedPlanSqlMaterializerTest {
         )
         val readySql = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, ?, ?, ?", exactScale7, "Microsoft SQL Server", SqlDialect.MSSQL),
+                plan("SELECT ?, ?, ?, ?", exactScale7, DB_MSSQL, SqlDialect.MSSQL),
                 acceptAllValidator,
             ),
         ).executionSql
@@ -1079,7 +1079,7 @@ class PreparedPlanSqlMaterializerTest {
         excessPrecision.forEach { bad ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(bad), "Microsoft SQL Server", SqlDialect.MSSQL),
+                    plan(SQL_SELECT_ONE_Q, listOf(bad), DB_MSSQL, SqlDialect.MSSQL),
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -1093,8 +1093,8 @@ class PreparedPlanSqlMaterializerTest {
         val artifact = ready(
             NativeExecutionPlanMaterializer.materialize(
                 plan(
-                    sql = "SELECT pg_typeof(?)::text",
-                    bindings = listOf(typedNull(0, "VARCHAR")),
+                    sql = SQL_SELECT_PG_TYPEOF,
+                    bindings = listOf(typedNull(0, JDBC_VARCHAR)),
                 ),
                 acceptAllValidator,
             ),
@@ -1111,14 +1111,14 @@ class PreparedPlanSqlMaterializerTest {
         val artifact = ready(
             NativeExecutionPlanMaterializer.materialize(
                 plan(
-                    sql = "SELECT pg_typeof(?)::text",
+                    sql = SQL_SELECT_PG_TYPEOF,
                     bindings = listOf(
                         binding(
                             index = 0,
                             value = InputValue.NullValue,
-                            javaType = "java.lang.Object",
-                            jdbcType = "VARCHAR",
-                            handler = "org.apache.ibatis.type.ObjectTypeHandler",
+                            javaType = JAVA_OBJECT,
+                            jdbcType = JDBC_VARCHAR,
+                            handler = HANDLER_OBJECT,
                         ),
                     ),
                 ),
@@ -1156,9 +1156,9 @@ class PreparedPlanSqlMaterializerTest {
                         InputValue.ArrayValue(
                             listOf(InputValue.IntegerValue(BigInteger.valueOf(128))),
                         ),
-                        "byte[]",
+                        JAVA_BYTE_ARRAY,
                         "VARBINARY",
-                        "org.apache.ibatis.type.ByteArrayTypeHandler",
+                        HANDLER_BYTE_ARRAY,
                     ),
                 ),
             ),
@@ -1176,12 +1176,12 @@ class PreparedPlanSqlMaterializerTest {
         val secret = "do-not-render"
         val result = NativeExecutionPlanMaterializer.materialize(
             plan(
-                sql = "SELECT ?",
+                sql = SQL_SELECT_ONE_Q,
                 bindings = listOf(
                     binding(
                         index = 0,
                         value = InputValue.Text(secret),
-                        javaType = "java.lang.String",
+                        javaType = JAVA_STRING,
                         jdbcType = "CLOB",
                         handler = "org.apache.ibatis.type.ClobTypeHandler",
                     ),
@@ -1207,9 +1207,9 @@ class PreparedPlanSqlMaterializerTest {
                     binding(
                         index = 0,
                         value = InputValue.IntegerValue(BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE)),
-                        javaType = "java.lang.Long",
-                        jdbcType = "BIGINT",
-                        handler = "org.apache.ibatis.type.LongTypeHandler",
+                        javaType = JAVA_LONG,
+                        jdbcType = JDBC_BIGINT,
+                        handler = HANDLER_LONG,
                     ),
                 ),
             ),
@@ -1228,11 +1228,11 @@ class PreparedPlanSqlMaterializerTest {
         val stock = binding(
             0,
             InputValue.IntegerValue(BigInteger.valueOf(Long.MAX_VALUE)),
-            "java.math.BigInteger",
-            "BIGINT",
-            "org.apache.ibatis.type.BigIntegerTypeHandler",
+            JAVA_BIG_INTEGER,
+            JDBC_BIGINT,
+            HANDLER_BIG_INTEGER,
         )
-        val sql = "SELECT pg_typeof(?)::text"
+        val sql = SQL_SELECT_PG_TYPEOF
         val materialized = NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(stock)), acceptAllValidator)
         assertEquals(
             "SELECT pg_typeof(CAST('${Long.MAX_VALUE}' AS numeric))::text",
@@ -1240,9 +1240,9 @@ class PreparedPlanSqlMaterializerTest {
         )
         val unsupported = listOf(
             stock.metadata.copy(jdbcTypeIdentity = null), // jdbcType=null while effectiveJdbcType=BIGINT -> drift
-            stock.metadata.copy(effectiveJdbcTypeIdentity = "DECIMAL"),
-            stock.metadata.copy(mappingJavaTypeIdentity = "java.lang.Object"),
-            stock.metadata.copy(typeHandlerIdentity = "org.apache.ibatis.type.ObjectTypeHandler"),
+            stock.metadata.copy(effectiveJdbcTypeIdentity = JDBC_DECIMAL),
+            stock.metadata.copy(mappingJavaTypeIdentity = JAVA_OBJECT),
+            stock.metadata.copy(typeHandlerIdentity = HANDLER_OBJECT),
         )
         unsupported.forEach { metadata ->
             assertFailure(
@@ -1265,7 +1265,7 @@ class PreparedPlanSqlMaterializerTest {
     private fun plan(
         sql: String,
         bindings: List<PreparedBinding> = emptyList(),
-        databaseId: String? = "PostgreSQL",
+        databaseId: String? = DB_POSTGRESQL,
         sqlDialect: SqlDialect = SqlDialect.fromConventionalDatabaseId(databaseId?.let(::MyBatisDatabaseId)),
         bindMarkerOffsets: List<Int>? = defaultOffsetsFor(sql, bindings.size),
     ): PreparedExecutionPlan {
@@ -1315,25 +1315,25 @@ class PreparedPlanSqlMaterializerTest {
         binding(
             index = index,
             value = InputValue.IntegerValue(BigInteger.valueOf(value)),
-            javaType = "java.lang.Long",
-            jdbcType = "BIGINT",
-            handler = "org.apache.ibatis.type.LongTypeHandler",
+            javaType = JAVA_LONG,
+            jdbcType = JDBC_BIGINT,
+            handler = HANDLER_LONG,
         )
 
     private fun varchar(index: Int, value: String): PreparedBinding =
         binding(
             index = index,
             value = InputValue.Text(value),
-            javaType = "java.lang.String",
-            jdbcType = "VARCHAR",
-            handler = "org.apache.ibatis.type.StringTypeHandler",
+            javaType = JAVA_STRING,
+            jdbcType = JDBC_VARCHAR,
+            handler = HANDLER_STRING,
         )
 
     private fun typedNull(index: Int, jdbcType: String): PreparedBinding =
         binding(
             index = index,
             value = InputValue.NullValue,
-            javaType = "java.lang.Object",
+            javaType = JAVA_OBJECT,
             jdbcType = jdbcType,
             handler = "org.apache.ibatis.type.UnknownTypeHandler",
         )
@@ -1350,15 +1350,15 @@ class PreparedPlanSqlMaterializerTest {
         val revision = SourceRevision("r1")
         return PreparedBinding(
             index = index,
-            property = "p$index",
+            property = paramName(index),
             value = value,
             origin = PreparedBindingOrigin.CallerInput(
-                InputRequirementId("p$index"),
+                InputRequirementId(paramName(index)),
                 InputProvenance(
                     listOf(
                         InputEvidence.Placeholder(
                             kind = InputKind.BOUND,
-                            expression = "p$index",
+                            expression = paramName(index),
                             source = SourceEvidence(file, revision, null),
                         ),
                     ),
@@ -1409,5 +1409,44 @@ class PreparedPlanSqlMaterializerTest {
         private const val HANDLER_INSTANT = "org.apache.ibatis.type.InstantTypeHandler"
         private const val JAVA_OFFSET_DATE_TIME = "java.time.OffsetDateTime"
         private const val HANDLER_OFFSET_DATE_TIME = "org.apache.ibatis.type.OffsetDateTimeTypeHandler"
+        private const val SQL_SELECT_ONE_Q = "SELECT ?"
+        private const val SQL_SELECT_TWO_Q = "SELECT ?, ?"
+        private const val SQL_SELECT_SIX_Q = "SELECT ?, ?, ?, ?, ?, ?"
+        private const val SQL_SELECT_PG_TYPEOF = "SELECT pg_typeof(?)::text"
+        private const val SQL_SELECT_DUAL_Q = "SELECT ? FROM dual"
+        private const val SQL_BALANCE_NEG_FIVE = "SELECT balance-(-5) FROM accounts WHERE id = 1"
+        private const val YEAR_10000_INSTANT = "+10000-01-01T00:00:00Z"
+        private const val DB_POSTGRESQL = "PostgreSQL"
+        private const val DB_MYSQL = "MySQL"
+        private const val DB_ORACLE = "Oracle"
+        private const val DB_MSSQL = "Microsoft SQL Server"
+        private const val DB_SQLITE = "SQLite"
+        private const val JAVA_BYTE = "java.lang.Byte"
+        private const val HANDLER_BYTE = "org.apache.ibatis.type.ByteTypeHandler"
+        private const val JAVA_SHORT = "java.lang.Short"
+        private const val HANDLER_SHORT = "org.apache.ibatis.type.ShortTypeHandler"
+        private const val JAVA_INTEGER = "java.lang.Integer"
+        private const val HANDLER_INTEGER = "org.apache.ibatis.type.IntegerTypeHandler"
+        private const val JAVA_LONG = "java.lang.Long"
+        private const val HANDLER_LONG = "org.apache.ibatis.type.LongTypeHandler"
+        private const val JAVA_FLOAT = "java.lang.Float"
+        private const val HANDLER_FLOAT = "org.apache.ibatis.type.FloatTypeHandler"
+        private const val JAVA_DOUBLE = "java.lang.Double"
+        private const val HANDLER_DOUBLE = "org.apache.ibatis.type.DoubleTypeHandler"
+        private const val JAVA_BIG_INTEGER = "java.math.BigInteger"
+        private const val HANDLER_BIG_INTEGER = "org.apache.ibatis.type.BigIntegerTypeHandler"
+        private const val JAVA_BIG_DECIMAL = "java.math.BigDecimal"
+        private const val HANDLER_BIG_DECIMAL = "org.apache.ibatis.type.BigDecimalTypeHandler"
+        private const val JAVA_BYTE_ARRAY = "byte[]"
+        private const val HANDLER_BYTE_ARRAY = "org.apache.ibatis.type.ByteArrayTypeHandler"
+        private const val JAVA_STRING = "java.lang.String"
+        private const val HANDLER_STRING = "org.apache.ibatis.type.StringTypeHandler"
+        private const val JAVA_OBJECT = "java.lang.Object"
+        private const val HANDLER_OBJECT = "org.apache.ibatis.type.ObjectTypeHandler"
+        private const val JDBC_VARCHAR = "VARCHAR"
+        private const val JDBC_DECIMAL = "DECIMAL"
+        private const val JDBC_BIGINT = "BIGINT"
+
+        private fun paramName(index: Int): String = "p$index"
     }
 }

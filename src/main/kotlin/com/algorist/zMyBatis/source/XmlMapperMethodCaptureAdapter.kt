@@ -93,36 +93,14 @@ object XmlMapperMethodCaptureAdapter {
             is MapperSourceResolution.Failed -> return failed(source.failure)
         }
 
-        val beforeSynchronization = when (
-            val result = sourceCapture(virtualFile, maxSourceLength)
-        ) {
+        val beforeSynchronization = when (val result = sourceCapture(virtualFile, maxSourceLength)) {
             is DependentMapperSourceCaptureResult.Captured -> result.snapshot
-            is DependentMapperSourceCaptureResult.ContentTooLarge -> {
-                return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_TOO_LARGE)
-            }
-            DependentMapperSourceCaptureResult.SourceChangedDuringCapture -> {
-                return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
-            }
-            DependentMapperSourceCaptureResult.InvalidSource,
-            DependentMapperSourceCaptureResult.UnreadableSource,
-            -> return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
+            else -> return failed(mapDependentCaptureFailure(result))
         }
-
         synchronizeCachedDocument(project, virtualFile)
-
-        val afterSynchronization = when (
-            val result = sourceCapture(virtualFile, maxSourceLength)
-        ) {
+        val afterSynchronization = when (val result = sourceCapture(virtualFile, maxSourceLength)) {
             is DependentMapperSourceCaptureResult.Captured -> result.snapshot
-            is DependentMapperSourceCaptureResult.ContentTooLarge -> {
-                return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_TOO_LARGE)
-            }
-            DependentMapperSourceCaptureResult.SourceChangedDuringCapture -> {
-                return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
-            }
-            DependentMapperSourceCaptureResult.InvalidSource,
-            DependentMapperSourceCaptureResult.UnreadableSource,
-            -> return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
+            else -> return failed(mapDependentCaptureFailure(result))
         }
         if (beforeSynchronization != afterSynchronization) {
             return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
@@ -134,34 +112,17 @@ object XmlMapperMethodCaptureAdapter {
         val enumVirtualFiles = ReadAction.computeBlocking<List<VirtualFile>, RuntimeException> {
             collectParameterEnumVirtualFiles(project, statementId, virtualFile)
         }
-        val enumSnapshotsByVirtualFile = LinkedHashMap<VirtualFile, SourceSnapshot>()
-        for (enumFile in enumVirtualFiles) {
-            if (enumFile == virtualFile || enumFile in enumSnapshotsByVirtualFile) continue
-            val enumBefore = when (val res = sourceCapture(enumFile, maxSourceLength)) {
-                is DependentMapperSourceCaptureResult.Captured -> res.snapshot
-                is DependentMapperSourceCaptureResult.ContentTooLarge ->
-                    return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_TOO_LARGE)
-                DependentMapperSourceCaptureResult.SourceChangedDuringCapture ->
-                    return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
-                DependentMapperSourceCaptureResult.InvalidSource,
-                DependentMapperSourceCaptureResult.UnreadableSource,
-                -> return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
-            }
-            synchronizeCachedDocument(project, enumFile)
-            val enumAfter = when (val res = sourceCapture(enumFile, maxSourceLength)) {
-                is DependentMapperSourceCaptureResult.Captured -> res.snapshot
-                is DependentMapperSourceCaptureResult.ContentTooLarge ->
-                    return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_TOO_LARGE)
-                DependentMapperSourceCaptureResult.SourceChangedDuringCapture ->
-                    return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
-                DependentMapperSourceCaptureResult.InvalidSource,
-                DependentMapperSourceCaptureResult.UnreadableSource,
-                -> return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
-            }
-            if (enumBefore != enumAfter) {
-                return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
-            }
-            enumSnapshotsByVirtualFile[enumFile] = enumAfter
+        val enumSnapshotsByVirtualFile = when (
+            val enums = captureSynchronizedEnumSnapshots(
+                project,
+                virtualFile,
+                enumVirtualFiles,
+                maxSourceLength,
+                sourceCapture,
+            )
+        ) {
+            is EnumSnapshotsOutcome.Ready -> enums.snapshots
+            is EnumSnapshotsOutcome.Failed -> return failed(enums.failure)
         }
 
         return ReadAction.computeBlocking<XmlMapperMethodCaptureResult, RuntimeException> {
@@ -175,38 +136,117 @@ object XmlMapperMethodCaptureAdapter {
         }
     }
 
+    private sealed interface SynchronizedSnapshotOutcome {
+        data class Ready(val snapshot: SourceSnapshot) : SynchronizedSnapshotOutcome
+        data class Failed(val failure: XmlMapperMethodCaptureFailure) : SynchronizedSnapshotOutcome
+    }
+
+    private sealed interface EnumSnapshotsOutcome {
+        data class Ready(val snapshots: Map<VirtualFile, SourceSnapshot>) : EnumSnapshotsOutcome
+        data class Failed(val failure: XmlMapperMethodCaptureFailure) : EnumSnapshotsOutcome
+    }
+
+    private fun captureSynchronizedEnumSnapshots(
+        project: Project,
+        mapperVirtualFile: VirtualFile,
+        enumVirtualFiles: List<VirtualFile>,
+        maxSourceLength: Int,
+        sourceCapture: (VirtualFile, Int) -> DependentMapperSourceCaptureResult,
+    ): EnumSnapshotsOutcome {
+        val snapshots = LinkedHashMap<VirtualFile, SourceSnapshot>()
+        for (enumFile in enumVirtualFiles) {
+            if (enumFile == mapperVirtualFile || enumFile in snapshots) continue
+            when (val res = captureSynchronizedSnapshot(project, enumFile, maxSourceLength, sourceCapture)) {
+                is SynchronizedSnapshotOutcome.Ready -> snapshots[enumFile] = res.snapshot
+                is SynchronizedSnapshotOutcome.Failed -> return EnumSnapshotsOutcome.Failed(res.failure)
+            }
+        }
+        return EnumSnapshotsOutcome.Ready(snapshots)
+    }
+
+    private fun captureSynchronizedSnapshot(
+        project: Project,
+        virtualFile: VirtualFile,
+        maxSourceLength: Int,
+        sourceCapture: (VirtualFile, Int) -> DependentMapperSourceCaptureResult,
+    ): SynchronizedSnapshotOutcome {
+        val before = when (val res = sourceCapture(virtualFile, maxSourceLength)) {
+            is DependentMapperSourceCaptureResult.Captured -> res.snapshot
+            else -> return SynchronizedSnapshotOutcome.Failed(mapDependentCaptureFailure(res))
+        }
+        synchronizeCachedDocument(project, virtualFile)
+        val after = when (val res = sourceCapture(virtualFile, maxSourceLength)) {
+            is DependentMapperSourceCaptureResult.Captured -> res.snapshot
+            else -> return SynchronizedSnapshotOutcome.Failed(mapDependentCaptureFailure(res))
+        }
+        return if (before == after) {
+            SynchronizedSnapshotOutcome.Ready(after)
+        } else {
+            SynchronizedSnapshotOutcome.Failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+        }
+    }
+
+    private fun mapDependentCaptureFailure(
+        result: DependentMapperSourceCaptureResult,
+    ): XmlMapperMethodCaptureFailure = when (result) {
+        is DependentMapperSourceCaptureResult.ContentTooLarge ->
+            XmlMapperMethodCaptureFailure.MAPPER_SOURCE_TOO_LARGE
+        DependentMapperSourceCaptureResult.SourceChangedDuringCapture ->
+            XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE
+        DependentMapperSourceCaptureResult.InvalidSource,
+        DependentMapperSourceCaptureResult.UnreadableSource,
+        is DependentMapperSourceCaptureResult.Captured,
+        -> XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE
+    }
+
     private fun collectParameterEnumVirtualFiles(
         project: Project,
         statementId: XmlStatementId,
         mapperVirtualFile: VirtualFile,
     ): List<VirtualFile> {
-        val mapperClass = (resolveMapperClass(project, statementId.namespace) as? MapperClassResolution.Resolved)
-            ?.mapperClass ?: return emptyList()
-        if (!mapperClass.isInterface) return emptyList()
-        val mapperFile = mapperClass.containingFile as? PsiJavaFile ?: return emptyList()
-        if (mapperFile.virtualFile != mapperVirtualFile) return emptyList()
-        val method = (resolveMethod(mapperClass, statementId.statementId) as? MethodResolution.Resolved)
-            ?.method ?: return emptyList()
+        val method = resolveMapperInterfaceMethod(project, statementId, mapperVirtualFile) ?: return emptyList()
         val files = linkedSetOf<VirtualFile>()
         for (parameter in method.parameterList.parameters) {
-            val resolved = (parameter.type as? PsiClassType)?.resolve() ?: continue
-            if (!resolved.isEnum) continue
-            if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(resolved)) {
-                val enumJavaFile = resolved.containingFile as? PsiJavaFile ?: continue
-                val enumVf = enumJavaFile.virtualFile ?: continue
-                if (enumVf != mapperVirtualFile) {
-                    files += enumVf
-                }
-            }
-            for (superType in JavaAnnotationSourceCaptureAdapter.collectEditableJavaSuperTypes(resolved)) {
-                val superJavaFile = superType.containingFile as? PsiJavaFile ?: continue
-                val superVf = superJavaFile.virtualFile ?: continue
-                if (superVf != mapperVirtualFile) {
-                    files += superVf
-                }
-            }
+            collectEnumFilesForParameter(parameter, mapperVirtualFile, files)
         }
         return files.toList()
+    }
+
+    private fun resolveMapperInterfaceMethod(
+        project: Project,
+        statementId: XmlStatementId,
+        mapperVirtualFile: VirtualFile,
+    ): PsiMethod? {
+        val mapperClass = (resolveMapperClass(project, statementId.namespace) as? MapperClassResolution.Resolved)
+            ?.mapperClass ?: return null
+        if (!mapperClass.isInterface) return null
+        val mapperFile = mapperClass.containingFile as? PsiJavaFile ?: return null
+        if (mapperFile.virtualFile != mapperVirtualFile) return null
+        return (resolveMethod(mapperClass, statementId.statementId) as? MethodResolution.Resolved)?.method
+    }
+
+    private fun collectEnumFilesForParameter(
+        parameter: com.intellij.psi.PsiParameter,
+        mapperVirtualFile: VirtualFile,
+        sink: MutableSet<VirtualFile>,
+    ) {
+        val resolved = (parameter.type as? PsiClassType)?.resolve() ?: return
+        if (!resolved.isEnum) return
+        if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(resolved)) {
+            addContainingJavaVirtualFile(resolved, mapperVirtualFile, sink)
+        }
+        for (superType in JavaAnnotationSourceCaptureAdapter.collectEditableJavaSuperTypes(resolved)) {
+            addContainingJavaVirtualFile(superType, mapperVirtualFile, sink)
+        }
+    }
+
+    private fun addContainingJavaVirtualFile(
+        psiClass: PsiClass,
+        mapperVirtualFile: VirtualFile,
+        sink: MutableSet<VirtualFile>,
+    ) {
+        val virtualFile = (psiClass.containingFile as? PsiJavaFile)?.virtualFile ?: return
+        if (virtualFile != mapperVirtualFile) sink += virtualFile
     }
 
     private fun synchronizeCachedDocument(
@@ -260,38 +300,12 @@ object XmlMapperMethodCaptureAdapter {
         snapshot: SourceSnapshot,
         enumSnapshotsByVirtualFile: Map<VirtualFile, SourceSnapshot>,
     ): XmlMapperMethodCaptureResult {
-        val mapperClass = when (
-            val resolution = resolveMapperClass(project, statementId.namespace)
-        ) {
-            is MapperClassResolution.Resolved -> resolution.mapperClass
-            is MapperClassResolution.Failed -> return failed(resolution.failure)
-        }
-        if (!mapperClass.isInterface) {
-            return failed(XmlMapperMethodCaptureFailure.UNSUPPORTED_MAPPER_TYPE)
-        }
-        val mapperFile = mapperClass.containingFile as? PsiJavaFile
-            ?: return failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
-        if (
-            mapperFile.virtualFile != virtualFile ||
-            mapperFile.text != snapshot.content
-        ) {
-            return failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
-        }
-
         val method = when (
-            val resolution = resolveMethod(mapperClass, statementId.statementId)
+            val resolved = resolveCommittedInterfaceMethod(project, statementId, virtualFile, snapshot)
         ) {
-            is MethodResolution.Resolved -> resolution.method
-            is MethodResolution.Failed -> return failed(resolution.failure)
+            is CommittedMethodOutcome.Ready -> resolved.method
+            is CommittedMethodOutcome.Failed -> return failed(resolved.failure)
         }
-        if (
-            method.hasModifierProperty(PsiModifier.STATIC) ||
-            method.hasModifierProperty(PsiModifier.DEFAULT) ||
-            method.hasModifierProperty(PsiModifier.PRIVATE)
-        ) {
-            return failed(XmlMapperMethodCaptureFailure.UNSUPPORTED_METHOD_FORM)
-        }
-
         val methodRange = method.textRange
         if (
             methodRange.startOffset < 0 ||
@@ -300,38 +314,94 @@ object XmlMapperMethodCaptureAdapter {
         ) {
             return failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
         }
+        val (parameters, additionalSnapshots) = when (
+            val captured = captureCommittedParameters(method, virtualFile, snapshot, enumSnapshotsByVirtualFile)
+        ) {
+            is CommittedParametersOutcome.Ready -> captured.parameters to captured.additionalSnapshots
+            is CommittedParametersOutcome.Failed -> return failed(captured.failure)
+        }
+        return XmlMapperMethodCaptureResult.Captured(
+            XmlMapperMethodCapture(
+                statementId = statementId,
+                mapperSource = snapshot,
+                methodSourceRange = SourceRange(methodRange.startOffset, methodRange.endOffset),
+                parameters = parameters,
+                additionalSourceSnapshots = additionalSnapshots,
+            ),
+        )
+    }
 
+    private sealed interface CommittedMethodOutcome {
+        data class Ready(val method: PsiMethod) : CommittedMethodOutcome
+        data class Failed(val failure: XmlMapperMethodCaptureFailure) : CommittedMethodOutcome
+    }
+
+    private sealed interface CommittedParametersOutcome {
+        data class Ready(
+            val parameters: List<JavaMethodParameterMetadata>,
+            val additionalSnapshots: List<SourceSnapshot>,
+        ) : CommittedParametersOutcome
+        data class Failed(val failure: XmlMapperMethodCaptureFailure) : CommittedParametersOutcome
+    }
+
+    private fun resolveCommittedInterfaceMethod(
+        project: Project,
+        statementId: XmlStatementId,
+        virtualFile: VirtualFile,
+        snapshot: SourceSnapshot,
+    ): CommittedMethodOutcome {
+        val mapperClass = when (val resolution = resolveMapperClass(project, statementId.namespace)) {
+            is MapperClassResolution.Resolved -> resolution.mapperClass
+            is MapperClassResolution.Failed -> return CommittedMethodOutcome.Failed(resolution.failure)
+        }
+        if (!mapperClass.isInterface) {
+            return CommittedMethodOutcome.Failed(XmlMapperMethodCaptureFailure.UNSUPPORTED_MAPPER_TYPE)
+        }
+        val mapperFile = mapperClass.containingFile as? PsiJavaFile
+            ?: return CommittedMethodOutcome.Failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
+        if (mapperFile.virtualFile != virtualFile || mapperFile.text != snapshot.content) {
+            return CommittedMethodOutcome.Failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
+        }
+        val method = when (val resolution = resolveMethod(mapperClass, statementId.statementId)) {
+            is MethodResolution.Resolved -> resolution.method
+            is MethodResolution.Failed -> return CommittedMethodOutcome.Failed(resolution.failure)
+        }
+        if (
+            method.hasModifierProperty(PsiModifier.STATIC) ||
+            method.hasModifierProperty(PsiModifier.DEFAULT) ||
+            method.hasModifierProperty(PsiModifier.PRIVATE)
+        ) {
+            return CommittedMethodOutcome.Failed(XmlMapperMethodCaptureFailure.UNSUPPORTED_METHOD_FORM)
+        }
+        return CommittedMethodOutcome.Ready(method)
+    }
+
+    private fun captureCommittedParameters(
+        method: PsiMethod,
+        virtualFile: VirtualFile,
+        snapshot: SourceSnapshot,
+        enumSnapshotsByVirtualFile: Map<VirtualFile, SourceSnapshot>,
+    ): CommittedParametersOutcome {
         val parameters = mutableListOf<JavaMethodParameterMetadata>()
         val additionalSnapshotsByFileId = linkedMapOf<com.algorist.zMyBatis.core.source.SourceFileId, SourceSnapshot>()
         method.parameterList.parameters.forEachIndexed { index, parameter ->
             if (isSpecialParameter(parameter.type)) {
-                return failed(XmlMapperMethodCaptureFailure.UNSUPPORTED_SPECIAL_PARAMETER)
+                return CommittedParametersOutcome.Failed(XmlMapperMethodCaptureFailure.UNSUPPORTED_SPECIAL_PARAMETER)
             }
             val typeIdentity = parameterTypeIdentity(parameter.type)
-                ?: return failed(XmlMapperMethodCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
-            val paramAlias = parameter.getAnnotation(PARAM_ANNOTATION)?.let { annotation ->
-                val value = annotation.findAttributeValue("value") as? PsiLiteralExpression
-                    ?: return failed(XmlMapperMethodCaptureFailure.UNRESOLVED_PARAM_ALIAS)
-                (value.value as? String)
-                    ?.takeIf(String::isNotBlank)
-                    ?: return failed(XmlMapperMethodCaptureFailure.UNRESOLVED_PARAM_ALIAS)
+                ?: return CommittedParametersOutcome.Failed(XmlMapperMethodCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
+            val paramAlias = extractExplicitParamAlias(parameter) {
+                return CommittedParametersOutcome.Failed(XmlMapperMethodCaptureFailure.UNRESOLVED_PARAM_ALIAS)
             }
             val enumMeta = when (
-                val enumRes = captureEnumMetadata(
-                    type = parameter.type,
-                    mapperVirtualFile = virtualFile,
-                    mapperSnapshot = snapshot,
-                    enumSnapshotsByVirtualFile = enumSnapshotsByVirtualFile,
-                )
+                val enumRes = captureEnumMetadata(parameter.type, virtualFile, snapshot, enumSnapshotsByVirtualFile)
             ) {
                 is EnumCaptureResult.None -> null
                 is EnumCaptureResult.Captured -> {
-                    enumRes.additionalSnapshots.forEach { snap ->
-                        additionalSnapshotsByFileId[snap.fileId] = snap
-                    }
+                    enumRes.additionalSnapshots.forEach { snap -> additionalSnapshotsByFileId[snap.fileId] = snap }
                     enumRes.metadata
                 }
-                is EnumCaptureResult.Failed -> return failed(enumRes.failure)
+                is EnumCaptureResult.Failed -> return CommittedParametersOutcome.Failed(enumRes.failure)
             }
             parameters += JavaMethodParameterMetadata(
                 index = index,
@@ -341,16 +411,16 @@ object XmlMapperMethodCaptureAdapter {
                 enumMetadata = enumMeta,
             )
         }
+        return CommittedParametersOutcome.Ready(parameters, additionalSnapshotsByFileId.values.toList())
+    }
 
-        return XmlMapperMethodCaptureResult.Captured(
-            XmlMapperMethodCapture(
-                statementId = statementId,
-                mapperSource = snapshot,
-                methodSourceRange = SourceRange(methodRange.startOffset, methodRange.endOffset),
-                parameters = parameters,
-                additionalSourceSnapshots = additionalSnapshotsByFileId.values.toList(),
-            ),
-        )
+    private inline fun extractExplicitParamAlias(
+        parameter: com.intellij.psi.PsiParameter,
+        onUnresolved: () -> Nothing,
+    ): String? {
+        val annotation = parameter.getAnnotation(PARAM_ANNOTATION) ?: return null
+        val value = annotation.findAttributeValue("value") as? PsiLiteralExpression ?: onUnresolved()
+        return (value.value as? String)?.takeIf(String::isNotBlank) ?: onUnresolved()
     }
 
     private fun resolveMapperClass(

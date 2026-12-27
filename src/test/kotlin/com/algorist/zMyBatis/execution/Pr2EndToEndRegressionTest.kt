@@ -81,17 +81,17 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // 2. #{${field}} with caller parameter must record raw interpolation, track exact bind
         //    marker offset, enforce RAW_INTERPOLATION approval, and materialize cleanly.
         val nestedRawSource = xmlSource(
-            body = """<select id="find">SELECT #{${raw("field")}} FROM dual</select>""",
+            body = """<select id="find">SELECT #{${raw(PARAM_FIELD)}} FROM dual</select>""",
             parameters = listOf(
-                parameter(0, "field", "java.lang.String", "field"),
-                parameter(1, "userId", "java.lang.Long", "userId"),
+                parameter(0, PARAM_FIELD, JAVA_STRING, PARAM_FIELD),
+                parameter(1, PARAM_USER_ID, JAVA_LONG, PARAM_USER_ID),
             ),
         )
         val nestedContract = MyBatisInvocationContractFactory.build(nestedRawSource)
         val nestedEnv = environment(
             nestedContract,
             listOf(
-                nestedContract.requirements[0].id to InputValue.Text("userId"),
+                nestedContract.requirements[0].id to InputValue.Text(PARAM_USER_ID),
                 nestedContract.requirements[1].id to InputValue.IntegerValue(BigInteger.valueOf(42)),
             ),
         )
@@ -120,7 +120,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     SELECT #{${raw("col")}} FROM dual
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "userId", "java.lang.Long", "userId")),
+            parameters = listOf(parameter(0, PARAM_USER_ID, JAVA_LONG, PARAM_USER_ID)),
         )
         val bindNestedContract = MyBatisInvocationContractFactory.build(bindNestedSource)
         val bindNestedEnv = environment(
@@ -146,13 +146,13 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     SELECT id FROM orders WHERE status = #{status} AND balance = balance-#{delta} AND owner_id = #{ownerId}
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "query", "com.acme.OrderSearchDto", null)),
+            parameters = listOf(parameter(0, PARAM_QUERY, "com.acme.OrderSearchDto", null)),
         )
         val contract = MyBatisInvocationContractFactory.build(source)
         assertFalse(contract.isPreparationBlocked)
         val dtoInput = InputValue.ObjectValue(
             mapOf(
-                "status" to InputValue.Text("OPEN"),
+                PARAM_STATUS to InputValue.Text("OPEN"),
                 "delta" to InputValue.IntegerValue(BigInteger.valueOf(-5)),
                 "ownerId" to InputValue.UuidValue(ownerId),
             ),
@@ -205,8 +205,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 </select>
             """.trimIndent(),
             parameters = listOf(
-                parameter(0, "id", "java.lang.Long", "id"),
-                parameter(1, "limit", "java.lang.Integer", "limit"),
+                parameter(0, "id", JAVA_LONG, "id"),
+                parameter(1, PARAM_LIMIT, "java.lang.Integer", PARAM_LIMIT),
             ),
         )
         val positiveContract = MyBatisInvocationContractFactory.build(positiveSource)
@@ -234,7 +234,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         ).forEach { badSql ->
             val badSource = xmlSource(
                 body = "<select id=\"find\">$badSql</select>",
-                parameters = listOf(parameter(0, "id", "java.lang.Long", "id")),
+                parameters = listOf(parameter(0, "id", JAVA_LONG, "id")),
             )
             val badContract = MyBatisInvocationContractFactory.build(badSource)
             val badEnv = environment(
@@ -258,7 +258,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // Top-level DTO with properties named size, isEmpty, keys, keySet, values reads DTO fields
         val dtoSource = xmlSource(
             body = """
-                <select id="find" parameterType="com.acme.Query">
+                <select id="find" parameterType="$TYPE_QUERY_DTO">
                     SELECT 1
                     <if test="size > 0">WHERE 1 = 0</if>
                     <if test="isEmpty == 'custom-empty'">, 'dto-isEmpty'</if>
@@ -268,7 +268,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     <if test="nested.status == 'OPEN'">, 'nested-field'</if>
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
         )
         val dtoContract = MyBatisInvocationContractFactory.build(dtoSource)
         val dtoInput = InputValue.ObjectValue(
@@ -278,7 +278,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 "keys" to InputValue.Text("k1"),
                 "keySet" to InputValue.Text("ks1"),
                 "values" to InputValue.Text("v1"),
-                "nested" to InputValue.ObjectValue(mapOf("status" to InputValue.Text("OPEN"))),
+                PROP_NESTED to InputValue.ObjectValue(mapOf(PARAM_STATUS to InputValue.Text("OPEN"))),
             ),
         )
         val dtoEnv = environment(dtoContract, listOf(dtoContract.requirements.single().id to dtoInput))
@@ -291,16 +291,16 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // Nested untyped object inside a DTO fails closed on ambiguous Map pseudo-properties (e.g. filters.size)
         val ambiguousNestedSource = xmlSource(
             body = """
-                <select id="find" parameterType="com.acme.Query">
+                <select id="find" parameterType="$TYPE_QUERY_DTO">
                     SELECT 1
                     <if test="filters.size > 0">WHERE 1 = 1</if>
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
         )
         val ambiguousContract = MyBatisInvocationContractFactory.build(ambiguousNestedSource)
         val ambiguousInput = InputValue.ObjectValue(
-            mapOf("filters" to InputValue.ObjectValue(mapOf("owner" to InputValue.IntegerValue(BigInteger.valueOf(42))))),
+            mapOf(PARAM_FILTERS to InputValue.ObjectValue(mapOf("owner" to InputValue.IntegerValue(BigInteger.valueOf(42))))),
         )
         val ambiguousEnv = environment(ambiguousContract, listOf(ambiguousContract.requirements.single().id to ambiguousInput))
         val ambiguousReq = (
@@ -320,18 +320,18 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // Explicit indexed lookup on nested Map inside a DTO unambiguously reads the stored key
         val indexedNestedSource = xmlSource(
             body = """
-                <select id="find" parameterType="com.acme.Query">
+                <select id="find" parameterType="$TYPE_QUERY_DTO">
                     SELECT 1
                     <if test="filters['size'] > 0">WHERE 1 = 1</if>
                     <if test="filters['isEmpty'] == 'no'">AND 2 = 2</if>
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
         )
         val indexedContract = MyBatisInvocationContractFactory.build(indexedNestedSource)
         val indexedInput = InputValue.ObjectValue(
             mapOf(
-                "filters" to InputValue.ObjectValue(
+                PARAM_FILTERS to InputValue.ObjectValue(
                     mapOf(
                         "size" to InputValue.IntegerValue(BigInteger.TEN),
                         "isEmpty" to InputValue.Text("no"),
@@ -352,7 +352,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     <if test="!filters.isEmpty">AND 2 = 2</if>
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "filters", "java.util.Map<java.lang.String, java.lang.Object>", "filters")),
+            parameters = listOf(parameter(0, PARAM_FILTERS, "java.util.Map<java.lang.String, java.lang.Object>", PARAM_FILTERS)),
         )
         val mapContract = MyBatisInvocationContractFactory.build(mapSource)
         val mapInput = InputValue.MapValue(mapOf("a" to InputValue.IntegerValue(BigInteger.ONE)))
@@ -365,9 +365,9 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
         val dtoInput = InputValue.ObjectValue(
             mapOf(
-                "status" to InputValue.Text("orders"),
-                "nested" to InputValue.ObjectValue(mapOf("id" to InputValue.IntegerValue(BigInteger.valueOf(42)))),
-                "items" to InputValue.ArrayValue(
+                PARAM_STATUS to InputValue.Text("orders"),
+                PROP_NESTED to InputValue.ObjectValue(mapOf("id" to InputValue.IntegerValue(BigInteger.valueOf(42)))),
+                PROP_ITEMS to InputValue.ArrayValue(
                     listOf(InputValue.ObjectValue(mapOf("id" to InputValue.IntegerValue(BigInteger.ONE)))),
                 ),
             ),
@@ -375,15 +375,15 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         // Direct DTO raw interpolation, array-of-DTOs raw interpolation, and DTO stringification in <if> must fail closed
         listOf(
-            """<select id="find" parameterType="com.acme.Query">SELECT ${raw("_parameter")}</select>""",
-            """<select id="find" parameterType="com.acme.Query">SELECT ${raw("nested")}</select>""",
-            """<select id="find" parameterType="com.acme.Query">SELECT ${raw("'p_' + _parameter")}</select>""",
-            """<select id="find" parameterType="com.acme.Query">SELECT ${raw("items")}</select>""",
-            """<select id="find" parameterType="com.acme.Query">SELECT 1 <if test="('p_' + nested) == 'p_{id=42}'">WHERE 1 = 1</if></select>""",
+            """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT ${raw("_parameter")}</select>""",
+            """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT ${raw(PROP_NESTED)}</select>""",
+            """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT ${raw("'p_' + _parameter")}</select>""",
+            """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT ${raw(PROP_ITEMS)}</select>""",
+            """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT 1 <if test="('p_' + nested) == 'p_{id=42}'">WHERE 1 = 1</if></select>""",
         ).forEach { body ->
             val source = xmlSource(
                 body = body,
-                parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+                parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
             )
             val contract = MyBatisInvocationContractFactory.build(source)
             val env = environment(contract, listOf(contract.requirements.single().id to dtoInput))
@@ -400,8 +400,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         // Scalar field on DTO (${status}) remains supported
         val scalarFieldSource = xmlSource(
-            body = """<select id="find" parameterType="com.acme.Query">SELECT * FROM ${raw("status")}</select>""",
-            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+            body = """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT * FROM ${raw(PARAM_STATUS)}</select>""",
+            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
         )
         val scalarFieldContract = MyBatisInvocationContractFactory.build(scalarFieldSource)
         val scalarFieldEnv = environment(scalarFieldContract, listOf(scalarFieldContract.requirements.single().id to dtoInput))
@@ -411,15 +411,15 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // Repeated raw evaluation of a large scalar object array inside <foreach> reuses cached
         // DTO-free containment results (O(N) amortized, not O(N^2)).
         val scalarArrayInput = InputValue.ObjectValue(
-            mapOf("items" to InputValue.ArrayValue(List(2048) { InputValue.Text("c$it") })),
+            mapOf(PROP_ITEMS to InputValue.ArrayValue(List(2048) { InputValue.Text("c$it") })),
         )
         val scalarArrayForeachSource = xmlSource(
             body = """
-                <select id="find" parameterType="com.acme.Query">
-                    SELECT <foreach collection="items" item="x" separator=",">/*${raw("items")}*/ #{x}</foreach>
+                <select id="find" parameterType="$TYPE_QUERY_DTO">
+                    SELECT <foreach collection="items" item="x" separator=",">/*${raw(PROP_ITEMS)}*/ #{x}</foreach>
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
         )
         val scalarArrayContract = MyBatisInvocationContractFactory.build(scalarArrayForeachSource)
         val scalarArrayEnv = environment(
@@ -441,10 +441,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         // 1. Explicit @Param("value") + bound-only @Param("id") must NOT require raw approval on id
         val valueAliasSource = xmlSource(
-            body = """<select id="find">SELECT * FROM ${raw("value")} WHERE id = #{id}</select>""",
+            body = """<select id="find">SELECT * FROM ${raw(PARAM_VALUE)} WHERE id = #{id}</select>""",
             parameters = listOf(
-                parameter(0, "value", "java.lang.String", "value"),
-                parameter(1, "id", "java.lang.Long", "id"),
+                parameter(0, PARAM_VALUE, JAVA_STRING, PARAM_VALUE),
+                parameter(1, "id", JAVA_LONG, "id"),
             ),
         )
         val valueAliasContract = MyBatisInvocationContractFactory.build(valueAliasSource)
@@ -463,11 +463,11 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val constantShadowSource = xmlSource(
             body = """
                 <select id="find">
-                    <bind name="userId" value="'1'"/>
-                    SELECT ${raw("userId")}
+                    <bind name="$PARAM_USER_ID" value="'1'"/>
+                    SELECT ${raw(PARAM_USER_ID)}
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "userId", "java.lang.Long", "userId")),
+            parameters = listOf(parameter(0, PARAM_USER_ID, JAVA_LONG, PARAM_USER_ID)),
         )
         val constantShadowContract = MyBatisInvocationContractFactory.build(constantShadowSource)
         val constantShadowEnv = environment(
@@ -483,11 +483,11 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val derivedBindSource = xmlSource(
             body = """
                 <select id="find">
-                    <bind name="col" value="userId"/>
+                    <bind name="col" value="$PARAM_USER_ID"/>
                     SELECT ${raw("col")}
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "userId", "java.lang.Long", "userId")),
+            parameters = listOf(parameter(0, PARAM_USER_ID, JAVA_LONG, PARAM_USER_ID)),
         )
         val derivedBindContract = MyBatisInvocationContractFactory.build(derivedBindSource)
         val derivedBindEnv = environment(
@@ -515,7 +515,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """.trimIndent(),
             parameters = listOf(
                 parameter(0, "rows", "java.util.List<java.lang.String>", "rows"),
-                parameter(1, "col", "java.lang.String", "col"),
+                parameter(1, "col", JAVA_STRING, "col"),
             ),
         )
         val foreachShadowContract = MyBatisInvocationContractFactory.build(foreachShadowSource)
@@ -604,10 +604,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
         val customEnumParam = JavaMethodParameterMetadata(
             index = 0,
-            sourceName = "status",
-            typeIdentity = JavaTypeIdentity("com.acme.CustomStatus"),
-            myBatisParamAlias = "status",
-            enumMetadata = JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = true),
+            sourceName = PARAM_STATUS,
+            typeIdentity = JavaTypeIdentity(TYPE_CUSTOM_STATUS_ENUM),
+            myBatisParamAlias = PARAM_STATUS,
+            enumMetadata = JavaEnumMetadata(listOf("OPEN", ENUM_CLOSED), overridesToString = true),
         )
 
         // Bound #{status} remains supported (MyBatis EnumTypeHandler uses Enum.name())
@@ -622,7 +622,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         // Raw ${status} must fail closed because custom toString() cannot be preserved without loading app enum
         val rawSource = xmlSource(
-            body = """<select id="find">SELECT ${raw("status")}</select>""",
+            body = """<select id="find">SELECT ${raw(PARAM_STATUS)}</select>""",
             parameters = listOf(customEnumParam),
         )
         val rawContract = MyBatisInvocationContractFactory.build(rawSource)
@@ -633,16 +633,16 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             ).request
         val rawRes = XmlMapperPreparationEngine.prepare(rawReq)
         assertTrue(rawRes is PreparationResult.Failed)
-        assertEquals("mybatis-enum-raw-to-string-unsupported", (rawRes as PreparationResult.Failed).failure.code)
+        assertEquals(CODE_ENUM_RAW_TO_STRING, (rawRes as PreparationResult.Failed).failure.code)
 
         // Boolean raw expression referencing a single unannotated custom-toString() enum does NOT stringify
         // the enum and must remain supported (still requiring explicit raw interpolation approval)
         val unannotatedCustomEnum = JavaMethodParameterMetadata(
             index = 0,
-            sourceName = "status",
-            typeIdentity = JavaTypeIdentity("com.acme.CustomStatus"),
+            sourceName = PARAM_STATUS,
+            typeIdentity = JavaTypeIdentity(TYPE_CUSTOM_STATUS_ENUM),
             myBatisParamAlias = null,
-            enumMetadata = JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = true),
+            enumMetadata = JavaEnumMetadata(listOf("OPEN", ENUM_CLOSED), overridesToString = true),
         )
         val boolRawSource = xmlSource(
             body = """<select id="find">SELECT ${raw("_parameter != null")}</select>""",
@@ -673,7 +673,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             ).request
         val directRawRes = XmlMapperPreparationEngine.prepare(directRawReq)
         assertTrue(directRawRes is PreparationResult.Failed)
-        assertEquals("mybatis-enum-raw-to-string-unsupported", (directRawRes as PreparationResult.Failed).failure.code)
+        assertEquals(CODE_ENUM_RAW_TO_STRING, (directRawRes as PreparationResult.Failed).failure.code)
 
         // Enum-to-String equality in raw interpolation (${_parameter == 'OPEN'}) fails closed in
         // stock MyBatis 3.6.0 OGNL (IllegalArgumentException: invalid comparison) and must fail
@@ -703,7 +703,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // custom-toString() enum must fail closed because enum-name transport diverges from toString()
         listOf(
             """<select id="find"><bind name="label" value="'prefix_' + status"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
-            """<select id="find"><bind name="s" value="status"/><bind name="label" value="'prefix_' + s"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="s" value="$PARAM_STATUS"/><bind name="label" value="'prefix_' + s"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="m" value="#{'k': status}"/><bind name="label" value="'prefix_' + m.k"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="statuses" value="{status}"/><bind name="label" value="'prefix_' + statuses"/>SELECT 1 <if test="label == 'prefix_[orders_open]'">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="m" value="#{'k': status}"/><bind name="label" value="'prefix_' + m"/>SELECT 1 <if test="label == 'prefix_{k=orders_open}'">WHERE 1 = 1</if></select>""",
@@ -726,10 +726,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // Default-toString() enum string concatenation (direct and inside collections) remains supported
         val defaultEnumParam = JavaMethodParameterMetadata(
             index = 0,
-            sourceName = "status",
+            sourceName = PARAM_STATUS,
             typeIdentity = JavaTypeIdentity("com.acme.DefaultStatus"),
-            myBatisParamAlias = "status",
-            enumMetadata = JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = false),
+            myBatisParamAlias = PARAM_STATUS,
+            enumMetadata = JavaEnumMetadata(listOf("OPEN", ENUM_CLOSED), overridesToString = false),
         )
         val defaultConcatSrc = xmlSource(
             body = """<select id="find"><bind name="label" value="'prefix_' + status"/><bind name="statuses" value="{status}"/><bind name="listLabel" value="'prefix_' + statuses"/>SELECT 1 <if test="label == 'prefix_OPEN' and listLabel == 'prefix_[OPEN]'">WHERE status = #{status}</if></select>""",
@@ -741,7 +741,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             listOf(defaultConcatContract.requirements.single().id to InputValue.Text("OPEN")),
         )
         val defaultConcatPrepared = prepareXml(defaultConcatSrc, defaultConcatContract, defaultConcatEnv, pgTarget.effectiveDatabaseId)
-        assertEquals("SELECT 1 WHERE status = ?", normalize(defaultConcatPrepared.sqlWithPlaceholders))
+        assertEquals(SQL_SELECT_STATUS_WHERE, normalize(defaultConcatPrepared.sqlWithPlaceholders))
     }
 
     fun testEnumRelationalComparisonsFailClosedWhileEqualityAndUnrelatedComparisonsSucceed() {
@@ -749,18 +749,18 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val leftEnum = JavaMethodParameterMetadata(
             index = 0,
             sourceName = "left",
-            typeIdentity = JavaTypeIdentity("com.acme.Status"),
+            typeIdentity = JavaTypeIdentity(TYPE_STATUS_ENUM),
             myBatisParamAlias = "left",
-            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+            enumMetadata = JavaEnumMetadata(listOf(ENUM_ZEBRA, ENUM_ALPHA), overridesToString = false),
         )
         val rightEnum = JavaMethodParameterMetadata(
             index = 1,
-            sourceName = "right",
-            typeIdentity = JavaTypeIdentity("com.acme.Status"),
-            myBatisParamAlias = "right",
-            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+            sourceName = PARAM_RIGHT,
+            typeIdentity = JavaTypeIdentity(TYPE_STATUS_ENUM),
+            myBatisParamAlias = PARAM_RIGHT,
+            enumMetadata = JavaEnumMetadata(listOf(ENUM_ZEBRA, ENUM_ALPHA), overridesToString = false),
         )
-        val limitParam = parameter(2, "limit", "java.lang.Integer", "limit")
+        val limitParam = parameter(2, PARAM_LIMIT, "java.lang.Integer", PARAM_LIMIT)
 
         // Relational comparisons involving enum operands (direct, keyword, _parameter, param-map alias,
         // included SQL fragment, foreach over param-map, or before/conditional/trim-scoped shadowing) must fail closed
@@ -773,10 +773,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <if test="args.left > args.right">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <if test="args['left'] > args['right']">WHERE 1 = 1</if></select>""",
             """<sql id="cmp"><if test="a > b">WHERE 1 = 1</if></sql>
-               <select id="find"><bind name="a" value="left"/><bind name="b" value="right"/>SELECT 1 <include refid="cmp"/></select>""",
+               <select id="find"><bind name="a" value="left"/><bind name="b" value="$PARAM_RIGHT"/>SELECT 1 <include refid="cmp"/></select>""",
             """<sql id="bindA"><bind name="a" value="left"/></sql>
                <select id="find"><include refid="bindA"/>SELECT 1 <if test="a > right">WHERE 1 = 1</if></select>""",
-            """<sql id="bindProp"><bind name="${raw("a")}" value="left"/><bind name="${raw("b")}" value="right"/></sql>
+            """<sql id="bindProp"><bind name="${raw("a")}" value="left"/><bind name="${raw("b")}" value="$PARAM_RIGHT"/></sql>
                <select id="find"><include refid="bindProp"><property name="a" value="x"/><property name="b" value="y"/></include>SELECT 1 <if test="x &gt; y">WHERE 1 = 1</if></select>""",
             """<sql id="foreachProp"><foreach collection="{left}" item="${raw("itemVar")}"><if test="x &gt; right">AND 1 = 1</if></foreach></sql>
                <select id="find">SELECT 1 <include refid="foreachProp"><property name="itemVar" value="x"/></include></select>""",
@@ -788,6 +788,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <foreach collection="statuses" item="a"><foreach collection="statuses" item="b"><if test="a > b">AND 1 = 1</if></foreach></foreach></select>""",
             """<select id="find"><bind name="statuses" value="{left, right}"/><bind name="aliasStatuses" value="statuses"/>SELECT 1 <foreach collection="aliasStatuses" item="a"><if test="a > 'ALPHA'">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <if test="statuses[0] > 'ALPHA'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <if test="statuses[0] > statuses[1]">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <if test="statuses[0] > right">WHERE 1 = 1</if></select>""",
             """<select id="find"><if test="limit > 5"><bind name="statuses" value="{left, right}"/></if>SELECT 1 <foreach collection="statuses" item="a"><if test="a > 'ALPHA'">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <if test="statuses.first > statuses.second">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="m" value="#{'length': left}"/><bind name="n" value="#{'length': right}"/>SELECT 1 <if test="m.length &lt; n.length">WHERE 1 = 1</if></select>""",
@@ -805,8 +807,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             val env = environment(
                 contract,
                 listOf(
-                    contract.requirements[0].id to InputValue.Text("ALPHA"),
-                    contract.requirements[1].id to InputValue.Text("ZEBRA"),
+                    contract.requirements[0].id to InputValue.Text(ENUM_ALPHA),
+                    contract.requirements[1].id to InputValue.Text(ENUM_ZEBRA),
                     contract.requirements[2].id to InputValue.IntegerValue(BigInteger.TEN),
                 ),
             )
@@ -814,7 +816,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             val res = XmlMapperPreparationEngine.prepare(req)
             assertTrue("Expected enum relational comparison to fail closed for $body, got $res", res is PreparationResult.Failed)
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (res as PreparationResult.Failed).failure.kind)
-            assertEquals("mybatis-enum-relational-comparison-unsupported", res.failure.code)
+            assertEquals(CODE_ENUM_RELATIONAL, res.failure.code)
         }
 
         // Maps with enum-tainted keys must fail closed at ASTMap construction because enum-to-string
@@ -834,8 +836,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             val env = environment(
                 contract,
                 listOf(
-                    contract.requirements[0].id to InputValue.Text("ALPHA"),
-                    contract.requirements[1].id to InputValue.Text("ZEBRA"),
+                    contract.requirements[0].id to InputValue.Text(ENUM_ALPHA),
+                    contract.requirements[1].id to InputValue.Text(ENUM_ZEBRA),
                     contract.requirements[2].id to InputValue.IntegerValue(BigInteger.TEN),
                 ),
             )
@@ -880,32 +882,32 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val shadowedEnv = environment(
             shadowedContract,
             listOf(
-                shadowedContract.requirements[0].id to InputValue.Text("ALPHA"),
-                shadowedContract.requirements[1].id to InputValue.Text("ZEBRA"),
+                shadowedContract.requirements[0].id to InputValue.Text(ENUM_ALPHA),
+                shadowedContract.requirements[1].id to InputValue.Text(ENUM_ZEBRA),
                 shadowedContract.requirements[2].id to InputValue.IntegerValue(BigInteger.TEN),
             ),
         )
         val shadowedPrepared = prepareXml(shadowedSrc, shadowedContract, shadowedEnv, pgTarget.effectiveDatabaseId)
-        assertEquals("SELECT 1 WHERE status = ?", normalize(shadowedPrepared.sqlWithPlaceholders))
+        assertEquals(SQL_SELECT_STATUS_WHERE, normalize(shadowedPrepared.sqlWithPlaceholders))
 
         // Single direct (unannotated) enum parameter relational comparison must also fail closed
         val singleEnum = JavaMethodParameterMetadata(
             index = 0,
-            sourceName = "status",
-            typeIdentity = JavaTypeIdentity("com.acme.Status"),
+            sourceName = PARAM_STATUS,
+            typeIdentity = JavaTypeIdentity(TYPE_STATUS_ENUM),
             myBatisParamAlias = null,
-            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+            enumMetadata = JavaEnumMetadata(listOf(ENUM_ZEBRA, ENUM_ALPHA), overridesToString = false),
         )
         val singleRelSrc = xmlSource(
             body = """<select id="find">SELECT 1 <if test="_parameter > 'ALPHA'">WHERE 1 = 1</if></select>""",
             parameters = listOf(singleEnum),
         )
         val singleRelContract = MyBatisInvocationContractFactory.build(singleRelSrc)
-        val singleRelEnv = environment(singleRelContract, listOf(singleRelContract.requirements.single().id to InputValue.Text("ZEBRA")))
+        val singleRelEnv = environment(singleRelContract, listOf(singleRelContract.requirements.single().id to InputValue.Text(ENUM_ZEBRA)))
         val singleRelReq = (MyBatisPreparationRequest.create(singleRelSrc, singleRelContract, singleRelEnv, pgTarget.effectiveDatabaseId) as PreparationRequestResult.Ready).request
         val singleRelRes = XmlMapperPreparationEngine.prepare(singleRelReq)
         assertTrue(singleRelRes is PreparationResult.Failed)
-        assertEquals("mybatis-enum-relational-comparison-unsupported", (singleRelRes as PreparationResult.Failed).failure.code)
+        assertEquals(CODE_ENUM_RELATIONAL, (singleRelRes as PreparationResult.Failed).failure.code)
 
         // Same-type enum equality (== / !=), null checks, explicit .name string comparison, and
         // unrelated relational comparisons remain supported
@@ -917,13 +919,13 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val eqEnv = environment(
             eqContract,
             listOf(
-                eqContract.requirements[0].id to InputValue.Text("ALPHA"),
-                eqContract.requirements[1].id to InputValue.Text("ZEBRA"),
+                eqContract.requirements[0].id to InputValue.Text(ENUM_ALPHA),
+                eqContract.requirements[1].id to InputValue.Text(ENUM_ZEBRA),
                 eqContract.requirements[2].id to InputValue.IntegerValue(BigInteger.TEN),
             ),
         )
         val eqPrepared = prepareXml(eqSrc, eqContract, eqEnv, pgTarget.effectiveDatabaseId)
-        assertEquals("SELECT 1 WHERE status = ?", normalize(eqPrepared.sqlWithPlaceholders))
+        assertEquals(SQL_SELECT_STATUS_WHERE, normalize(eqPrepared.sqlWithPlaceholders))
 
         // Cross-enum-type equality (Status.ALPHA == OtherStatus.ALPHA) and enum-to-String equality
         // (Status.ALPHA == 'ALPHA') throw IllegalArgumentException in stock MyBatis 3.6.0 OGNL and
@@ -933,7 +935,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             sourceName = "other",
             typeIdentity = JavaTypeIdentity("com.acme.OtherStatus"),
             myBatisParamAlias = "other",
-            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+            enumMetadata = JavaEnumMetadata(listOf(ENUM_ZEBRA, ENUM_ALPHA), overridesToString = false),
         )
         listOf(
             """<select id="find">SELECT 1 <if test="left == other">WHERE 1 = 1</if></select>""",
@@ -946,8 +948,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             val badEqEnv = environment(
                 badEqContract,
                 listOf(
-                    badEqContract.requirements[0].id to InputValue.Text("ALPHA"),
-                    badEqContract.requirements[1].id to InputValue.Text("ALPHA"),
+                    badEqContract.requirements[0].id to InputValue.Text(ENUM_ALPHA),
+                    badEqContract.requirements[1].id to InputValue.Text(ENUM_ALPHA),
                 ),
             )
             val badEqReq = (
@@ -964,11 +966,11 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // while ordinary same-type equality, null checks, and bound #{...} placeholders still work.
         val customGetterEnum = JavaMethodParameterMetadata(
             index = 0,
-            sourceName = "status",
+            sourceName = PARAM_STATUS,
             typeIdentity = JavaTypeIdentity("com.acme.CustomGetterStatus"),
-            myBatisParamAlias = "status",
+            myBatisParamAlias = PARAM_STATUS,
             enumMetadata = JavaEnumMetadata(
-                listOf("OPEN", "CLOSED"),
+                listOf("OPEN", ENUM_CLOSED),
                 overridesToString = false,
                 definesNamePropertyGetter = true,
                 definesOrdinalPropertyGetter = true,
@@ -1009,7 +1011,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             customGetterBoundEnv,
             pgTarget.effectiveDatabaseId,
         )
-        assertEquals("SELECT 1 WHERE status = ?", normalize(customGetterBoundPrepared.sqlWithPlaceholders))
+        assertEquals(SQL_SELECT_STATUS_WHERE, normalize(customGetterBoundPrepared.sqlWithPlaceholders))
     }
 
     fun testDtoForeachRefusedAndSharedAliasIdentityAndTrimBindScopeEnforcedEndToEnd() {
@@ -1017,8 +1019,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         // 1. <foreach> over a reconstructed DTO must fail closed (stock MyBatis rejects non-iterable DTOs)
         val dtoForeachSrc = xmlSource(
-            body = """<select id="find" parameterType="com.acme.Query">SELECT <foreach collection="_parameter" item="v" separator=",">1</foreach></select>""",
-            parameters = listOf(parameter(0, "query", "com.acme.Query", null)),
+            body = """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT <foreach collection="_parameter" item="v" separator=",">1</foreach></select>""",
+            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
         )
         val dtoForeachContract = MyBatisInvocationContractFactory.build(dtoForeachSrc)
         val dtoForeachEnv = environment(
@@ -1060,8 +1062,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val trimScopeSrc = xmlSource(
             body = """<select id="find"><trim><bind name="col" value="'safe'"/></trim> SELECT ${raw("col")} FROM t WHERE id = #{id}</select>""",
             parameters = listOf(
-                parameter(0, "col", "java.lang.String", "col"),
-                parameter(1, "id", "java.lang.Long", "id"),
+                parameter(0, "col", JAVA_STRING, "col"),
+                parameter(1, "id", JAVA_LONG, "id"),
             ),
         )
         val trimScopeContract = MyBatisInvocationContractFactory.build(trimScopeSrc)
@@ -1079,14 +1081,14 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val trimScopeRes = XmlMapperPreparationEngine.prepare(trimScopeReq)
         assertTrue("Expected unapproved caller raw interpolation after </trim> to fail closed, got $trimScopeRes", trimScopeRes is PreparationResult.Failed)
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (trimScopeRes as PreparationResult.Failed).failure.kind)
-        assertEquals("xml-preparation-raw-input-unsupported", trimScopeRes.failure.code)
+        assertEquals(CODE_RAW_INPUT_UNSUPPORTED, trimScopeRes.failure.code)
 
         // 3b. Single unannotated scalar parameter: TextSqlNode overwrites `value` with `_parameter`
         //     even after `<bind name="value" value="'safe'"/>`, so unapproved caller `${value}` must
         //     fail closed instead of being masked by the shadowed constant bind origin.
         val syntheticValueOverwriteSrc = xmlSource(
-            body = """<select id="find"><bind name="value" value="'safe'"/>SELECT ${raw("value")}</select>""",
-            parameters = listOf(parameter(0, "rawCol", "java.lang.String", null)),
+            body = """<select id="find"><bind name="value" value="'safe'"/>SELECT ${raw(PARAM_VALUE)}</select>""",
+            parameters = listOf(parameter(0, "rawCol", JAVA_STRING, null)),
         )
         val syntheticValueContract = MyBatisInvocationContractFactory.build(syntheticValueOverwriteSrc)
         val syntheticValueEnv = environment(
@@ -1107,7 +1109,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             syntheticValueRes is PreparationResult.Failed,
         )
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (syntheticValueRes as PreparationResult.Failed).failure.kind)
-        assertEquals("xml-preparation-raw-input-unsupported", syntheticValueRes.failure.code)
+        assertEquals(CODE_RAW_INPUT_UNSUPPORTED, syntheticValueRes.failure.code)
 
         // 4. Unproven equality/inequality and hashing (DTO map keys) fail closed, while same-reference
         //    alias, null comparisons, and DTOs as map values remain admitted
@@ -1120,8 +1122,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             val dtoEqSrc = xmlSource(
                 body = body,
                 parameters = listOf(
-                    parameter(0, "left", "com.acme.ItemDto", "left"),
-                    parameter(1, "right", "com.acme.ItemDto", "right"),
+                    parameter(0, "left", TYPE_ITEM_DTO, "left"),
+                    parameter(1, PARAM_RIGHT, TYPE_ITEM_DTO, PARAM_RIGHT),
                 ),
             )
             val dtoEqContract = MyBatisInvocationContractFactory.build(dtoEqSrc)
@@ -1144,7 +1146,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         val dtoSelfAndNullSrc = xmlSource(
             body = """<select id="find"><bind name="byKey" value="#{'k': left}"/>SELECT 1 <if test="left != null and left == param1 and byKey['k'].id == 1">WHERE id = #{left.id}</if></select>""",
-            parameters = listOf(parameter(0, "left", "com.acme.ItemDto", "left")),
+            parameters = listOf(parameter(0, "left", TYPE_ITEM_DTO, "left")),
         )
         val dtoSelfContract = MyBatisInvocationContractFactory.build(dtoSelfAndNullSrc)
         val dtoSelfEnv = environment(
@@ -1165,12 +1167,12 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 <select id="find">
                   <bind name="x" value="'1'"/>
                   <bind name="col" value="x"/>
-                  <bind name="x" value="userId"/>
+                  <bind name="x" value="$PARAM_USER_ID"/>
                   <bind name="col" value="x"/>
                   SELECT ${raw("col")}
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "userId", "java.lang.String", "userId")),
+            parameters = listOf(parameter(0, PARAM_USER_ID, JAVA_STRING, PARAM_USER_ID)),
         )
         val unapprovedContract = MyBatisInvocationContractFactory.build(unapprovedRawSrc)
         assertFalse(unapprovedContract.requirements.single().usesRawInterpolation)
@@ -1192,24 +1194,24 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             unapprovedRes is PreparationResult.Failed,
         )
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (unapprovedRes as PreparationResult.Failed).failure.kind)
-        assertEquals("xml-preparation-raw-input-unsupported", unapprovedRes.failure.code)
+        assertEquals(CODE_RAW_INPUT_UNSUPPORTED, unapprovedRes.failure.code)
 
         // 2. Same rebind sequence pointing at a custom-toString() enum (even if raw-approved on another path)
         //    must fail closed with ENUM_RAW_TO_STRING_UNSUPPORTED.
         val customEnumParam = JavaMethodParameterMetadata(
             index = 0,
-            sourceName = "status",
-            typeIdentity = JavaTypeIdentity("com.acme.CustomStatus"),
-            myBatisParamAlias = "status",
-            enumMetadata = JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = true),
+            sourceName = PARAM_STATUS,
+            typeIdentity = JavaTypeIdentity(TYPE_CUSTOM_STATUS_ENUM),
+            myBatisParamAlias = PARAM_STATUS,
+            enumMetadata = JavaEnumMetadata(listOf("OPEN", ENUM_CLOSED), overridesToString = true),
         )
         val enumRebindSrc = xmlSource(
             body = """
                 <select id="find">
-                  <if test="false">SELECT ${raw("status")}</if>
+                  <if test="false">SELECT ${raw(PARAM_STATUS)}</if>
                   <bind name="x" value="'1'"/>
                   <bind name="col" value="x"/>
-                  <bind name="x" value="status"/>
+                  <bind name="x" value="$PARAM_STATUS"/>
                   <bind name="col" value="x"/>
                   SELECT ${raw("col")}
                 </select>
@@ -1236,7 +1238,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             enumRebindRes is PreparationResult.Failed,
         )
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (enumRebindRes as PreparationResult.Failed).failure.kind)
-        assertEquals("mybatis-enum-raw-to-string-unsupported", enumRebindRes.failure.code)
+        assertEquals(CODE_ENUM_RAW_TO_STRING, enumRebindRes.failure.code)
     }
 
     fun testPaddedFragmentIdsMatchVerbatimAcrossContractDiscoveryAndOgnlAdmission() {
@@ -1245,16 +1247,16 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // 1. Contract discovery must retain raw-input authorization and bound parameters inside `<sql id="columns ">`.
         val paddedRawSrc = xmlSource(
             body = """
-                <sql id="columns ">${raw("column")} FROM orders WHERE id = #{id}</sql>
+                <sql id="columns ">${raw(PARAM_COLUMN)} FROM orders WHERE id = #{id}</sql>
                 <select id="find">SELECT <include refid="columns "/></select>
             """.trimIndent(),
             parameters = listOf(
-                parameter(0, "column", "java.lang.String", "column"),
-                parameter(1, "id", "java.lang.Long", "id"),
+                parameter(0, PARAM_COLUMN, JAVA_STRING, PARAM_COLUMN),
+                parameter(1, "id", JAVA_LONG, "id"),
             ),
         )
         val paddedContract = MyBatisInvocationContractFactory.build(paddedRawSrc)
-        val colId = paddedContract.aliases.single { it.name == "column" }.requirementId
+        val colId = paddedContract.aliases.single { it.name == PARAM_COLUMN }.requirementId
         val idParamId = paddedContract.aliases.single { it.name == "id" }.requirementId
         val colReq = paddedContract.requirements.single { it.id == colId }
         val idReq = paddedContract.requirements.single { it.id == idParamId }
@@ -1276,9 +1278,9 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val enumParam = JavaMethodParameterMetadata(
             index = 0,
             sourceName = "left",
-            typeIdentity = JavaTypeIdentity("com.acme.Status"),
+            typeIdentity = JavaTypeIdentity(TYPE_STATUS_ENUM),
             myBatisParamAlias = "left",
-            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+            enumMetadata = JavaEnumMetadata(listOf(ENUM_ZEBRA, ENUM_ALPHA), overridesToString = false),
         )
         val paddedEnumSrc = xmlSource(
             body = """
@@ -1290,7 +1292,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val paddedEnumContract = MyBatisInvocationContractFactory.build(paddedEnumSrc)
         val paddedEnumEnv = environment(
             paddedEnumContract,
-            listOf(paddedEnumContract.requirements.single().id to InputValue.Text("ALPHA")),
+            listOf(paddedEnumContract.requirements.single().id to InputValue.Text(ENUM_ALPHA)),
         )
         val paddedEnumReq = (
             MyBatisPreparationRequest.create(
@@ -1306,7 +1308,22 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             paddedEnumRes is PreparationResult.Failed,
         )
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (paddedEnumRes as PreparationResult.Failed).failure.kind)
-        assertEquals("mybatis-enum-relational-comparison-unsupported", paddedEnumRes.failure.code)
+        assertEquals(CODE_ENUM_RELATIONAL, paddedEnumRes.failure.code)
+
+        // 3. Include <property> substitution must happen verbatim before classifying raw caller input.
+        val paddedPropRawSrc = xmlSource(
+            body = """
+                <sql id="dynCol">${raw("${raw("colExpr")}")}</sql>
+                <select id="find">SELECT <include refid="dynCol"><property name="colExpr" value="rawTarget"/></include></select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "rawTarget", JAVA_STRING, "rawTarget")),
+        )
+        val paddedPropContract = MyBatisInvocationContractFactory.build(paddedPropRawSrc)
+        val propReq = paddedPropContract.requirements.single()
+        assertTrue(
+            "Include <property> substitution must mark resolved raw target as usesRawInterpolation",
+            propReq.usesRawInterpolation,
+        )
     }
 
     private fun xmlSource(
@@ -1386,4 +1403,31 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
     private fun raw(expr: String): String = "\${$expr}"
 
     private fun normalize(sql: String): String = sql.trim().replace(Regex("\\s+"), " ")
+
+    private companion object {
+        private const val JAVA_STRING = "java.lang.String"
+        private const val JAVA_LONG = "java.lang.Long"
+        private const val PARAM_USER_ID = "userId"
+        private const val PARAM_QUERY = "query"
+        private const val PARAM_STATUS = "status"
+        private const val PARAM_LIMIT = "limit"
+        private const val PARAM_FILTERS = "filters"
+        private const val PARAM_RIGHT = "right"
+        private const val PARAM_COLUMN = "column"
+        private const val PARAM_FIELD = "field"
+        private const val PARAM_VALUE = "value"
+        private const val PROP_NESTED = "nested"
+        private const val PROP_ITEMS = "items"
+        private const val TYPE_QUERY_DTO = "com.acme.Query"
+        private const val TYPE_STATUS_ENUM = "com.acme.Status"
+        private const val TYPE_CUSTOM_STATUS_ENUM = "com.acme.CustomStatus"
+        private const val TYPE_ITEM_DTO = "com.acme.ItemDto"
+        private const val ENUM_ALPHA = "ALPHA"
+        private const val ENUM_ZEBRA = "ZEBRA"
+        private const val ENUM_CLOSED = "CLOSED"
+        private const val SQL_SELECT_STATUS_WHERE = "SELECT 1 WHERE status = ?"
+        private const val CODE_ENUM_RAW_TO_STRING = "mybatis-enum-raw-to-string-unsupported"
+        private const val CODE_ENUM_RELATIONAL = "mybatis-enum-relational-comparison-unsupported"
+        private const val CODE_RAW_INPUT_UNSUPPORTED = "xml-preparation-raw-input-unsupported"
+    }
 }

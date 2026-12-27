@@ -33,22 +33,9 @@ internal class DatabaseToolsSqlLexicalContextValidator(
         bindMarkerOffsets: List<Int>,
     ): SqlLexicalContextValidationResult {
         if (bindMarkerOffsets.isEmpty()) return SqlLexicalContextValidationResult.VALID
-        if (dialect == SqlDialect.ANSI) return SqlLexicalContextValidationResult.REJECTED
-
-        val dbms = dbmsFor(dialect) ?: return SqlLexicalContextValidationResult.REJECTED
-        val languageDialect = SqlLanguageDialect.EP.forDbms(dbms)
+        val lexer = createSqlLexer(dialect) ?: return SqlLexicalContextValidationResult.REJECTED
+        val expectedOffsets = validatedMarkerOffsetSet(sql, bindMarkerOffsets)
             ?: return SqlLexicalContextValidationResult.REJECTED
-        val parserDefinition = LanguageParserDefinitions.INSTANCE.forLanguage(languageDialect)
-            ?: return SqlLexicalContextValidationResult.REJECTED
-        val lexer = parserDefinition.createLexer(project)
-
-        val expectedOffsets = HashSet<Int>(bindMarkerOffsets.size)
-        for (offset in bindMarkerOffsets) {
-            if (offset !in sql.indices || sql[offset] != '?') {
-                return SqlLexicalContextValidationResult.REJECTED
-            }
-            expectedOffsets += offset
-        }
 
         var matchedOffsets = 0
         lexer.start(sql)
@@ -56,42 +43,62 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             val tokenType = lexer.tokenType ?: break
             val start = lexer.tokenStart
             val end = lexer.tokenEnd
-
-            if (tokenType == SqlTokens.SQL_UNCLOSED_TOKEN || tokenType == TokenType.BAD_CHARACTER) {
+            if (isUnsafeToken(sql, dialect, tokenType, start, end)) {
                 return SqlLexicalContextValidationResult.REJECTED
             }
-
-            if (dialect == SqlDialect.MYSQL) {
-                if (tokenType == SqlTokens.MYSQL_PRAGMA_BEGIN || tokenType == SqlTokens.MYSQL_PRAGMA_END) {
-                    return SqlLexicalContextValidationResult.REJECTED
-                }
-                if (tokenType in SqlTokens.BLOCK_COMMENT_TOKENS && isMySqlConditionalComment(sql, start, end)) {
-                    return SqlLexicalContextValidationResult.REJECTED
-                }
-                if (
-                    (tokenType == SqlTokens.SQL_STRING_TOKEN || tokenType == SqlTokens.SQL_IDENT_DELIMITED) &&
-                    hasAmbiguousMySqlBackslashQuote(sql, start, end)
-                ) {
-                    return SqlLexicalContextValidationResult.REJECTED
-                }
-            }
-
-            if (dialect == SqlDialect.H2 && start < end && sql[start] == '[') {
-                return SqlLexicalContextValidationResult.REJECTED
-            }
-
             if (tokenType == SqlCommonTokens.SQL_QUESTION_MARK && end == start + 1 && start in expectedOffsets) {
                 matchedOffsets++
             }
-
             lexer.advance()
         }
-
         return if (matchedOffsets == expectedOffsets.size) {
             SqlLexicalContextValidationResult.VALID
         } else {
             SqlLexicalContextValidationResult.REJECTED
         }
+    }
+
+    private fun createSqlLexer(dialect: SqlDialect): com.intellij.lexer.Lexer? {
+        if (dialect == SqlDialect.ANSI) return null
+        val dbms = dbmsFor(dialect) ?: return null
+        val languageDialect = SqlLanguageDialect.EP.forDbms(dbms) ?: return null
+        val parserDefinition = LanguageParserDefinitions.INSTANCE.forLanguage(languageDialect) ?: return null
+        return parserDefinition.createLexer(project)
+    }
+
+    private fun validatedMarkerOffsetSet(sql: String, bindMarkerOffsets: List<Int>): Set<Int>? {
+        val expectedOffsets = HashSet<Int>(bindMarkerOffsets.size)
+        for (offset in bindMarkerOffsets) {
+            if (offset !in sql.indices || sql[offset] != '?') return null
+            expectedOffsets += offset
+        }
+        return expectedOffsets
+    }
+
+    private fun isUnsafeToken(
+        sql: String,
+        dialect: SqlDialect,
+        tokenType: com.intellij.psi.tree.IElementType,
+        start: Int,
+        end: Int,
+    ): Boolean = when {
+        tokenType == SqlTokens.SQL_UNCLOSED_TOKEN || tokenType == TokenType.BAD_CHARACTER -> true
+        dialect == SqlDialect.MYSQL -> isUnsafeMySqlToken(sql, tokenType, start, end)
+        dialect == SqlDialect.H2 -> start < end && sql[start] == '['
+        else -> false
+    }
+
+    private fun isUnsafeMySqlToken(
+        sql: String,
+        tokenType: com.intellij.psi.tree.IElementType,
+        start: Int,
+        end: Int,
+    ): Boolean = when {
+        tokenType == SqlTokens.MYSQL_PRAGMA_BEGIN || tokenType == SqlTokens.MYSQL_PRAGMA_END -> true
+        tokenType in SqlTokens.BLOCK_COMMENT_TOKENS -> isMySqlConditionalComment(sql, start, end)
+        tokenType == SqlTokens.SQL_STRING_TOKEN || tokenType == SqlTokens.SQL_IDENT_DELIMITED ->
+            hasAmbiguousMySqlBackslashQuote(sql, start, end)
+        else -> false
     }
 
     private fun dbmsFor(dialect: SqlDialect): Dbms? = when (dialect) {

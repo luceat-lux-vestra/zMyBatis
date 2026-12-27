@@ -131,9 +131,8 @@ internal fun resolveDatabaseToolsSqlDialect(
     dbmsLookup: () -> Dbms?,
 ): SqlDialect = try {
     classifyDatabaseToolsSqlDialect(dbmsLookup())
-} catch (ex: ProcessCanceledException) {
-    throw ex
-} catch (_: Exception) {
+} catch (ex: Exception) {
+    if (ex is ProcessCanceledException) throw ex
     SqlDialect.ANSI
 }
 

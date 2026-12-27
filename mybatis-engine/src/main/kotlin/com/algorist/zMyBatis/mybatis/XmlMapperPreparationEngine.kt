@@ -53,48 +53,12 @@ object XmlMapperPreparationEngine {
             is XmlMapperPreparationProjection.Result.Failed -> return PreparationResult.Failed(result.failure)
         }
 
-        MyBatisParameterMappingCapabilityAdmission.failureForSourceTexts(
-            projection.documents.map { it.content },
-        )?.let { return PreparationResult.Failed(it) }
-
-        DynamicOgnlSafetyAdmission.failureForMapperDocuments(
-            projection.documents.map { it.content },
-            databaseIdAvailable = request.effectiveDatabaseId != null,
-            enumContext = DynamicOgnlSafetyAdmission.EnumRelationalContext.fromRequest(request),
-        )?.let { return PreparationResult.Failed(it) }
-
-        val dynamicDocuments = projection.documents.filter { document ->
-            runtimeDynamicSyntax.containsMatchIn(document.content)
-        }
-        if (dynamicDocuments.isNotEmpty()) {
-            val topologyFailureCode = if (
-                dynamicDocuments.any { document ->
-                    Regex("""(?is)<\s*foreach\b""").containsMatchIn(document.content)
-                }
-            ) {
-                FOREACH_BOUND_TOKEN_TOPOLOGY_UNSUPPORTED
-            } else {
-                BOOLEAN_BOUND_TOKEN_TOPOLOGY_UNSUPPORTED
-            }
-            for ((_, _, content) in dynamicDocuments) {
-                DynamicBoundTokenTopologyAdmission.failureOrNull(
-                    content,
-                    rootPath = "/mapper",
-                    unsupportedCode = topologyFailureCode,
-                    parseFailureCode = PARSE_FAILURE,
-                )?.let { return PreparationResult.Failed(it) }
-            }
-        }
-
-        val usage = MyBatisInvocationContractFactory.XmlInvocationUsageScanner.scan(projection)
-        rawSourceFailureP2(usage.rawUses, request)?.let {
-            return PreparationResult.Failed(it)
-        }
+        val (validationFailure, hasDynamicDocuments) = validateProjectedDocuments(projection, request)
+        validationFailure?.let { return PreparationResult.Failed(it) }
 
         val foreachLocals = DynamicForeachProvenanceScanner.forMapperDocuments(
             projection.documents.map { it.content },
         )
-
         val payload = when (
             val result = MyBatisInvocationParameterObjectFactory.create(
                 request,
@@ -102,10 +66,8 @@ object XmlMapperPreparationEngine {
             )
         ) {
             is MyBatisInvocationParameterObjectFactory.Result.Success -> result.payload
-            is MyBatisInvocationParameterObjectFactory.Result.Failed ->
-                return PreparationResult.Failed(result.failure)
+            is MyBatisInvocationParameterObjectFactory.Result.Failed -> return PreparationResult.Failed(result.failure)
         }
-
         val projectedRoot = projection.documents.singleOrNull { it.rootStatementDocument }
             ?: return failed(PreparationFailureKind.PREPARATION_INVARIANT, INVARIANT_FAILURE)
 
@@ -120,30 +82,71 @@ object XmlMapperPreparationEngine {
                 parameterObject = payload.parameterObject,
                 databaseId = request.effectiveDatabaseId?.value,
                 foreachLocals = foreachLocals,
-                fresh = dynamicDocuments.isNotEmpty(),
+                fresh = hasDynamicDocuments,
             )
         ) {
             is IsolatedMyBatisSandbox.Result.Ready -> isolated.boundSql
-            is IsolatedMyBatisSandbox.Result.Failed ->
-                return PreparationResult.Failed(isolated.failure)
+            is IsolatedMyBatisSandbox.Result.Failed -> return PreparationResult.Failed(isolated.failure)
         }
+        return finalizePreparedExecution(request, payload, boundSql)
+    }
 
+    private fun validateProjectedDocuments(
+        projection: XmlMapperPreparationProjection.Result.Ready,
+        request: MyBatisPreparationRequest,
+    ): Pair<PreparationFailure?, Boolean> {
+        val contents = projection.documents.map { it.content }
+        MyBatisParameterMappingCapabilityAdmission.failureForSourceTexts(contents)
+            ?.let { return it to false }
+        DynamicOgnlSafetyAdmission.failureForMapperDocuments(
+            contents,
+            databaseIdAvailable = request.effectiveDatabaseId != null,
+            enumContext = DynamicOgnlSafetyAdmission.EnumRelationalContext.fromRequest(request),
+        )?.let { return it to false }
+
+        val dynamicDocuments = projection.documents.filter { runtimeDynamicSyntax.containsMatchIn(it.content) }
+        if (dynamicDocuments.isNotEmpty()) {
+            validateDynamicBoundTokenTopology(dynamicDocuments)?.let { return it to true }
+        }
+        val usage = MyBatisInvocationContractFactory.XmlInvocationUsageScanner.scan(projection)
+        rawSourceFailureP2(usage.rawUses, request)?.let { return it to dynamicDocuments.isNotEmpty() }
+        return null to dynamicDocuments.isNotEmpty()
+    }
+
+    private fun validateDynamicBoundTokenTopology(
+        dynamicDocuments: List<XmlMapperPreparationProjection.ProjectedDocument>,
+    ): PreparationFailure? {
+        val hasForeach = dynamicDocuments.any { Regex("""(?is)<\s*foreach\b""").containsMatchIn(it.content) }
+        val topologyFailureCode = if (hasForeach) {
+            FOREACH_BOUND_TOKEN_TOPOLOGY_UNSUPPORTED
+        } else {
+            BOOLEAN_BOUND_TOKEN_TOPOLOGY_UNSUPPORTED
+        }
+        for ((_, _, content) in dynamicDocuments) {
+            DynamicBoundTokenTopologyAdmission.failureOrNull(
+                content,
+                rootPath = "/mapper",
+                unsupportedCode = topologyFailureCode,
+                parseFailureCode = PARSE_FAILURE,
+            )?.let { return it }
+        }
+        return null
+    }
+
+    private fun finalizePreparedExecution(
+        request: MyBatisPreparationRequest,
+        payload: MyBatisInvocationParameterObjectFactory.Ready,
+        boundSql: MyBatisBoundSqlSnapshot,
+    ): PreparationResult {
         if (boundSql.sql.isBlank()) {
             return failed(PreparationFailureKind.PREPARATION_INVARIANT, EMPTY_SQL)
         }
-
         val bindings = when (
-            val captured = MyBatisInvocationBindingCapture.capture(
-                snapshots = boundSql.mappings,
-                request = request,
-                payload = payload,
-            )
+            val captured = MyBatisInvocationBindingCapture.capture(boundSql.mappings, request, payload)
         ) {
             is MyBatisInvocationBindingCapture.Result.Ready -> captured.bindings
-            is MyBatisInvocationBindingCapture.Result.Failed ->
-                return PreparationResult.Failed(captured.failure)
+            is MyBatisInvocationBindingCapture.Result.Failed -> return PreparationResult.Failed(captured.failure)
         }
-
         val rawInterpolations = when (
             val recorded = RuntimeRawInterpolationRecorder.record(
                 observedRawExpressions = boundSql.observedRawExpressions,
@@ -155,35 +158,36 @@ object XmlMapperPreparationEngine {
             )
         ) {
             is RuntimeRawInterpolationRecorder.Result.Ready -> recorded.rawInterpolations
-            is RuntimeRawInterpolationRecorder.Result.Failed ->
-                return PreparationResult.Failed(recorded.failure)
+            is RuntimeRawInterpolationRecorder.Result.Failed -> return PreparationResult.Failed(recorded.failure)
         }
+        return buildPreparationSuccess(request, boundSql, bindings, rawInterpolations)
+    }
 
-        return try {
-            PreparationResult.Success(
-                PreparedExecution(
-                    statementId = request.statementId,
-                    statementKind = request.statementKind,
-                    sourceRevisions = request.sourceRevisions,
-                    sqlWithPlaceholders = boundSql.sql,
-                    orderedBindings = bindings,
-                    rawInterpolations = rawInterpolations,
-                    preparationMetadata = PreparationMetadata(
-                        engineIdentity = ENGINE_ID,
-                        engineVersion = ENGINE_VERSION,
-                        languageDriverIdentity = boundSql.languageDriverIdentity,
-                        databaseId = request.effectiveDatabaseId?.value,
-                    ),
-                    bindMarkerOffsets = boundSql.bindMarkerOffsets,
+    private fun buildPreparationSuccess(
+        request: MyBatisPreparationRequest,
+        boundSql: MyBatisBoundSqlSnapshot,
+        bindings: List<com.algorist.zMyBatis.core.preparation.PreparedBinding>,
+        rawInterpolations: List<com.algorist.zMyBatis.core.preparation.PreparedRawInterpolation>,
+    ): PreparationResult = try {
+        PreparationResult.Success(
+            PreparedExecution(
+                statementId = request.statementId,
+                statementKind = request.statementKind,
+                sourceRevisions = request.sourceRevisions,
+                sqlWithPlaceholders = boundSql.sql,
+                orderedBindings = bindings,
+                rawInterpolations = rawInterpolations,
+                preparationMetadata = PreparationMetadata(
+                    engineIdentity = ENGINE_ID,
+                    engineVersion = ENGINE_VERSION,
+                    languageDriverIdentity = boundSql.languageDriverIdentity,
+                    databaseId = request.effectiveDatabaseId?.value,
                 ),
-            )
-        } catch (failure: IllegalArgumentException) {
-            failed(
-                PreparationFailureKind.PREPARATION_INVARIANT,
-                INVARIANT_FAILURE,
-                failure.javaClass.name,
-            )
-        }
+                bindMarkerOffsets = boundSql.bindMarkerOffsets,
+            ),
+        )
+    } catch (failure: IllegalArgumentException) {
+        failed(PreparationFailureKind.PREPARATION_INVARIANT, INVARIANT_FAILURE, failure.javaClass.name)
     }
 
     private fun rawSourceFailureP2(

@@ -1,5 +1,6 @@
 package com.algorist.zMyBatis.mybatis
 
+import com.algorist.zMyBatis.core.input.InputRequirement
 import com.algorist.zMyBatis.core.input.InputRequirementId
 import com.algorist.zMyBatis.core.input.InputShape
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
@@ -111,22 +112,59 @@ internal object MyBatisInvocationParameterObjectFactory {
         tagDtoObjects: Boolean,
     ): Result {
         val parameters = declaredParameters.filterNot(::isSpecialParameter)
-        val requirementsByIndex = request.parameterContract.requirements
-            .associateBy { requirement ->
-                requirement.provenance.evidence
-                    .filterIsInstance<com.algorist.zMyBatis.core.input.InputEvidence.MapperMethodParameter>()
-                    .map { it.index }
-                    .distinct()
-                    .singleOrNull()
-                    ?: return invalid()
-            }
+        val requirementsByIndex = indexRequirementsByMethodParameter(request) ?: return invalid()
         if (requirementsByIndex.size != parameters.size) return invalid()
 
+        val values = when (
+            val converted = convertParametersByIndex(request, parameters, requirementsByIndex, tagDtoObjects)
+        ) {
+            is ConvertedParameters.Ready -> converted.values
+            is ConvertedParameters.Failed -> return converted.failure
+        }
+        val resolvedParameterType = MyBatisValueConversion.resolveParameterType(parameters.map { it.typeIdentity })
+        val hasExplicitParam = parameters.any { it.myBatisParamAlias != null }
+        if (parameters.size == 1 && !hasExplicitParam) {
+            val parameter = parameters.single()
+            return buildSingleUnnamedParameterPayload(
+                parameter = parameter,
+                requirement = requirementsByIndex.getValue(parameter.index),
+                value = values.getValue(parameter.index),
+                resolvedParameterType = resolvedParameterType,
+            )
+        }
+        return buildMultiParameterPayload(parameters, requirementsByIndex, values)
+    }
+
+    private sealed interface ConvertedParameters {
+        data class Ready(val values: Map<Int, Any?>) : ConvertedParameters
+        data class Failed(val failure: Result.Failed) : ConvertedParameters
+    }
+
+    private fun indexRequirementsByMethodParameter(request: MyBatisPreparationRequest): Map<Int, InputRequirement>? {
+        val indexed = linkedMapOf<Int, InputRequirement>()
+        for (requirement in request.parameterContract.requirements) {
+            val paramIndex = requirement.provenance.evidence
+                .filterIsInstance<com.algorist.zMyBatis.core.input.InputEvidence.MapperMethodParameter>()
+                .map { it.index }
+                .distinct()
+                .singleOrNull()
+                ?: return null
+            indexed[paramIndex] = requirement
+        }
+        return indexed
+    }
+
+    private fun convertParametersByIndex(
+        request: MyBatisPreparationRequest,
+        parameters: List<JavaMethodParameterMetadata>,
+        requirementsByIndex: Map<Int, InputRequirement>,
+        tagDtoObjects: Boolean,
+    ): ConvertedParameters {
         val values = linkedMapOf<Int, Any?>()
         for ((index) in parameters) {
-            val requirement = requirementsByIndex[index] ?: return invalid()
+            val requirement = requirementsByIndex[index] ?: return ConvertedParameters.Failed(invalid())
             val provided = request.inputEnvironment.value(requirement.id)
-                ?: return failed(VALUE_MISSING)
+                ?: return ConvertedParameters.Failed(failed(VALUE_MISSING))
             when (
                 val converted = MyBatisValueConversion.invocationRuntimeValue(
                     provided.value,
@@ -134,58 +172,66 @@ internal object MyBatisInvocationParameterObjectFactory {
                     tagDtoObjects = tagDtoObjects,
                 )
             ) {
-                is MyBatisValueConversion.RuntimeValueResult.Ready ->
-                    values[index] = converted.value
+                is MyBatisValueConversion.RuntimeValueResult.Ready -> values[index] = converted.value
                 is MyBatisValueConversion.RuntimeValueResult.Failed ->
-                    return Result.Failed(converted.failure)
+                    return ConvertedParameters.Failed(Result.Failed(converted.failure))
             }
         }
+        return ConvertedParameters.Ready(values)
+    }
 
-        val resolvedParameterType = MyBatisValueConversion.resolveParameterType(
-            parameters.map { it.typeIdentity },
-        )
-        val hasExplicitParam = parameters.any { it.myBatisParamAlias != null }
-        if (parameters.size == 1 && !hasExplicitParam) {
-            val parameter = parameters.single()
-            val requirement = requirementsByIndex.getValue(parameter.index)
-            val value = values.getValue(parameter.index)
-            val rawType = parameter.typeIdentity.value.substringBefore('<').trim()
-            val wrapper = when {
-                parameter.typeIdentity.value.trim().endsWith("[]") ->
-                    linkedMapOf("array" to value)
-                rawType == "java.util.List" ->
-                    linkedMapOf("collection" to value, "list" to value)
-                rawType == "java.util.Collection" ->
-                    linkedMapOf("collection" to value)
-                else -> null
-            }
-            if (wrapper == null) {
-                val singleType = when {
-                    resolvedParameterType != null -> resolvedParameterType
-                    parameter.enumMetadata != null -> MyBatisParameterType.Single(String::class.java)
-                    else -> MyBatisParameterType.Single(Map::class.java)
+    private fun buildSingleUnnamedParameterPayload(
+        parameter: JavaMethodParameterMetadata,
+        requirement: InputRequirement,
+        value: Any?,
+        resolvedParameterType: MyBatisParameterType?,
+    ): Result {
+        val wrapper = singleCollectionWrapper(parameter, value)
+        if (wrapper == null) {
+            val singleType = resolvedParameterType
+                ?: if (parameter.enumMetadata != null) {
+                    MyBatisParameterType.Single(String::class.java)
+                } else {
+                    MyBatisParameterType.Single(Map::class.java)
                 }
-                return Result.Success(
-                    Ready(
-                        parameterObject = value,
-                        parameterType = singleType,
-                        aliasToRequirementId = emptyMap(),
-                        directRequirementId = requirement.id,
-                    ),
-                )
-            }
-            parameter.sourceName?.let { wrapper.putIfAbsent(it, value) }
             return Result.Success(
                 Ready(
-                    parameterObject = wrapper,
-                    parameterType = resolvedParameterType
-                        ?: MyBatisParameterType.Single(Map::class.java),
-                    aliasToRequirementId = wrapper.keys.associateWith { requirement.id },
-                    directRequirementId = null,
+                    parameterObject = value,
+                    parameterType = singleType,
+                    aliasToRequirementId = emptyMap(),
+                    directRequirementId = requirement.id,
                 ),
             )
         }
+        parameter.sourceName?.let { wrapper.putIfAbsent(it, value) }
+        return Result.Success(
+            Ready(
+                parameterObject = wrapper,
+                parameterType = resolvedParameterType ?: MyBatisParameterType.Single(Map::class.java),
+                aliasToRequirementId = wrapper.keys.associateWith { requirement.id },
+                directRequirementId = null,
+            ),
+        )
+    }
 
+    private fun singleCollectionWrapper(
+        parameter: JavaMethodParameterMetadata,
+        value: Any?,
+    ): LinkedHashMap<String, Any?>? {
+        val rawType = parameter.typeIdentity.value.substringBefore('<').trim()
+        return when {
+            parameter.typeIdentity.value.trim().endsWith("[]") -> linkedMapOf("array" to value)
+            rawType == "java.util.List" -> linkedMapOf("collection" to value, "list" to value)
+            rawType == "java.util.Collection" -> linkedMapOf("collection" to value)
+            else -> null
+        }
+    }
+
+    private fun buildMultiParameterPayload(
+        parameters: List<JavaMethodParameterMetadata>,
+        requirementsByIndex: Map<Int, InputRequirement>,
+        values: Map<Int, Any?>,
+    ): Result {
         val primaryNames = parameters.associateWith { parameter ->
             parameter.myBatisParamAlias ?: parameter.sourceName ?: parameter.index.toString()
         }

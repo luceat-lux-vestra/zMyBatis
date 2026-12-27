@@ -35,6 +35,46 @@ internal object MyBatisValueConversion {
     private const val MAX_INPUT_NODES = 65_536
     private const val MAX_DECLARED_TYPE_LENGTH = 4_096
     private const val MAX_DECLARED_TYPE_DEPTH = 32
+    private const val JAVA_LANG_STRING = "java.lang.String"
+    private const val SHORT_STRING = "String"
+    private const val JAVA_UTIL_LIST = "java.util.List"
+    private const val JAVA_UTIL_COLLECTION = "java.util.Collection"
+    private const val JAVA_UTIL_MAP = "java.util.Map"
+
+    private val SAFE_JAVA_TYPES: Map<String, Class<*>> = mapOf(
+        "boolean" to Boolean::class.javaPrimitiveType!!,
+        "byte" to Byte::class.javaPrimitiveType!!,
+        "short" to Short::class.javaPrimitiveType!!,
+        "int" to Int::class.javaPrimitiveType!!,
+        "long" to Long::class.javaPrimitiveType!!,
+        "float" to Float::class.javaPrimitiveType!!,
+        "double" to Double::class.javaPrimitiveType!!,
+        "char" to Char::class.javaPrimitiveType!!,
+        "java.lang.Boolean" to Boolean::class.javaObjectType,
+        "java.lang.Byte" to Byte::class.javaObjectType,
+        "java.lang.Short" to Short::class.javaObjectType,
+        "java.lang.Integer" to Int::class.javaObjectType,
+        "java.lang.Long" to Long::class.javaObjectType,
+        "java.lang.Float" to Float::class.javaObjectType,
+        "java.lang.Double" to Double::class.javaObjectType,
+        "java.lang.Character" to Char::class.javaObjectType,
+        JAVA_LANG_STRING to String::class.java,
+        "java.math.BigInteger" to BigInteger::class.java,
+        "java.math.BigDecimal" to BigDecimal::class.java,
+        "java.util.UUID" to UUID::class.java,
+        "java.time.LocalDate" to LocalDate::class.java,
+        "java.time.LocalTime" to LocalTime::class.java,
+        "java.time.LocalDateTime" to LocalDateTime::class.java,
+        "java.time.Instant" to Instant::class.java,
+        "java.time.OffsetDateTime" to OffsetDateTime::class.java,
+        "java.sql.Date" to SqlDate::class.java,
+        "java.sql.Time" to SqlTime::class.java,
+        "java.sql.Timestamp" to SqlTimestamp::class.java,
+        "java.util.Date" to UtilDate::class.java,
+        JAVA_UTIL_LIST to List::class.java,
+        JAVA_UTIL_COLLECTION to Collection::class.java,
+        JAVA_UTIL_MAP to Map::class.java,
+    )
 
     fun resolveParameterType(parameterTypes: List<JavaTypeIdentity>): MyBatisParameterType? {
         val resolved = mutableListOf<Class<*>>()
@@ -115,70 +155,79 @@ internal object MyBatisValueConversion {
         requirement: InputRequirement?,
         property: String,
         alias: InputAlias?,
+    ): InputValue? = when (value) {
+        null -> InputValue.NullValue
+        is String -> InputValue.Text(value)
+        is Char -> InputValue.Text(value.toString())
+        is Boolean -> InputValue.BooleanValue(value)
+        is Number -> numberToCoreValue(value)
+        is LocalDate, is LocalTime, is LocalDateTime, is Instant, is OffsetDateTime,
+        is SqlDate, is SqlTime, is SqlTimestamp, is UtilDate,
+        -> temporalToCoreValue(value)
+        is UUID -> InputValue.UuidValue(value)
+        is Map<*, *> -> mapToCoreValue(value, requirement, property, alias)
+        is List<*> -> listToCoreValue(value, property)
+        else -> arrayToCoreValue(value, property)
+    }
+
+    private fun numberToCoreValue(value: Number): InputValue? = when (value) {
+        is BigInteger -> InputValue.IntegerValue(value)
+        is Byte -> InputValue.IntegerValue(BigInteger.valueOf(value.toLong()))
+        is Short -> InputValue.IntegerValue(BigInteger.valueOf(value.toLong()))
+        is Int -> InputValue.IntegerValue(BigInteger.valueOf(value.toLong()))
+        is Long -> InputValue.IntegerValue(BigInteger.valueOf(value))
+        is BigDecimal -> InputValue.DecimalValue(value)
+        is Float -> if (value.isFinite()) InputValue.DecimalValue(BigDecimal(value.toString())) else null
+        is Double -> if (value.isFinite()) InputValue.DecimalValue(BigDecimal(value.toString())) else null
+        else -> null
+    }
+
+    private fun temporalToCoreValue(value: Any): InputValue? = when (value) {
+        is LocalDate -> InputValue.DateValue(value)
+        is LocalTime -> InputValue.TimeValue(value)
+        is LocalDateTime -> InputValue.DateTimeValue(value)
+        is Instant -> InputValue.InstantValue(value)
+        is OffsetDateTime -> InputValue.OffsetDateTimeValue(value)
+        is SqlDate -> InputValue.DateValue(value.toLocalDate())
+        is SqlTime -> InputValue.TimeValue(value.toLocalTime())
+        is SqlTimestamp -> InputValue.DateTimeValue(value.toLocalDateTime())
+        is UtilDate -> InputValue.InstantValue(value.toInstant())
+        else -> null
+    }
+
+    private fun mapToCoreValue(
+        value: Map<*, *>,
+        requirement: InputRequirement?,
+        property: String,
+        alias: InputAlias?,
     ): InputValue? {
-        if (value == null) return InputValue.NullValue
-        return when (value) {
-            is String -> InputValue.Text(value)
-            is Char -> InputValue.Text(value.toString())
-            is Boolean -> InputValue.BooleanValue(value)
-            is BigInteger -> InputValue.IntegerValue(value)
-            is Byte -> InputValue.IntegerValue(BigInteger.valueOf(value.toLong()))
-            is Short -> InputValue.IntegerValue(BigInteger.valueOf(value.toLong()))
-            is Int -> InputValue.IntegerValue(BigInteger.valueOf(value.toLong()))
-            is Long -> InputValue.IntegerValue(BigInteger.valueOf(value))
-            is BigDecimal -> InputValue.DecimalValue(value)
-            is Float -> if (value.isFinite()) {
-                InputValue.DecimalValue(BigDecimal(value.toString()))
-            } else {
-                null
-            }
-            is Double -> if (value.isFinite()) {
-                InputValue.DecimalValue(BigDecimal(value.toString()))
-            } else {
-                null
-            }
-            is LocalDate -> InputValue.DateValue(value)
-            is LocalTime -> InputValue.TimeValue(value)
-            is LocalDateTime -> InputValue.DateTimeValue(value)
-            is Instant -> InputValue.InstantValue(value)
-            is OffsetDateTime -> InputValue.OffsetDateTimeValue(value)
-            is SqlDate -> InputValue.DateValue(value.toLocalDate())
-            is SqlTime -> InputValue.TimeValue(value.toLocalTime())
-            is SqlTimestamp -> InputValue.DateTimeValue(value.toLocalDateTime())
-            is UtilDate -> InputValue.InstantValue(value.toInstant())
-            is UUID -> InputValue.UuidValue(value)
-            is Map<*, *> -> {
-                val entries = linkedMapOf<String, InputValue>()
-                for ((key, item) in value) {
-                    if (key !is String) return null
-                    entries[key] = toCoreValue(item, null, property, null) ?: return null
-                }
-                if (
-                    requirement?.expectedType?.shape == InputShape.OBJECT &&
-                    alias != null &&
-                    property == alias.name
-                ) {
-                    InputValue.ObjectValue(entries)
-                } else {
-                    InputValue.MapValue(entries)
-                }
-            }
-            is List<*> -> {
-                val elements = mutableListOf<InputValue>()
-                for (item in value) {
-                    elements += toCoreValue(item, null, property, null) ?: return null
-                }
-                InputValue.ListValue(elements)
-            }
-            else -> {
-                if (!value.javaClass.isArray) return null
-                val elements = mutableListOf<InputValue>()
-                for (index in 0 until ReflectArray.getLength(value)) {
-                    elements += toCoreValue(ReflectArray.get(value, index), null, property, null) ?: return null
-                }
-                InputValue.ArrayValue(elements)
-            }
+        val entries = linkedMapOf<String, InputValue>()
+        for ((key, item) in value) {
+            if (key !is String) return null
+            entries[key] = toCoreValue(item, null, property, null) ?: return null
         }
+        val isObjectAlias = requirement?.expectedType?.shape == InputShape.OBJECT &&
+            alias != null &&
+            property == alias.name
+        return if (isObjectAlias) InputValue.ObjectValue(entries) else InputValue.MapValue(entries)
+    }
+
+    private fun listToCoreValue(value: List<*>, property: String): InputValue? {
+        val elements = ArrayList<InputValue>(value.size)
+        for (item in value) {
+            elements += toCoreValue(item, null, property, null) ?: return null
+        }
+        return InputValue.ListValue(elements)
+    }
+
+    private fun arrayToCoreValue(value: Any, property: String): InputValue? {
+        if (!value.javaClass.isArray) return null
+        val length = ReflectArray.getLength(value)
+        val elements = ArrayList<InputValue>(length)
+        for (index in 0 until length) {
+            elements += toCoreValue(ReflectArray.get(value, index), null, property, null) ?: return null
+        }
+        return InputValue.ArrayValue(elements)
     }
 
     private fun inputComplexityIsBounded(values: Collection<InputValue>): Boolean {
@@ -223,41 +272,7 @@ internal object MyBatisValueConversion {
             val component = resolveSafeJavaType(JavaTypeIdentity(canonical.removeSuffix("[]"))) ?: return null
             return ReflectArray.newInstance(component, 0).javaClass
         }
-        return when (canonical.substringBefore('<').trim()) {
-            "boolean" -> Boolean::class.javaPrimitiveType
-            "byte" -> Byte::class.javaPrimitiveType
-            "short" -> Short::class.javaPrimitiveType
-            "int" -> Int::class.javaPrimitiveType
-            "long" -> Long::class.javaPrimitiveType
-            "float" -> Float::class.javaPrimitiveType
-            "double" -> Double::class.javaPrimitiveType
-            "char" -> Char::class.javaPrimitiveType
-            "java.lang.Boolean" -> Boolean::class.javaObjectType
-            "java.lang.Byte" -> Byte::class.javaObjectType
-            "java.lang.Short" -> Short::class.javaObjectType
-            "java.lang.Integer" -> Int::class.javaObjectType
-            "java.lang.Long" -> Long::class.javaObjectType
-            "java.lang.Float" -> Float::class.javaObjectType
-            "java.lang.Double" -> Double::class.javaObjectType
-            "java.lang.Character" -> Char::class.javaObjectType
-            "java.lang.String" -> String::class.java
-            "java.math.BigInteger" -> BigInteger::class.java
-            "java.math.BigDecimal" -> BigDecimal::class.java
-            "java.util.UUID" -> UUID::class.java
-            "java.time.LocalDate" -> LocalDate::class.java
-            "java.time.LocalTime" -> LocalTime::class.java
-            "java.time.LocalDateTime" -> LocalDateTime::class.java
-            "java.time.Instant" -> Instant::class.java
-            "java.time.OffsetDateTime" -> OffsetDateTime::class.java
-            "java.sql.Date" -> SqlDate::class.java
-            "java.sql.Time" -> SqlTime::class.java
-            "java.sql.Timestamp" -> SqlTimestamp::class.java
-            "java.util.Date" -> UtilDate::class.java
-            "java.util.List" -> List::class.java
-            "java.util.Collection" -> Collection::class.java
-            "java.util.Map" -> Map::class.java
-            else -> null
-        }
+        return SAFE_JAVA_TYPES[canonical.substringBefore('<').trim()]
     }
 
     internal fun toRuntimeValue(
@@ -266,96 +281,123 @@ internal object MyBatisValueConversion {
         tagDtoObjects: Boolean = false,
     ): RuntimeValueResult {
         if (value is InputValue.NullValue) return RuntimeValueResult.Ready(null)
-        val typeName = declaredType?.value?.trim().orEmpty()
-        val rawTypeName = typeName.substringBefore('<').trim()
-
+        val rawTypeName = declaredType?.value?.trim().orEmpty().substringBefore('<').trim()
         return when (value) {
             InputValue.NullValue -> RuntimeValueResult.Ready(null)
-            is InputValue.Text -> when (rawTypeName) {
-                "java.lang.String", "String" -> RuntimeValueResult.Ready(value.value)
-                "char", "java.lang.Character" ->
-                    if (value.value.length == 1) RuntimeValueResult.Ready(value.value[0]) else typeMismatch()
-                else -> typeMismatch()
-            }
-            is InputValue.RawText -> if (rawTypeName == "java.lang.String" || rawTypeName == "String") {
-                RuntimeValueResult.Ready(value.value)
-            } else {
-                typeMismatch()
-            }
-            is InputValue.BooleanValue -> when (rawTypeName) {
-                "boolean", "java.lang.Boolean" -> RuntimeValueResult.Ready(value.value)
-                else -> typeMismatch()
-            }
+            is InputValue.Text -> textRuntimeValue(value.value, rawTypeName)
+            is InputValue.RawText -> stringOnlyRuntimeValue(value.value, rawTypeName)
+            is InputValue.BooleanValue -> booleanRuntimeValue(value.value, rawTypeName)
             is InputValue.IntegerValue -> integerRuntimeValue(value.value, rawTypeName)
             is InputValue.DecimalValue -> decimalRuntimeValue(value.value, rawTypeName)
-            is InputValue.DateValue -> when (rawTypeName) {
-                "java.time.LocalDate" -> RuntimeValueResult.Ready(value.value)
-                "java.sql.Date" -> try {
-                    val converted = SqlDate.valueOf(value.value)
-                    if (converted.toLocalDate() != value.value) outOfRange() else RuntimeValueResult.Ready(converted)
-                } catch (_: IllegalArgumentException) {
-                    outOfRange()
-                }
-                else -> typeMismatch()
-            }
-            is InputValue.TimeValue -> when (rawTypeName) {
-                "java.time.LocalTime" -> RuntimeValueResult.Ready(value.value)
-                "java.sql.Time" -> try {
-                    val converted = SqlTime.valueOf(value.value)
-                    if (converted.toLocalTime() != value.value) outOfRange() else RuntimeValueResult.Ready(converted)
-                } catch (_: IllegalArgumentException) {
-                    outOfRange()
-                }
-                else -> typeMismatch()
-            }
-            is InputValue.DateTimeValue -> when (rawTypeName) {
-                "java.time.LocalDateTime" -> RuntimeValueResult.Ready(value.value)
-                "java.sql.Timestamp" -> try {
-                    val converted = SqlTimestamp.valueOf(value.value)
-                    if (converted.toLocalDateTime() != value.value) outOfRange() else RuntimeValueResult.Ready(converted)
-                } catch (_: IllegalArgumentException) {
-                    outOfRange()
-                }
-                else -> typeMismatch()
-            }
-            is InputValue.InstantValue -> when (rawTypeName) {
-                "java.time.Instant" -> RuntimeValueResult.Ready(value.value)
-                "java.util.Date" -> try {
-                    val converted = UtilDate.from(value.value)
-                    if (converted.toInstant() != value.value) outOfRange() else RuntimeValueResult.Ready(converted)
-                } catch (_: IllegalArgumentException) {
-                    outOfRange()
-                }
-                else -> typeMismatch()
-            }
-            is InputValue.OffsetDateTimeValue -> when (rawTypeName) {
-                "java.time.OffsetDateTime" -> RuntimeValueResult.Ready(value.value)
-                else -> typeMismatch()
-            }
-            is InputValue.UuidValue -> when (rawTypeName) {
-                "java.util.UUID" -> RuntimeValueResult.Ready(value.value)
-                else -> typeMismatch()
-            }
-            is InputValue.ObjectValue -> {
-                val map = value.entries.mapValuesTo(linkedMapOf()) {
-                    toUntypedRuntimeValue(it.value, tagNestedDtoObjects = tagDtoObjects)
-                }
-                RuntimeValueResult.Ready(
-                    if (tagDtoObjects) AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, map) else map,
-                )
-            }
-            is InputValue.MapValue -> RuntimeValueResult.Ready(
-                value.entries.mapValuesTo(linkedMapOf()) {
-                    toUntypedRuntimeValue(it.value, tagNestedDtoObjects = false)
-                },
-            )
-            is InputValue.ListValue -> RuntimeValueResult.Ready(
-                value.elements.mapTo(ArrayList(value.elements.size)) {
-                    toUntypedRuntimeValue(it, tagNestedDtoObjects = tagDtoObjects)
-                },
-            )
-            is InputValue.ArrayValue -> arrayRuntimeValue(value, rawTypeName, tagDtoObjects)
+            is InputValue.DateValue,
+            is InputValue.TimeValue,
+            is InputValue.DateTimeValue,
+            is InputValue.InstantValue,
+            is InputValue.OffsetDateTimeValue,
+            -> temporalRuntimeValue(value, rawTypeName)
+            is InputValue.UuidValue -> uuidRuntimeValue(value.value, rawTypeName)
+            is InputValue.ObjectValue,
+            is InputValue.MapValue,
+            is InputValue.ListValue,
+            is InputValue.ArrayValue,
+            -> structuredRuntimeValue(value, rawTypeName, tagDtoObjects)
         }
+    }
+
+    private fun textRuntimeValue(text: String, rawTypeName: String): RuntimeValueResult = when (rawTypeName) {
+        JAVA_LANG_STRING, SHORT_STRING -> RuntimeValueResult.Ready(text)
+        "char", "java.lang.Character" -> if (text.length == 1) RuntimeValueResult.Ready(text[0]) else typeMismatch()
+        else -> typeMismatch()
+    }
+
+    private fun stringOnlyRuntimeValue(text: String, rawTypeName: String): RuntimeValueResult =
+        if (rawTypeName == JAVA_LANG_STRING || rawTypeName == SHORT_STRING) {
+            RuntimeValueResult.Ready(text)
+        } else {
+            typeMismatch()
+        }
+
+    private fun booleanRuntimeValue(flag: Boolean, rawTypeName: String): RuntimeValueResult =
+        if (rawTypeName == "boolean" || rawTypeName == "java.lang.Boolean") {
+            RuntimeValueResult.Ready(flag)
+        } else {
+            typeMismatch()
+        }
+
+    private fun uuidRuntimeValue(uuid: UUID, rawTypeName: String): RuntimeValueResult =
+        if (rawTypeName == "java.util.UUID") RuntimeValueResult.Ready(uuid) else typeMismatch()
+
+    private fun temporalRuntimeValue(value: InputValue, rawTypeName: String): RuntimeValueResult = when (value) {
+        is InputValue.DateValue -> dateRuntimeValue(value.value, rawTypeName)
+        is InputValue.TimeValue -> timeRuntimeValue(value.value, rawTypeName)
+        is InputValue.DateTimeValue -> dateTimeRuntimeValue(value.value, rawTypeName)
+        is InputValue.InstantValue -> instantRuntimeValue(value.value, rawTypeName)
+        is InputValue.OffsetDateTimeValue ->
+            if (rawTypeName == "java.time.OffsetDateTime") RuntimeValueResult.Ready(value.value) else typeMismatch()
+        else -> typeMismatch()
+    }
+
+    private fun dateRuntimeValue(date: LocalDate, rawTypeName: String): RuntimeValueResult = when (rawTypeName) {
+        "java.time.LocalDate" -> RuntimeValueResult.Ready(date)
+        "java.sql.Date" -> convertLegacyTemporal({ SqlDate.valueOf(date) }) { it.toLocalDate() == date }
+        else -> typeMismatch()
+    }
+
+    private fun timeRuntimeValue(time: LocalTime, rawTypeName: String): RuntimeValueResult = when (rawTypeName) {
+        "java.time.LocalTime" -> RuntimeValueResult.Ready(time)
+        "java.sql.Time" -> convertLegacyTemporal({ SqlTime.valueOf(time) }) { it.toLocalTime() == time }
+        else -> typeMismatch()
+    }
+
+    private fun dateTimeRuntimeValue(dateTime: LocalDateTime, rawTypeName: String): RuntimeValueResult =
+        when (rawTypeName) {
+            "java.time.LocalDateTime" -> RuntimeValueResult.Ready(dateTime)
+            "java.sql.Timestamp" ->
+                convertLegacyTemporal({ SqlTimestamp.valueOf(dateTime) }) { it.toLocalDateTime() == dateTime }
+            else -> typeMismatch()
+        }
+
+    private fun instantRuntimeValue(instant: Instant, rawTypeName: String): RuntimeValueResult = when (rawTypeName) {
+        "java.time.Instant" -> RuntimeValueResult.Ready(instant)
+        "java.util.Date" -> convertLegacyTemporal({ UtilDate.from(instant) }) { it.toInstant() == instant }
+        else -> typeMismatch()
+    }
+
+    private inline fun <T> convertLegacyTemporal(
+        convert: () -> T,
+        roundTrips: (T) -> Boolean,
+    ): RuntimeValueResult = try {
+        val converted = convert()
+        if (roundTrips(converted)) RuntimeValueResult.Ready(converted) else outOfRange()
+    } catch (_: IllegalArgumentException) {
+        outOfRange()
+    }
+
+    private fun structuredRuntimeValue(
+        value: InputValue,
+        rawTypeName: String,
+        tagDtoObjects: Boolean,
+    ): RuntimeValueResult = when (value) {
+        is InputValue.ObjectValue -> {
+            val map = value.entries.mapValuesTo(linkedMapOf()) {
+                toUntypedRuntimeValue(it.value, tagNestedDtoObjects = tagDtoObjects)
+            }
+            RuntimeValueResult.Ready(
+                if (tagDtoObjects) AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, map) else map,
+            )
+        }
+        is InputValue.MapValue -> RuntimeValueResult.Ready(
+            value.entries.mapValuesTo(linkedMapOf()) {
+                toUntypedRuntimeValue(it.value, tagNestedDtoObjects = false)
+            },
+        )
+        is InputValue.ListValue -> RuntimeValueResult.Ready(
+            value.elements.mapTo(ArrayList(value.elements.size)) {
+                toUntypedRuntimeValue(it, tagNestedDtoObjects = tagDtoObjects)
+            },
+        )
+        is InputValue.ArrayValue -> arrayRuntimeValue(value, rawTypeName, tagDtoObjects)
+        else -> typeMismatch()
     }
 
     private fun toTypedStructuredRuntimeValue(
@@ -384,7 +426,7 @@ internal object MyBatisValueConversion {
                 } else {
                     val canonicalType = JavaTypeIdentity(descriptor.name)
                     if (
-                        descriptor.name in setOf("java.util.List", "java.util.Collection", "java.util.Map") ||
+                        descriptor.name in setOf(JAVA_UTIL_LIST, JAVA_UTIL_COLLECTION, JAVA_UTIL_MAP) ||
                         resolveSafeJavaType(canonicalType) == null
                     ) {
                         unsupportedValue()
@@ -394,7 +436,7 @@ internal object MyBatisValueConversion {
                 }
             }
             is DeclaredType.Parameterized -> when (descriptor.rawType) {
-                "java.util.List", "java.util.Collection" -> {
+                JAVA_UTIL_LIST, JAVA_UTIL_COLLECTION -> {
                     if (descriptor.arguments.size != 1 || value !is InputValue.ListValue) {
                         typeMismatch()
                     } else {
@@ -408,12 +450,12 @@ internal object MyBatisValueConversion {
                         RuntimeValueResult.Ready(converted)
                     }
                 }
-                "java.util.Map" -> {
+                JAVA_UTIL_MAP -> {
                     if (
                         descriptor.arguments.size != 2 ||
                         descriptor.arguments.first() !is DeclaredType.Simple ||
                         (descriptor.arguments.first() as DeclaredType.Simple).name !in
-                        setOf("java.lang.String", "String") ||
+                        setOf(JAVA_LANG_STRING, SHORT_STRING) ||
                         value !is InputValue.MapValue
                     ) {
                         typeMismatch()

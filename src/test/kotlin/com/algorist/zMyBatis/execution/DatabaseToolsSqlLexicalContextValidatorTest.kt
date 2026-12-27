@@ -45,13 +45,13 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
 
         // Reject bind markers inside strings, E-strings, dollar-quoted strings, identifiers, comments
         val rejectedCases = listOf(
-            "SELECT '?'",
+            SQL_SELECT_QUOTED_Q,
             "SELECT E'\\'' || E'?'",
             "SELECT \$\$?\$\$",
             "SELECT \$tag\$?\$tag\$",
-            "SELECT \"?\"",
-            "SELECT 1 -- ?",
-            "SELECT 1 /* ? */",
+            SQL_SELECT_DOUBLE_QUOTED_Q,
+            SQL_SELECT_LINE_COMMENT_Q,
+            SQL_SELECT_BLOCK_COMMENT_Q,
             "SELECT 1 /* outer /* ? */ still comment */",
             "SELECT 'unclosed string ?",
         )
@@ -80,12 +80,12 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
 
         // Reject offsets inside strings/identifiers/comments
         listOf(
-            "SELECT '?'",
-            "SELECT \"?\"",
-            "SELECT `?`",
+            SQL_SELECT_QUOTED_Q,
+            SQL_SELECT_DOUBLE_QUOTED_Q,
+            SQL_SELECT_BACKTICK_Q,
             "SELECT 1 # ?",
-            "SELECT 1 -- ?",
-            "SELECT 1 /* ? */",
+            SQL_SELECT_LINE_COMMENT_Q,
+            SQL_SELECT_BLOCK_COMMENT_Q,
         ).forEach { sql ->
             assertEquals(
                 "MySQL must reject non-executable offset in: $sql",
@@ -118,7 +118,7 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
 
         val validSql = "SELECT q'[?]', q'{?}', nq'<?>', \"?\", ? FROM dual -- ?\n/* ? */"
-        val bindOffset = validSql.indexOf("\", ? FROM") + 3
+        val bindOffset = validSql.indexOf(BIND_AFTER_QUOTED_IDENT) + 3
         assertEquals(
             SqlLexicalContextValidationResult.VALID,
             validator.validateBindMarkerOffsets(validSql, SqlDialect.ORACLE, listOf(bindOffset)),
@@ -144,19 +144,19 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
 
         val validSql = "SELECT [col?], N'?', \"?\", ? FROM [orders] /* /* ? */ */ -- ?"
-        val bindOffset = validSql.indexOf("\", ? FROM") + 3
+        val bindOffset = validSql.indexOf(BIND_AFTER_QUOTED_IDENT) + 3
         assertEquals(
             SqlLexicalContextValidationResult.VALID,
             validator.validateBindMarkerOffsets(validSql, SqlDialect.MSSQL, listOf(bindOffset)),
         )
 
         listOf(
-            "SELECT '?'",
+            SQL_SELECT_QUOTED_Q,
             "SELECT N'?'",
             "SELECT [?]",
-            "SELECT \"?\"",
+            SQL_SELECT_DOUBLE_QUOTED_Q,
             "SELECT 1 /* outer /* ? */ */",
-            "SELECT 1 -- ?",
+            SQL_SELECT_LINE_COMMENT_Q,
         ).forEach { sql ->
             assertEquals(
                 "MSSQL must reject non-executable offset in: $sql",
@@ -170,19 +170,19 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
 
         val validSql = "SELECT \$\$?\$\$, `?`, \"?\", ? FROM t // ?\n-- ?\n/* /* ? */ */"
-        val bindOffset = validSql.indexOf("\", ? FROM") + 3
+        val bindOffset = validSql.indexOf(BIND_AFTER_QUOTED_IDENT) + 3
         assertEquals(
             SqlLexicalContextValidationResult.VALID,
             validator.validateBindMarkerOffsets(validSql, SqlDialect.H2, listOf(bindOffset)),
         )
 
         listOf(
-            "SELECT '?'",
+            SQL_SELECT_QUOTED_Q,
             "SELECT \$\$?\$\$",
-            "SELECT `?`",
-            "SELECT \"?\"",
+            SQL_SELECT_BACKTICK_Q,
+            SQL_SELECT_DOUBLE_QUOTED_Q,
             "SELECT 1 // ?",
-            "SELECT 1 -- ?",
+            SQL_SELECT_LINE_COMMENT_Q,
             "SELECT 1 /* outer /* ? */ */",
         ).forEach { sql ->
             assertEquals(
@@ -204,19 +204,19 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
 
         val validSql = "SELECT '?', X'0102', [col?], `?`, \"?\", ? FROM t -- ?\n/* ? */"
-        val bindOffset = validSql.indexOf("\", ? FROM") + 3
+        val bindOffset = validSql.indexOf(BIND_AFTER_QUOTED_IDENT) + 3
         assertEquals(
             SqlLexicalContextValidationResult.VALID,
             validator.validateBindMarkerOffsets(validSql, SqlDialect.SQLITE, listOf(bindOffset)),
         )
 
         listOf(
-            "SELECT '?'",
+            SQL_SELECT_QUOTED_Q,
             "SELECT [?]",
-            "SELECT `?`",
-            "SELECT \"?\"",
-            "SELECT 1 -- ?",
-            "SELECT 1 /* ? */",
+            SQL_SELECT_BACKTICK_Q,
+            SQL_SELECT_DOUBLE_QUOTED_Q,
+            SQL_SELECT_LINE_COMMENT_Q,
+            SQL_SELECT_BLOCK_COMMENT_Q,
         ).forEach { sql ->
             assertEquals(
                 "SQLite must reject non-executable offset in: $sql",
@@ -235,5 +235,14 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
             SqlLexicalContextValidationResult.VALID,
             validator.validateBindMarkerOffsets("SELECT 1", SqlDialect.ANSI, emptyList()),
         )
+    }
+
+    private companion object {
+        private const val SQL_SELECT_QUOTED_Q = "SELECT '?'"
+        private const val SQL_SELECT_DOUBLE_QUOTED_Q = "SELECT \"?\""
+        private const val SQL_SELECT_LINE_COMMENT_Q = "SELECT 1 -- ?"
+        private const val SQL_SELECT_BLOCK_COMMENT_Q = "SELECT 1 /* ? */"
+        private const val SQL_SELECT_BACKTICK_Q = "SELECT `?`"
+        private const val BIND_AFTER_QUOTED_IDENT = "\", ? FROM"
     }
 }

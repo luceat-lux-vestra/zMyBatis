@@ -43,6 +43,7 @@ import org.xml.sax.InputSource
  */
 object MyBatisInvocationContractFactory {
     private const val XML_PARAMETER_OBJECT_ID = "xml-parameter-object"
+    private const val ALIAS_COLLECTION = "collection"
     private const val CONTRACT_PROJECTION_FAILED = "invocation-contract-projection-failed"
     private const val SPECIAL_ROW_BOUNDS = "org.apache.ibatis.session.RowBounds"
     private const val SPECIAL_RESULT_HANDLER = "org.apache.ibatis.session.ResultHandler"
@@ -259,11 +260,11 @@ object MyBatisInvocationContractFactory {
                 parameter.typeIdentity.value.trim().endsWith("[]") ->
                     aliases["array"] = InputAliasKind.ARRAY
                 rawType == "java.util.List" -> {
-                    aliases["collection"] = InputAliasKind.COLLECTION
+                    aliases[ALIAS_COLLECTION] = InputAliasKind.COLLECTION
                     aliases["list"] = InputAliasKind.LIST
                 }
                 rawType == "java.util.Collection" ->
-                    aliases["collection"] = InputAliasKind.COLLECTION
+                    aliases[ALIAS_COLLECTION] = InputAliasKind.COLLECTION
             }
             if (aliases.isNotEmpty()) {
                 parameter.sourceName?.let { aliases.putIfAbsent(it, InputAliasKind.SOURCE_PARAMETER_NAME) }
@@ -521,7 +522,7 @@ object MyBatisInvocationContractFactory {
                     }
 
                     when (node.tagName) {
-                        "if", "when" -> node.getAttribute("test").trim()
+                        "if", "when" -> substitute(node.getAttribute("test"), variables).trim()
                             .takeIf(String::isNotEmpty)
                             ?.let { expression ->
                                 scan.requiresCallerObject = true
@@ -531,13 +532,13 @@ object MyBatisInvocationContractFactory {
                                 )
                             }
                         "foreach" -> {
-                            node.getAttribute("item").trim()
+                            substitute(node.getAttribute("item"), variables).trim()
                                 .takeIf(String::isNotEmpty)
                                 ?.let(scan.internalNames::add)
-                            node.getAttribute("index").trim()
+                            substitute(node.getAttribute("index"), variables).trim()
                                 .takeIf(String::isNotEmpty)
                                 ?.let(scan.internalNames::add)
-                            node.getAttribute("collection").trim()
+                            substitute(node.getAttribute(ALIAS_COLLECTION), variables).trim()
                                 .takeIf(String::isNotEmpty)
                                 ?.let { expression ->
                                     scan.requiresCallerObject = true
@@ -548,10 +549,10 @@ object MyBatisInvocationContractFactory {
                                 }
                         }
                         "bind" -> {
-                            node.getAttribute("name").trim()
+                            substitute(node.getAttribute("name"), variables).trim()
                                 .takeIf(String::isNotEmpty)
                                 ?.let(scan.internalNames::add)
-                            node.getAttribute("value").trim()
+                            substitute(node.getAttribute("value"), variables).trim()
                                 .takeIf(String::isNotEmpty)
                                 ?.takeUnless(::isSelfContainedBindLiteral)
                                 ?.let { expression ->
@@ -567,19 +568,18 @@ object MyBatisInvocationContractFactory {
                     val attributes = node.attributes
                     for (index in 0 until attributes.length) {
                         val attribute = attributes.item(index)
-                        inspectText(attribute.nodeValue.orEmpty(), variables, scan, source)
+                        inspectText(substitute(attribute.nodeValue.orEmpty(), variables), scan, source)
                     }
                     node.childNodes.forEachNode { child ->
                         inspectNode(child, variables, fragments, fragmentStack, source, scan)
                     }
                 }
-                else -> inspectText(node.nodeValue.orEmpty(), variables, scan, source)
+                else -> inspectText(substitute(node.nodeValue.orEmpty(), variables), scan, source)
             }
         }
 
         private fun inspectText(
             text: String,
-            variables: Map<String, String>,
             scan: ScanState,
             source: SourceEvidence,
         ) {
@@ -588,7 +588,6 @@ object MyBatisInvocationContractFactory {
                 val root = expression.substringBefore('.').substringBefore('[').trim()
                 if (
                     expression.isEmpty() ||
-                    expression in variables ||
                     root in scan.internalNames
                 ) {
                     return@forEach
@@ -605,7 +604,6 @@ object MyBatisInvocationContractFactory {
                 val root = expression.substringBefore('.').substringBefore('[').trim()
                 if (
                     expression.isEmpty() ||
-                    expression in variables ||
                     root in scan.internalNames
                 ) {
                     return@forEach

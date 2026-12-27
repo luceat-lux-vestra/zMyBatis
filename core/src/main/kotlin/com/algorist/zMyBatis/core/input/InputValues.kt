@@ -168,80 +168,11 @@ class InputEnvironment private constructor(
             }
 
             val failures = mutableListOf<InputEnvironmentFailure>()
-            val grouped = providedInputs.groupBy { it.requirementId }
-            grouped.filterValues { it.size > 1 }.keys.forEach { id ->
-                failures += InputEnvironmentFailure(InputEnvironmentFailureKind.DUPLICATE_INPUT, id)
-            }
-
-            val uniqueInputs = LinkedHashMap<InputRequirementId, ProvidedInput>()
-            providedInputs.forEach { input ->
-                if (input.requirementId !in uniqueInputs) {
-                    uniqueInputs[input.requirementId] = input
-                }
-            }
-
+            val uniqueInputs = collectUniqueInputs(providedInputs, failures)
             uniqueInputs.forEach { (id, provided) ->
-                val requirement = contract.requirement(id)
-                if (requirement == null) {
-                    failures += InputEnvironmentFailure(InputEnvironmentFailureKind.UNKNOWN_REQUIREMENT, id)
-                    return@forEach
-                }
-
-                if (provided.origin == ExecutionInputOrigin.RUNTIME_OBSERVED) {
-                    failures += InputEnvironmentFailure(
-                        InputEnvironmentFailureKind.KIND_MISMATCH,
-                        id,
-                    )
-                    return@forEach
-                }
-
-                val kindMatches = when (requirement.kind) {
-                    InputKind.RAW_INTERPOLATION -> provided.value is InputValue.RawText
-                    InputKind.BOUND -> provided.value !is InputValue.RawText
-                }
-                if (!kindMatches) {
-                    failures += InputEnvironmentFailure(InputEnvironmentFailureKind.KIND_MISMATCH, id)
-                }
-
-                if (requirement.kind == InputKind.RAW_INTERPOLATION &&
-                    provided.origin == ExecutionInputOrigin.USER_ACCEPTED_RETAINED
-                ) {
-                    failures += InputEnvironmentFailure(
-                        InputEnvironmentFailureKind.RAW_RETAINED_INPUT_FORBIDDEN,
-                        id,
-                    )
-                }
-
-                if (provided.value is InputValue.NullValue) {
-                    if (requirement.expectedType.nullability != InputNullability.NULLABLE) {
-                        failures += InputEnvironmentFailure(InputEnvironmentFailureKind.NULL_NOT_ALLOWED, id)
-                    }
-                    return@forEach
-                }
-
-                if (!kindMatches) {
-                    return@forEach
-                }
-
-                if (!matchesShape(provided.value, requirement.expectedType.shape)) {
-                    failures += InputEnvironmentFailure(InputEnvironmentFailureKind.SHAPE_MISMATCH, id)
-                    return@forEach
-                }
-
-                if (!matchesExpectedType(provided.value, requirement.expectedType)) {
-                    failures += InputEnvironmentFailure(InputEnvironmentFailureKind.TYPE_MISMATCH, id)
-                }
+                validateProvidedInput(id, provided, contract, failures)
             }
-
-            contract.requirements
-                .filter { it.requiredness == InputRequiredness.REQUIRED }
-                .filterNot { it.id in uniqueInputs }
-                .forEach { requirement ->
-                    failures += InputEnvironmentFailure(
-                        InputEnvironmentFailureKind.MISSING_REQUIRED_INPUT,
-                        requirement.id,
-                    )
-                }
+            collectMissingRequiredFailures(contract, uniqueInputs, failures)
 
             if (failures.isNotEmpty()) {
                 return InputEnvironmentResult.Failure(failures.toList())
@@ -255,6 +186,98 @@ class InputEnvironment private constructor(
                     uniqueInputs,
                 ),
             )
+        }
+
+        private fun collectUniqueInputs(
+            providedInputs: List<ProvidedInput>,
+            failures: MutableList<InputEnvironmentFailure>,
+        ): LinkedHashMap<InputRequirementId, ProvidedInput> {
+            providedInputs.groupBy { it.requirementId }
+                .filterValues { it.size > 1 }
+                .keys
+                .forEach { id ->
+                    failures += InputEnvironmentFailure(InputEnvironmentFailureKind.DUPLICATE_INPUT, id)
+                }
+
+            val uniqueInputs = LinkedHashMap<InputRequirementId, ProvidedInput>()
+            providedInputs.forEach { input ->
+                if (input.requirementId !in uniqueInputs) {
+                    uniqueInputs[input.requirementId] = input
+                }
+            }
+            return uniqueInputs
+        }
+
+        private fun validateProvidedInput(
+            id: InputRequirementId,
+            provided: ProvidedInput,
+            contract: ParameterContract,
+            failures: MutableList<InputEnvironmentFailure>,
+        ) {
+            val requirement = contract.requirement(id)
+            if (requirement == null) {
+                failures += InputEnvironmentFailure(InputEnvironmentFailureKind.UNKNOWN_REQUIREMENT, id)
+                return
+            }
+            if (provided.origin == ExecutionInputOrigin.RUNTIME_OBSERVED) {
+                failures += InputEnvironmentFailure(InputEnvironmentFailureKind.KIND_MISMATCH, id)
+                return
+            }
+            val kindMatches = matchesInputKind(requirement.kind, provided.value)
+            if (!kindMatches) {
+                failures += InputEnvironmentFailure(InputEnvironmentFailureKind.KIND_MISMATCH, id)
+            }
+            if (isForbiddenRetainedRaw(requirement.kind, provided.origin)) {
+                failures += InputEnvironmentFailure(
+                    InputEnvironmentFailureKind.RAW_RETAINED_INPUT_FORBIDDEN,
+                    id,
+                )
+            }
+            if (provided.value is InputValue.NullValue) {
+                if (requirement.expectedType.nullability != InputNullability.NULLABLE) {
+                    failures += InputEnvironmentFailure(InputEnvironmentFailureKind.NULL_NOT_ALLOWED, id)
+                }
+                return
+            }
+            if (!kindMatches) return
+            validateNonNullValueShapeAndType(id, provided.value, requirement.expectedType, failures)
+        }
+
+        private fun matchesInputKind(kind: InputKind, value: InputValue): Boolean = when (kind) {
+            InputKind.RAW_INTERPOLATION -> value is InputValue.RawText
+            InputKind.BOUND -> value !is InputValue.RawText
+        }
+
+        private fun isForbiddenRetainedRaw(kind: InputKind, origin: ExecutionInputOrigin): Boolean =
+            kind == InputKind.RAW_INTERPOLATION && origin == ExecutionInputOrigin.USER_ACCEPTED_RETAINED
+
+        private fun validateNonNullValueShapeAndType(
+            id: InputRequirementId,
+            value: InputValue,
+            expectedType: ExpectedInputType,
+            failures: MutableList<InputEnvironmentFailure>,
+        ) {
+            if (!matchesShape(value, expectedType.shape)) {
+                failures += InputEnvironmentFailure(InputEnvironmentFailureKind.SHAPE_MISMATCH, id)
+            } else if (!matchesExpectedType(value, expectedType)) {
+                failures += InputEnvironmentFailure(InputEnvironmentFailureKind.TYPE_MISMATCH, id)
+            }
+        }
+
+        private fun collectMissingRequiredFailures(
+            contract: ParameterContract,
+            uniqueInputs: Map<InputRequirementId, ProvidedInput>,
+            failures: MutableList<InputEnvironmentFailure>,
+        ) {
+            contract.requirements
+                .filter { it.requiredness == InputRequiredness.REQUIRED }
+                .filterNot { it.id in uniqueInputs }
+                .forEach { requirement ->
+                    failures += InputEnvironmentFailure(
+                        InputEnvironmentFailureKind.MISSING_REQUIRED_INPUT,
+                        requirement.id,
+                    )
+                }
         }
 
         private fun matchesShape(value: InputValue, shape: InputShape): Boolean = when (shape) {
