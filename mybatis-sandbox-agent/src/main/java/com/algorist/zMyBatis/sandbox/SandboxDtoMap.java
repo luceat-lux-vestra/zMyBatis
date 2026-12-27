@@ -56,7 +56,11 @@ final class SandboxDtoMap extends LinkedHashMap<String, Object> {
 
     @Override
     public int hashCode() {
-        return System.identityHashCode(this);
+        // Application DTO classes are not loaded in the sandbox, so whether two distinct DTO
+        // instances use identity or value-based hashCode()/equals() is unproven. Fail closed when
+        // a DTO is hashed (e.g. as an OGNL map key in #{left: 1, right: 2}) instead of assigning
+        // identity hashes that bypass equals() and diverge from stock MyBatis map deduplication.
+        throw new DtoEqualityUnsupportedException();
     }
 
     static final class DtoRawInterpolationUnsupportedException extends RuntimeException {

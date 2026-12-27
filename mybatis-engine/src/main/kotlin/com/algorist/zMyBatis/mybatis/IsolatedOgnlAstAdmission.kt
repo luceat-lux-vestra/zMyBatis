@@ -321,7 +321,7 @@ internal object IsolatedOgnlAstAdmission {
             if (customToStringState.hasEnums && nodeType in stringCoercionNodeTypes && count >= 1) {
                 val coercesCustomEnum = (0 until count).any { idx ->
                     evaluateEnumValue(StaticOgnlAstParser.child(node, idx), customToStringState, depth = 1)
-                        .mayEvaluateToEnum
+                        .hasAnyEnumTaint(customToStringState)
                 }
                 if (coercesCustomEnum) {
                     return Result.Unsupported("$ENUM_STRING_COERCION_NODE_PREFIX$nodeType]")

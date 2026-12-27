@@ -635,12 +635,15 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue(rawRes is PreparationResult.Failed)
         assertEquals("mybatis-enum-raw-to-string-unsupported", (rawRes as PreparationResult.Failed).failure.code)
 
-        // Non-raw OGNL string coercion ('prefix_' + status) on a custom-toString() enum must fail closed
-        // (direct, via alias, via map entry, and via foreach) because enum-name transport diverges from toString()
+        // Non-raw OGNL string coercion ('prefix_' + status / collection / map / _parameter) on a
+        // custom-toString() enum must fail closed because enum-name transport diverges from toString()
         listOf(
             """<select id="find"><bind name="label" value="'prefix_' + status"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="s" value="status"/><bind name="label" value="'prefix_' + s"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="m" value="#{'k': status}"/><bind name="label" value="'prefix_' + m.k"/>SELECT 1 <if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="statuses" value="{status}"/><bind name="label" value="'prefix_' + statuses"/>SELECT 1 <if test="label == 'prefix_[orders_open]'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="m" value="#{'k': status}"/><bind name="label" value="'prefix_' + m"/>SELECT 1 <if test="label == 'prefix_{k=orders_open}'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="label" value="'prefix_' + _parameter"/>SELECT 1 <if test="label == 'prefix_{status=orders_open}'">WHERE 1 = 1</if></select>""",
             """<select id="find">SELECT 1 <foreach collection="{status}" item="s"><bind name="label" value="'prefix_' + s"/><if test="label == 'prefix_orders_open'">WHERE 1 = 1</if></foreach></select>""",
         ).forEach { body ->
             val src = xmlSource(body = body, parameters = listOf(customEnumParam))
@@ -656,7 +659,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             assertEquals("mybatis-enum-string-coercion-unsupported", res.failure.code)
         }
 
-        // Default-toString() enum string concatenation remains supported
+        // Default-toString() enum string concatenation (direct and inside collections) remains supported
         val defaultEnumParam = JavaMethodParameterMetadata(
             index = 0,
             sourceName = "status",
@@ -665,7 +668,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             enumMetadata = JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = false),
         )
         val defaultConcatSrc = xmlSource(
-            body = """<select id="find"><bind name="label" value="'prefix_' + status"/>SELECT 1 <if test="label == 'prefix_OPEN'">WHERE status = #{status}</if></select>""",
+            body = """<select id="find"><bind name="label" value="'prefix_' + status"/><bind name="statuses" value="{status}"/><bind name="listLabel" value="'prefix_' + statuses"/>SELECT 1 <if test="label == 'prefix_OPEN' and listLabel == 'prefix_[OPEN]'">WHERE status = #{status}</if></select>""",
             parameters = listOf(defaultEnumParam),
         )
         val defaultConcatContract = MyBatisInvocationContractFactory.build(defaultConcatSrc)
@@ -923,11 +926,13 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (trimScopeRes as PreparationResult.Failed).failure.kind)
         assertEquals("xml-preparation-raw-input-unsupported", trimScopeRes.failure.code)
 
-        // 4. Unproven equality/inequality between distinct DTOs fails closed, while same-reference alias
-        //    and null comparisons remain admitted
+        // 4. Unproven equality/inequality and hashing (DTO map keys) fail closed, while same-reference
+        //    alias, null comparisons, and DTOs as map values remain admitted
         listOf(
             """<select id="find">SELECT 1 <if test="left != right">WHERE id = #{left.id}</if></select>""",
             """<select id="find">SELECT 1 <if test="left == right">WHERE id = #{left.id}</if></select>""",
+            """<select id="find"><bind name="items" value="#{left: 1, right: 2}"/>SELECT 1 <if test="items.size == 2">WHERE id = #{left.id}</if></select>""",
+            """<select id="find"><bind name="items" value="#{{left}: 1}"/>SELECT 1 <if test="items.size == 1">WHERE id = #{left.id}</if></select>""",
         ).forEach { body ->
             val dtoEqSrc = xmlSource(
                 body = body,
@@ -955,7 +960,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         }
 
         val dtoSelfAndNullSrc = xmlSource(
-            body = """<select id="find">SELECT 1 <if test="left != null and left == param1">WHERE id = #{left.id}</if></select>""",
+            body = """<select id="find"><bind name="byKey" value="#{'k': left}"/>SELECT 1 <if test="left != null and left == param1 and byKey['k'].id == 1">WHERE id = #{left.id}</if></select>""",
             parameters = listOf(parameter(0, "left", "com.acme.ItemDto", "left")),
         )
         val dtoSelfContract = MyBatisInvocationContractFactory.build(dtoSelfAndNullSrc)
