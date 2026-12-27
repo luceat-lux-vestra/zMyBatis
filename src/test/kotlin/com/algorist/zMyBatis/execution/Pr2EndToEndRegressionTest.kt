@@ -677,6 +677,12 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find"><bind name="statuses" value="{left, right}"/><bind name="aliasStatuses" value="statuses"/>SELECT 1 <foreach collection="aliasStatuses" item="a"><if test="a > right">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="statuses" value="{left, right}"/>SELECT 1 <if test="statuses[0] > right">WHERE 1 = 1</if></select>""",
             """<select id="find"><if test="limit > 5"><bind name="statuses" value="{left, right}"/></if>SELECT 1 <foreach collection="statuses" item="a"><if test="a > right">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <if test="statuses.first > statuses.second">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="statuses" value="#{'size': left}"/>SELECT 1 <if test="statuses['size'] > right">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="nested" value="#{'inner': #{'x': left}}"/>SELECT 1 <if test="nested.inner.x > right">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <foreach collection="statuses.values" item="v"><if test="v > right">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="matrix" value="{{left, right}}"/>SELECT 1 <foreach collection="matrix" item="row"><foreach collection="row" item="cell"><if test="cell > right">AND 1 = 1</if></foreach></foreach></select>""",
+            """<select id="find">SELECT 1 <if test="(left || right) > 'ALPHA'">WHERE 1 = 1</if></select>""",
         ).forEach { body ->
             val src = xmlSource(body = body, parameters = listOf(leftEnum, rightEnum, limitParam))
             val contract = MyBatisInvocationContractFactory.build(src)
@@ -695,17 +701,18 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             assertEquals("mybatis-enum-relational-comparison-unsupported", res.failure.code)
         }
 
-        // Unconditional non-enum <bind> shadowing (scalar and collection) and non-enum param-map property
-        // lookups remain allowed
+        // Unconditional non-enum <bind> shadowing (scalar and collection), non-enum param-map property
+        // lookups, and collection metadata (.size) on enum-bearing maps remain allowed
         val shadowedSrc = xmlSource(
             body = """
                 <select id="find">
                     <bind name="left" value="'ZEBRA'"/>
                     <bind name="args" value="_parameter"/>
+                    <bind name="enumMap" value="#{'first': right}"/>
                     <bind name="statuses" value="{right}"/>
                     <bind name="statuses" value="{'ZEBRA', 'ALPHA'}"/>
                     SELECT 1
-                    <if test="left > 'ALPHA' and args['limit'] > 5">
+                    <if test="left > 'ALPHA' and args['limit'] > 5 and enumMap.size > 0">
                         <foreach collection="statuses" item="s">
                             <if test="s > 'BETA'">WHERE status = #{right}</if>
                         </foreach>

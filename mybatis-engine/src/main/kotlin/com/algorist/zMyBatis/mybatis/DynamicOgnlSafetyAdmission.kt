@@ -475,7 +475,7 @@ internal object DynamicOgnlSafetyAdmission {
                                 name = name,
                                 mayEvaluateToEnum = classification.mayEvaluateToEnum,
                                 mayEvaluateToParamMap = classification.mayEvaluateToParamMap,
-                                mayYieldEnumElements = classification.mayYieldEnumElements,
+                                mayBeEnumContainer = classification.mayBeEnumContainer,
                             ),
                         )
                     }
@@ -574,11 +574,7 @@ internal object DynamicOgnlSafetyAdmission {
                 val classification = if (collection.isNotBlank()) {
                     IsolatedOgnlAstAdmission.classifyEnumExpression(collection, state)
                 } else {
-                    IsolatedOgnlAstAdmission.EnumExpressionClassification(
-                        mayEvaluateToEnum = false,
-                        mayEvaluateToParamMap = false,
-                        mayYieldEnumElements = false,
-                    )
+                    IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE
                 }
                 var iterState = state
                 val indexName = element.getAttribute("index").trim()
@@ -587,14 +583,16 @@ internal object DynamicOgnlSafetyAdmission {
                         name = indexName,
                         mayEvaluateToEnum = false,
                         mayEvaluateToParamMap = false,
+                        mayBeEnumContainer = false,
                     )
                 }
                 val itemName = element.getAttribute("item").trim()
                 if (itemName.isNotEmpty()) {
                     iterState = iterState.withBinding(
                         name = itemName,
-                        mayEvaluateToEnum = classification.mayYieldEnumElements,
+                        mayEvaluateToEnum = classification.mayYieldEnumElements(state),
                         mayEvaluateToParamMap = false,
+                        mayBeEnumContainer = classification.mayBeEnumContainer,
                     )
                 }
                 when (
