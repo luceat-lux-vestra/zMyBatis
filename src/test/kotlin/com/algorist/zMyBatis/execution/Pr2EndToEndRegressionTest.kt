@@ -683,6 +683,9 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <foreach collection="statuses.values" item="v"><if test="v > right">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="matrix" value="{{left, right}}"/>SELECT 1 <foreach collection="matrix" item="row"><foreach collection="row" item="cell"><if test="cell > right">AND 1 = 1</if></foreach></foreach></select>""",
             """<select id="find">SELECT 1 <if test="(left || right) > 'ALPHA'">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="['left'] > ['right']">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="['_parameter'].left > right">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <if test="['args']['left'] > right">WHERE 1 = 1</if></select>""",
         ).forEach { body ->
             val src = xmlSource(body = body, parameters = listOf(leftEnum, rightEnum, limitParam))
             val contract = MyBatisInvocationContractFactory.build(src)
@@ -709,6 +712,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find"><bind name="byStatus" value="#{left: 1}"/>SELECT 1 <foreach collection="byStatus.keySet" item="k"><if test="k > right">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="nestedMaps" value="{#{left: 1}}"/>SELECT 1 <foreach collection="nestedMaps" index="i" item="m"><foreach collection="m" index="k" item="v"><if test="k > right">AND 1 = 1</if></foreach></foreach></select>""",
             """<select id="find"><bind name="byStatus" value="#{right: 2}"/>SELECT 1 <if test="byStatus['ZEBRA'] > 1">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="byStatus" value="#{['right']: 2}"/>SELECT 1 <if test="byStatus['ZEBRA'] > 1">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="args" value="_parameter"/><bind name="byStatus" value="#{['args']['right']: 2}"/>SELECT 1 <if test="byStatus['ZEBRA'] > 1">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="byStatus" value="#{left: 1, 'ALPHA': 2}"/>SELECT 1 <if test="byStatus.size == 2">WHERE 1 = 1</if></select>""",
         ).forEach { body ->
             val src = xmlSource(body = body, parameters = listOf(leftEnum, rightEnum, limitParam))
@@ -741,7 +746,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     <bind name="statuses" value="{right}"/>
                     <bind name="statuses" value="{'ZEBRA', 'ALPHA'}"/>
                     SELECT 1
-                    <if test="left > 'ALPHA' and args['limit'] > 5 and enumMap.size > 0 and scoreByName['ZEBRA'] > 1">
+                    <if test="left > 'ALPHA' and ['left'] > 'ALPHA' and ['args']['limit'] > 5 and ['enumMap'].size > 0 and scoreByName['ZEBRA'] > 1">
                         <foreach collection="enumList" index="idx" item="unused">
                             <if test="idx >= 0">
                                 <foreach collection="scoreByName" index="label" item="cnt">

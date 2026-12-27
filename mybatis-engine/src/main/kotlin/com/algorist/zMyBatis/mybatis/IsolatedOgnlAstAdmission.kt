@@ -315,17 +315,16 @@ internal object IsolatedOgnlAstAdmission {
         if (depth > StaticOgnlAstParser.MAX_AST_DEPTH) return EnumExpressionClassification.TOP
         return when (node.javaClass.simpleName) {
             "ASTProperty" -> {
-                if (StaticOgnlAstParser.isIndexedAccess(node) || StaticOgnlAstParser.childCount(node) != 1) {
-                    EnumExpressionClassification.NONE
-                } else {
-                    val name = constantStringChild(node) ?: return EnumExpressionClassification.NONE
-                    EnumExpressionClassification(
-                        mayEvaluateToEnum = name in state.enumIdentifiers ||
-                            (state.singleDirectEnum && name != "_databaseId" && name !in state.nonEnumBindNames),
-                        mayEvaluateToParamMap = name in state.paramMapAliases,
-                        mayBeEnumContainer = name in state.enumCollectionAliases,
-                    )
-                }
+                // At root level, DynamicContext$ContextAccessor resolves both `name` and `['name']`
+                // against the same ContextMap bindings (casting keys to String). Collection-specific
+                // indexed vs. dot property semantics are handled separately in stepChain().
+                val name = constantStringChild(node) ?: return EnumExpressionClassification.NONE
+                EnumExpressionClassification(
+                    mayEvaluateToEnum = name in state.enumIdentifiers ||
+                        (state.singleDirectEnum && name != "_databaseId" && name !in state.nonEnumBindNames),
+                    mayEvaluateToParamMap = name in state.paramMapAliases,
+                    mayBeEnumContainer = name in state.enumCollectionAliases,
+                )
             }
             "ASTChain" -> {
                 val count = StaticOgnlAstParser.childCount(node)
