@@ -51,6 +51,7 @@ internal object MyBatisValueConversion {
 
     internal const val SANDBOX_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__"
     internal const val SANDBOX_NESTED_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__"
+    internal const val SANDBOX_ENUM_ENVELOPE_MARKER = "__zmybatis_sandbox_enum_v1__"
 
     fun invocationRuntimeValue(
         value: InputValue,
@@ -73,9 +74,22 @@ internal object MyBatisValueConversion {
                     val allowed = expectedType.enumConstants
                     if (allowed != null && value.value !in allowed) {
                         typeMismatch()
+                    } else if (tagDtoObjects) {
+                        // Pass a JDK-owned enum envelope across the sandbox boundary so
+                        // SandboxEnumValue preserves enum type identity, declaration ordinal, and
+                        // custom toString() state without loading application Enum classes.
+                        val enumTypeName = expectedType.javaTypeIdentity?.value ?: "enum"
+                        val ordinal = allowed?.indexOf(value.value) ?: -1
+                        val fields = arrayListOf<Any?>(
+                            enumTypeName,
+                            value.value,
+                            expectedType.enumOverridesToString,
+                            ordinal,
+                        )
+                        RuntimeValueResult.Ready(
+                            AbstractMap.SimpleImmutableEntry(SANDBOX_ENUM_ENVELOPE_MARKER, fields),
+                        )
                     } else {
-                        // Pass enum constant names as JDK String across the sandbox boundary so
-                        // application Enum classes are never class-loaded in the isolated loader.
                         RuntimeValueResult.Ready(value.value)
                     }
                 }

@@ -59,14 +59,9 @@ final class SlotTrackingSession {
      * MyBatis's {@code ParameterMapping} count, and returns clean SQL plus exact marker offsets.
      */
     ExtractionResult extract(String sqlWithSentinels, int expectedMappingCount) {
-        if (lastTracker == null) {
-            return ExtractionResult.failed("mybatis-slot-tracking-unobserved");
-        }
-        if (lastTracker.hasSentinelCollision()) {
-            return ExtractionResult.failed("mybatis-slot-tracking-sentinel-collision");
-        }
-        if (lastTracker.slotCount() != expectedMappingCount) {
-            return ExtractionResult.failed("mybatis-slot-tracking-count-mismatch");
+        String precheckFailure = validateTrackerState(expectedMappingCount);
+        if (precheckFailure != null) {
+            return ExtractionResult.failed(precheckFailure);
         }
 
         char openChar = sentinels.openChar();
@@ -81,16 +76,18 @@ final class SlotTrackingSession {
             char c = sqlWithSentinels.charAt(i);
             if (c == openChar) {
                 int closeIndex = sqlWithSentinels.indexOf(closeChar, i + 1);
-                if (closeIndex < 0 || closeIndex == i + 1) {
-                    return ExtractionResult.failed("mybatis-slot-tracking-sentinel-corrupted");
+                String slotError = validateSentinelSlot(
+                    sqlWithSentinels,
+                    i,
+                    closeIndex,
+                    expectedSlot,
+                    expectedMappingCount
+                );
+                if (slotError != null) {
+                    return ExtractionResult.failed(slotError);
                 }
-                int parsedSlot = parseNonNegativeInt(sqlWithSentinels, i + 1, closeIndex);
-                if (parsedSlot != expectedSlot || expectedSlot >= expectedMappingCount) {
-                    return ExtractionResult.failed("mybatis-slot-tracking-sentinel-order-mismatch");
-                }
-                offsets[expectedSlot] = cleanSql.length();
+                offsets[expectedSlot++] = cleanSql.length();
                 cleanSql.append('?');
-                expectedSlot++;
                 i = closeIndex + 1;
             } else if (c == closeChar) {
                 return ExtractionResult.failed("mybatis-slot-tracking-sentinel-corrupted");
@@ -100,17 +97,10 @@ final class SlotTrackingSession {
             }
         }
 
-        if (expectedSlot != expectedMappingCount) {
-            return ExtractionResult.failed("mybatis-slot-tracking-slot-count-mismatch");
-        }
         String finalSql = cleanSql.toString();
-        for (int offset : offsets) {
-            if (offset < 0 || offset >= finalSql.length() || finalSql.charAt(offset) != '?') {
-                return ExtractionResult.failed("mybatis-slot-tracking-offset-invariant-failed");
-            }
-        }
-        if (sentinels.containsAny(finalSql)) {
-            return ExtractionResult.failed("mybatis-slot-tracking-sentinel-remained");
+        String postcheckFailure = validateExtractedSql(finalSql, offsets, expectedSlot, expectedMappingCount);
+        if (postcheckFailure != null) {
+            return ExtractionResult.failed(postcheckFailure);
         }
         return ExtractionResult.ready(
             finalSql,
@@ -118,6 +108,54 @@ final class SlotTrackingSession {
             List.copyOf(lastTracker.observedRawExpressions()),
             lastTracker.observedRawOriginsCopy()
         );
+    }
+
+    private String validateTrackerState(int expectedMappingCount) {
+        if (lastTracker == null) {
+            return "mybatis-slot-tracking-unobserved";
+        }
+        if (lastTracker.hasSentinelCollision()) {
+            return "mybatis-slot-tracking-sentinel-collision";
+        }
+        if (lastTracker.slotCount() != expectedMappingCount) {
+            return "mybatis-slot-tracking-count-mismatch";
+        }
+        return null;
+    }
+
+    private static String validateSentinelSlot(
+            String sql,
+            int openIndex,
+            int closeIndex,
+            int expectedSlot,
+            int expectedMappingCount) {
+        if (closeIndex < 0 || closeIndex == openIndex + 1) {
+            return "mybatis-slot-tracking-sentinel-corrupted";
+        }
+        int parsedSlot = parseNonNegativeInt(sql, openIndex + 1, closeIndex);
+        if (parsedSlot != expectedSlot || expectedSlot >= expectedMappingCount) {
+            return "mybatis-slot-tracking-sentinel-order-mismatch";
+        }
+        return null;
+    }
+
+    private String validateExtractedSql(
+            String finalSql,
+            int[] offsets,
+            int expectedSlot,
+            int expectedMappingCount) {
+        if (expectedSlot != expectedMappingCount) {
+            return "mybatis-slot-tracking-slot-count-mismatch";
+        }
+        for (int offset : offsets) {
+            if (offset < 0 || offset >= finalSql.length() || finalSql.charAt(offset) != '?') {
+                return "mybatis-slot-tracking-offset-invariant-failed";
+            }
+        }
+        if (sentinels.containsAny(finalSql)) {
+            return "mybatis-slot-tracking-sentinel-remained";
+        }
+        return null;
     }
 
     private static int parseNonNegativeInt(String text, int start, int end) {

@@ -551,6 +551,29 @@ class PreparedPlanSqlMaterializerTest {
                 ),
             ).executionSql,
         )
+
+        // SQLite has no lossless exact DECIMAL storage class: BigDecimal must fail closed rather
+        // than emitting numeric literals that SQLite rounds to IEEE-754 REAL.
+        listOf(
+            BigDecimal("12.34"),
+            BigDecimal("0.123456789012345678901234567890"),
+        ).forEach { decimal ->
+            val bigDec = binding(
+                0,
+                InputValue.DecimalValue(decimal),
+                "java.math.BigDecimal",
+                null,
+                "org.apache.ibatis.type.BigDecimalTypeHandler",
+            )
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(bigDec), "SQLite", SqlDialect.SQLITE),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                "prepared-plan-sql-binding-value-unsupported",
+            )
+        }
     }
 
     @Test

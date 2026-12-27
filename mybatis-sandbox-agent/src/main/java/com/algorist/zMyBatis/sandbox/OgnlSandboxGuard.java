@@ -288,6 +288,39 @@ public final class OgnlSandboxGuard {
             SandboxDtoMap.class,
             new GuardedPropertyAccessor(dtoAccessor, false)
         );
+
+        PropertyAccessor enumAccessor = new PropertyAccessor() {
+            @Override
+            public Object getProperty(OgnlContext context, Object target, Object name) {
+                SandboxEnumValue enumValue = (SandboxEnumValue) target;
+                if ("name".equals(name)) {
+                    return enumValue.constantName();
+                }
+                if ("ordinal".equals(name)) {
+                    return enumValue.ordinal();
+                }
+                throw new SecurityException("OGNL enum property access denied: " + name);
+            }
+
+            @Override
+            public void setProperty(OgnlContext context, Object target, Object name, Object value) {
+                throw new SecurityException("OGNL property mutation denied");
+            }
+
+            @Override
+            public String getSourceAccessor(OgnlContext context, Object target, Object index) {
+                throw new SecurityException("OGNL bytecode compilation denied");
+            }
+
+            @Override
+            public String getSourceSetter(OgnlContext context, Object target, Object index) {
+                throw new SecurityException("OGNL bytecode compilation denied");
+            }
+        };
+        OgnlRuntime.setPropertyAccessor(
+            SandboxEnumValue.class,
+            new GuardedPropertyAccessor(enumAccessor, false)
+        );
     }
 
     private static boolean isIndexedPropertyAccess(OgnlContext context) {
@@ -320,6 +353,7 @@ public final class OgnlSandboxGuard {
             || target instanceof Boolean
             || target instanceof Character
             || target instanceof Enum<?>
+            || target instanceof SandboxEnumValue
             || target instanceof Temporal
             || target instanceof Date
             || target instanceof UUID;

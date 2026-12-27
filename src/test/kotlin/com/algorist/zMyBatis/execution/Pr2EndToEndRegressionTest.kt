@@ -675,6 +675,30 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue(directRawRes is PreparationResult.Failed)
         assertEquals("mybatis-enum-raw-to-string-unsupported", (directRawRes as PreparationResult.Failed).failure.code)
 
+        // Enum-to-String equality in raw interpolation (${_parameter == 'OPEN'}) fails closed in
+        // stock MyBatis 3.6.0 OGNL (IllegalArgumentException: invalid comparison) and must fail
+        // closed identically inside the sandbox rather than comparing two strings.
+        val enumStringEqRawSource = xmlSource(
+            body = """<select id="find">SELECT ${raw("_parameter == 'OPEN'")}</select>""",
+            parameters = listOf(unannotatedCustomEnum),
+        )
+        val enumStringEqRawContract = MyBatisInvocationContractFactory.build(enumStringEqRawSource)
+        val enumStringEqRawEnv = environment(
+            enumStringEqRawContract,
+            listOf(enumStringEqRawContract.requirements.single().id to InputValue.Text("OPEN")),
+        )
+        val enumStringEqRawReq = (
+            MyBatisPreparationRequest.create(
+                enumStringEqRawSource,
+                enumStringEqRawContract,
+                enumStringEqRawEnv,
+                pgTarget.effectiveDatabaseId,
+            ) as PreparationRequestResult.Ready
+            ).request
+        val enumStringEqRawRes = XmlMapperPreparationEngine.prepare(enumStringEqRawReq)
+        assertTrue("Expected enum-to-string raw equality to fail closed, got $enumStringEqRawRes", enumStringEqRawRes is PreparationResult.Failed)
+        assertEquals(PreparationFailureKind.OGNL, (enumStringEqRawRes as PreparationResult.Failed).failure.kind)
+
         // Non-raw OGNL string coercion ('prefix_' + status / collection / map / _parameter) on a
         // custom-toString() enum must fail closed because enum-name transport diverges from toString()
         listOf(
@@ -883,9 +907,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue(singleRelRes is PreparationResult.Failed)
         assertEquals("mybatis-enum-relational-comparison-unsupported", (singleRelRes as PreparationResult.Failed).failure.code)
 
-        // Name-based equality (== / !=) and unrelated relational comparisons remain supported
+        // Same-type enum equality (== / !=), null checks, explicit .name string comparison, and
+        // unrelated relational comparisons remain supported
         val eqSrc = xmlSource(
-            body = """<select id="find">SELECT 1 <if test="left == 'ALPHA' and left != right and limit > 5">WHERE status = #{left}</if></select>""",
+            body = """<select id="find">SELECT 1 <if test="left != null and left.name == 'ALPHA' and left != right and limit > 5">WHERE status = #{left}</if></select>""",
             parameters = listOf(leftEnum, rightEnum, limitParam),
         )
         val eqContract = MyBatisInvocationContractFactory.build(eqSrc)
@@ -899,6 +924,40 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         )
         val eqPrepared = prepareXml(eqSrc, eqContract, eqEnv, pgTarget.effectiveDatabaseId)
         assertEquals("SELECT 1 WHERE status = ?", normalize(eqPrepared.sqlWithPlaceholders))
+
+        // Cross-enum-type equality (Status.ALPHA == OtherStatus.ALPHA) and enum-to-String equality
+        // (Status.ALPHA == 'ALPHA') throw IllegalArgumentException in stock MyBatis 3.6.0 OGNL and
+        // must fail closed identically in the sandbox instead of collapsing to equal strings
+        val otherEnum = JavaMethodParameterMetadata(
+            index = 1,
+            sourceName = "other",
+            typeIdentity = JavaTypeIdentity("com.acme.OtherStatus"),
+            myBatisParamAlias = "other",
+            enumMetadata = JavaEnumMetadata(listOf("ZEBRA", "ALPHA"), overridesToString = false),
+        )
+        listOf(
+            """<select id="find">SELECT 1 <if test="left == other">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="left != other">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="left == 'ALPHA'">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="left != 'ALPHA'">WHERE 1 = 1</if></select>""",
+        ).forEach { body ->
+            val badEqSrc = xmlSource(body = body, parameters = listOf(leftEnum, otherEnum))
+            val badEqContract = MyBatisInvocationContractFactory.build(badEqSrc)
+            val badEqEnv = environment(
+                badEqContract,
+                listOf(
+                    badEqContract.requirements[0].id to InputValue.Text("ALPHA"),
+                    badEqContract.requirements[1].id to InputValue.Text("ALPHA"),
+                ),
+            )
+            val badEqReq = (
+                MyBatisPreparationRequest.create(badEqSrc, badEqContract, badEqEnv, pgTarget.effectiveDatabaseId)
+                    as PreparationRequestResult.Ready
+                ).request
+            val badEqRes = XmlMapperPreparationEngine.prepare(badEqReq)
+            assertTrue("Expected incompatible enum comparison to fail closed for $body, got $badEqRes", badEqRes is PreparationResult.Failed)
+            assertEquals(PreparationFailureKind.OGNL, (badEqRes as PreparationResult.Failed).failure.kind)
+        }
     }
 
     fun testDtoForeachRefusedAndSharedAliasIdentityAndTrimBindScopeEnforcedEndToEnd() {

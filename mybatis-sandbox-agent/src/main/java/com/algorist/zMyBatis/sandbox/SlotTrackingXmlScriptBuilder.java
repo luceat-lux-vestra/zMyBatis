@@ -357,10 +357,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         if (root instanceof SandboxDtoMap) {
             return true;
         }
-        if (!isCompositeContainer(root)) {
-            return false;
-        }
-        if (tracker.isKnownDtoFree(root)) {
+        if (!isCompositeContainer(root) || tracker.isKnownDtoFree(root)) {
             return false;
         }
         tracker.recordDtoContainerWalk();
@@ -375,45 +372,42 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             if (current instanceof SandboxDtoMap) {
                 return true;
             }
-            if (current instanceof Map<?, ?> map) {
-                for (Map.Entry<?, ?> entry : map.entrySet()) {
-                    Object key = entry.getKey();
-                    if (key != null && (key instanceof SandboxDtoMap || isCompositeContainer(key))) {
-                        stack.push(key);
-                    }
-                    Object val = entry.getValue();
-                    if (val != null && (val instanceof SandboxDtoMap || isCompositeContainer(val))) {
-                        stack.push(val);
-                    }
-                }
-            } else if (current instanceof Map.Entry<?, ?> entry) {
-                Object key = entry.getKey();
-                if (key != null && (key instanceof SandboxDtoMap || isCompositeContainer(key))) {
-                    stack.push(key);
-                }
-                Object val = entry.getValue();
-                if (val != null && (val instanceof SandboxDtoMap || isCompositeContainer(val))) {
-                    stack.push(val);
-                }
-            } else if (current instanceof Iterable<?> iterable) {
-                for (Object element : iterable) {
-                    if (element != null
-                            && (element instanceof SandboxDtoMap || isCompositeContainer(element))) {
-                        stack.push(element);
-                    }
-                }
-            } else if (current.getClass().isArray()
-                    && !current.getClass().getComponentType().isPrimitive()) {
-                int length = Array.getLength(current);
-                for (int i = 0; i < length; i++) {
-                    Object element = Array.get(current, i);
-                    if (element != null
-                            && (element instanceof SandboxDtoMap || isCompositeContainer(element))) {
-                        stack.push(element);
-                    }
-                }
+            enqueueDtoCandidates(stack, current);
+        }
+        markVisitedDtoFree(visited, tracker);
+        return false;
+    }
+
+    private static void enqueueDtoCandidates(Deque<Object> stack, Object current) {
+        if (current instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                pushIfDtoCandidate(stack, entry.getKey());
+                pushIfDtoCandidate(stack, entry.getValue());
+            }
+        } else if (current instanceof Map.Entry<?, ?> entry) {
+            pushIfDtoCandidate(stack, entry.getKey());
+            pushIfDtoCandidate(stack, entry.getValue());
+        } else if (current instanceof Iterable<?> iterable) {
+            for (Object element : iterable) {
+                pushIfDtoCandidate(stack, element);
+            }
+        } else if (isObjectArray(current)) {
+            int length = Array.getLength(current);
+            for (int i = 0; i < length; i++) {
+                pushIfDtoCandidate(stack, Array.get(current, i));
             }
         }
+    }
+
+    private static void pushIfDtoCandidate(Deque<Object> stack, Object value) {
+        if (value != null && (value instanceof SandboxDtoMap || isCompositeContainer(value))) {
+            stack.push(value);
+        }
+    }
+
+    private static void markVisitedDtoFree(
+            Set<Object> visited,
+            SlotTrackingSession.SlotTracker tracker) {
         // No SandboxDtoMap was reachable from any visited container. Cache JDK-owned
         // containers (which OgnlSandboxGuard prevents from being mutated) so repeated
         // evaluations inside <foreach> run in O(1) amortized time.
@@ -422,15 +416,17 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                 tracker.markDtoFree(node);
             }
         }
-        return false;
+    }
+
+    private static boolean isObjectArray(Object value) {
+        return value.getClass().isArray() && !value.getClass().getComponentType().isPrimitive();
     }
 
     private static boolean isCompositeContainer(Object value) {
         return value instanceof Map<?, ?>
             || value instanceof Map.Entry<?, ?>
             || value instanceof Iterable<?>
-            || (value.getClass().isArray()
-                && !value.getClass().getComponentType().isPrimitive());
+            || isObjectArray(value);
     }
 
     private static boolean isCacheableJdkContainer(Object value) {

@@ -41,6 +41,7 @@ internal object IsolatedMyBatisSandbox {
     private const val DTO_RAW_INTERPOLATION_UNSUPPORTED = "mybatis-dto-raw-interpolation-unsupported"
     private const val DTO_FOREACH_ITERATION_UNSUPPORTED = "mybatis-dto-foreach-iteration-unsupported"
     private const val DTO_EQUALITY_UNSUPPORTED = "mybatis-dto-equality-unsupported"
+    private const val ENUM_TO_STRING_UNSUPPORTED = "mybatis-enum-raw-to-string-unsupported"
 
     private const val KIND_NONE = "NONE"
     private const val KIND_SINGLE = "SINGLE"
@@ -412,6 +413,12 @@ internal object IsolatedMyBatisSandbox {
                             diagnosticType = diagnostic,
                         )
 
+                        "ENUM_TO_STRING_UNSUPPORTED" -> PreparationFailure(
+                            PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                            ENUM_TO_STRING_UNSUPPORTED,
+                            diagnosticType = diagnostic,
+                        )
+
                         else -> invariantFailure(diagnostic ?: "mybatis-sandbox-agent-failed")
                     },
                 )
@@ -569,6 +576,9 @@ internal object IsolatedMyBatisSandbox {
         val diagnostic = diagnosticType(chain, failure)
         val hasStackOverflow = chain.any { it is StackOverflowError }
         val hasOgnl = chain.any { it.javaClass.name.contains(".ognl.") }
+        val hasOgnlEvalFrame = chain.any { ex ->
+            ex.stackTrace.any { frame -> frame.className.startsWith("org.apache.ibatis.ognl.") }
+        }
         val securityExceptions = chain.filterIsInstance<SecurityException>()
         val isOgnlSandboxDenial = securityExceptions.any { ex ->
             hasOgnl ||
@@ -607,6 +617,12 @@ internal object IsolatedMyBatisSandbox {
             chain.any(::isBindingFailure) -> PreparationFailure(
                 PreparationFailureKind.BINDING_RESOLUTION,
                 BINDING_FAILURE,
+                diagnosticType = diagnostic,
+            )
+
+            hasOgnlEvalFrame -> PreparationFailure(
+                PreparationFailureKind.OGNL,
+                OGNL_FAILURE,
                 diagnosticType = diagnostic,
             )
 

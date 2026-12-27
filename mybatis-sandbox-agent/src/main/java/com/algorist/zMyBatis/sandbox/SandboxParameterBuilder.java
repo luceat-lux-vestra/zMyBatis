@@ -25,6 +25,7 @@ final class SandboxParameterBuilder {
     static final String KIND_MULTI = "MULTI";
     static final String DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__";
     static final String NESTED_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__";
+    static final String ENUM_ENVELOPE_MARKER = "__zmybatis_sandbox_enum_v1__";
 
     private static final ClassLoader PLATFORM_LOADER = ClassLoader.getPlatformClassLoader();
 
@@ -75,51 +76,120 @@ final class SandboxParameterBuilder {
         if (memo.containsKey(value)) {
             return memo.get(value);
         }
-        if (value instanceof AbstractMap.SimpleImmutableEntry<?, ?> envelope
-                && (DTO_ENVELOPE_MARKER.equals(envelope.getKey())
-                    || NESTED_DTO_ENVELOPE_MARKER.equals(envelope.getKey()))
-                && envelope.getValue() instanceof Map<?, ?> rawDto) {
-            boolean ambiguousNested = NESTED_DTO_ENVELOPE_MARKER.equals(envelope.getKey());
-            SandboxDtoMap dto = new SandboxDtoMap(rawDto.size(), ambiguousNested);
-            memo.put(value, dto);
-            for (Map.Entry<?, ?> entry : rawDto.entrySet()) {
-                if (!(entry.getKey() instanceof String key)) {
-                    throw new IllegalArgumentException("mybatis-sandbox-dto-key-not-string");
-                }
-                dto.put(key, materializeInbound(entry.getValue(), memo));
+        if (value instanceof AbstractMap.SimpleImmutableEntry<?, ?> envelope) {
+            Object unwrapped = materializeEnvelope(value, envelope, memo);
+            if (unwrapped != null) {
+                return unwrapped;
             }
-            return dto;
         }
         if (value instanceof Map<?, ?> rawMap) {
-            Map<Object, Object> copy = new LinkedHashMap<>(rawMap.size());
-            memo.put(value, copy);
-            for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
-                copy.put(
-                    materializeInbound(entry.getKey(), memo),
-                    materializeInbound(entry.getValue(), memo)
-                );
-            }
-            return copy;
+            return materializeMap(value, rawMap, memo);
         }
         if (value instanceof List<?> rawList) {
-            List<Object> copy = new ArrayList<>(rawList.size());
-            memo.put(value, copy);
-            for (Object item : rawList) {
-                copy.add(materializeInbound(item, memo));
-            }
-            return copy;
+            return materializeList(value, rawList, memo);
         }
         Class<?> type = value.getClass();
         if (type.isArray() && !type.getComponentType().isPrimitive()) {
-            int len = Array.getLength(value);
-            Object copy = Array.newInstance(type.getComponentType(), len);
-            memo.put(value, copy);
-            for (int i = 0; i < len; i++) {
-                Array.set(copy, i, materializeInbound(Array.get(value, i), memo));
-            }
-            return copy;
+            return materializeArray(value, type.getComponentType(), memo);
         }
         return value;
+    }
+
+    private static Object materializeEnvelope(
+            Object original,
+            AbstractMap.SimpleImmutableEntry<?, ?> envelope,
+            IdentityHashMap<Object, Object> memo) {
+        Object marker = envelope.getKey();
+        if (ENUM_ENVELOPE_MARKER.equals(marker)) {
+            return materializeEnumEnvelope(original, envelope.getValue(), memo);
+        }
+        if (DTO_ENVELOPE_MARKER.equals(marker) || NESTED_DTO_ENVELOPE_MARKER.equals(marker)) {
+            return materializeDtoEnvelope(original, marker, envelope.getValue(), memo);
+        }
+        return null;
+    }
+
+    private static Object materializeEnumEnvelope(
+            Object original,
+            Object payload,
+            IdentityHashMap<Object, Object> memo) {
+        if (!(payload instanceof List<?> fields) || fields.size() != 4) {
+            throw new IllegalArgumentException("mybatis-sandbox-enum-envelope-invalid");
+        }
+        if (!(fields.get(0) instanceof String enumType)
+                || !(fields.get(1) instanceof String constantName)
+                || !(fields.get(2) instanceof Boolean overridesToString)
+                || !(fields.get(3) instanceof Integer ordinal)) {
+            throw new IllegalArgumentException("mybatis-sandbox-enum-envelope-invalid");
+        }
+        SandboxEnumValue enumValue = new SandboxEnumValue(
+            enumType,
+            constantName,
+            overridesToString,
+            ordinal
+        );
+        memo.put(original, enumValue);
+        return enumValue;
+    }
+
+    private static Object materializeDtoEnvelope(
+            Object original,
+            Object marker,
+            Object payload,
+            IdentityHashMap<Object, Object> memo) {
+        if (!(payload instanceof Map<?, ?> rawDto)) {
+            return null;
+        }
+        boolean ambiguousNested = NESTED_DTO_ENVELOPE_MARKER.equals(marker);
+        SandboxDtoMap dto = new SandboxDtoMap(rawDto.size(), ambiguousNested);
+        memo.put(original, dto);
+        for (Map.Entry<?, ?> entry : rawDto.entrySet()) {
+            if (!(entry.getKey() instanceof String key)) {
+                throw new IllegalArgumentException("mybatis-sandbox-dto-key-not-string");
+            }
+            dto.put(key, materializeInbound(entry.getValue(), memo));
+        }
+        return dto;
+    }
+
+    private static Object materializeMap(
+            Object original,
+            Map<?, ?> rawMap,
+            IdentityHashMap<Object, Object> memo) {
+        Map<Object, Object> copy = new LinkedHashMap<>(rawMap.size());
+        memo.put(original, copy);
+        for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
+            copy.put(
+                materializeInbound(entry.getKey(), memo),
+                materializeInbound(entry.getValue(), memo)
+            );
+        }
+        return copy;
+    }
+
+    private static Object materializeList(
+            Object original,
+            List<?> rawList,
+            IdentityHashMap<Object, Object> memo) {
+        List<Object> copy = new ArrayList<>(rawList.size());
+        memo.put(original, copy);
+        for (Object item : rawList) {
+            copy.add(materializeInbound(item, memo));
+        }
+        return copy;
+    }
+
+    private static Object materializeArray(
+            Object original,
+            Class<?> componentType,
+            IdentityHashMap<Object, Object> memo) {
+        int len = Array.getLength(original);
+        Object copy = Array.newInstance(componentType, len);
+        memo.put(original, copy);
+        for (int i = 0; i < len; i++) {
+            Array.set(copy, i, materializeInbound(Array.get(original, i), memo));
+        }
+        return copy;
     }
 
     static Class<?> resolveJdkType(String typeName) {

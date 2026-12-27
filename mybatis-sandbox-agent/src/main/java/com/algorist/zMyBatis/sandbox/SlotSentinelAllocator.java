@@ -66,8 +66,14 @@ final class SlotSentinelAllocator {
         }
     }
 
+    private static void markChar(boolean[] used, char c) {
+        if (c >= PUA_START && c <= PUA_END) {
+            used[c - PUA_START] = true;
+        }
+    }
+
     private static void markObject(boolean[] used, Object value, Set<Object> visited) {
-        if (value == null) {
+        if (value == null || value instanceof Number || value instanceof Boolean) {
             return;
         }
         if (value instanceof CharSequence cs) {
@@ -75,16 +81,11 @@ final class SlotSentinelAllocator {
             return;
         }
         if (value instanceof Character c) {
-            if (c >= PUA_START && c <= PUA_END) {
-                used[c - PUA_START] = true;
-            }
+            markChar(used, c);
             return;
         }
         if (value instanceof Enum<?> e) {
             markString(used, e.name());
-            return;
-        }
-        if (value instanceof Number || value instanceof Boolean) {
             return;
         }
         if (!visited.add(value)) {
@@ -96,35 +97,47 @@ final class SlotSentinelAllocator {
             return;
         }
         if (value instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                markObject(used, entry.getKey(), visited);
-                markObject(used, entry.getValue(), visited);
-            }
+            markMap(used, map, visited);
             return;
         }
         if (value instanceof Collection<?> collection) {
-            for (Object item : collection) {
-                markObject(used, item, visited);
-            }
+            markCollection(used, collection, visited);
             return;
         }
         Class<?> type = value.getClass();
         if (type.isArray()) {
-            if (type == char[].class) {
-                for (char c : (char[]) value) {
-                    if (c >= PUA_START && c <= PUA_END) {
-                        used[c - PUA_START] = true;
-                    }
-                }
-            } else if (!type.getComponentType().isPrimitive()) {
-                int len = Array.getLength(value);
-                for (int i = 0; i < len; i++) {
-                    markObject(used, Array.get(value, i), visited);
-                }
-            }
+            markArray(used, value, type, visited);
             return;
         }
         // Conservative scan for any other JDK scalar (UUID, Temporal, Date, etc.)
         markString(used, value.toString());
+    }
+
+    private static void markMap(boolean[] used, Map<?, ?> map, Set<Object> visited) {
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            markObject(used, entry.getKey(), visited);
+            markObject(used, entry.getValue(), visited);
+        }
+    }
+
+    private static void markCollection(boolean[] used, Collection<?> collection, Set<Object> visited) {
+        for (Object item : collection) {
+            markObject(used, item, visited);
+        }
+    }
+
+    private static void markArray(boolean[] used, Object array, Class<?> type, Set<Object> visited) {
+        if (type == char[].class) {
+            for (char c : (char[]) array) {
+                markChar(used, c);
+            }
+            return;
+        }
+        if (!type.getComponentType().isPrimitive()) {
+            int len = Array.getLength(array);
+            for (int i = 0; i < len; i++) {
+                markObject(used, Array.get(array, i), visited);
+            }
+        }
     }
 }
