@@ -1346,6 +1346,142 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun indexedRootAndBindShadowedAliasRawExpressionsFanOutSafely() {
+        val parameters = listOf(
+            parameter(0, "prefix", "java.lang.String", "prefix"),
+            parameter(1, "suffix", "java.lang.String", "suffix"),
+            parameter(2, "id", "java.lang.Long", "id"),
+        )
+        val indexedSource = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT ${rawOpen}prefix + ['suffix']} FROM t WHERE id = #{id,jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+            mapperParameters = parameters,
+        )
+        val indexedContract = MyBatisInvocationContractFactory.build(indexedSource)
+        assertFalse(indexedContract.isPreparationBlocked)
+        assertEquals(
+            listOf(indexedContract.requirements[0].id, indexedContract.requirements[1].id),
+            indexedContract.requirements
+                .filter { InputUsageKind.RAW_INTERPOLATION in it.usageKinds }
+                .map { it.id },
+        )
+        val indexedExec = xmlSuccess(
+            request(
+                indexedSource,
+                indexedContract,
+                environment(
+                    indexedContract,
+                    listOf(
+                        indexedContract.requirements[0].id to InputValue.Text("pre_"),
+                        indexedContract.requirements[1].id to InputValue.Text("col"),
+                        indexedContract.requirements[2].id to integer(42),
+                    ),
+                ),
+            ),
+        )
+        assertMatchesStock(
+            indexedSource,
+            mapOf("prefix" to "pre_", "suffix" to "col", "id" to 42L),
+            indexedExec,
+        )
+        assertEquals("SELECT pre_col FROM t WHERE id = ?", normalizeSql(indexedExec.sqlWithPlaceholders))
+
+        // A local bind shadowing a mapper alias may carry caller dependencies
+        // the expression text cannot prove, so attribution fans out to every
+        // parameter instead of trusting the alias map.
+        val shadowSource = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="column" value="suffix"/>
+                    SELECT ${rawOpen}prefix + column} FROM t
+                </select>
+            """.trimIndent(),
+            mapperParameters = listOf(
+                parameter(0, "prefix", "java.lang.String", "prefix"),
+                parameter(1, "column", "java.lang.String", "column"),
+                parameter(2, "suffix", "java.lang.String", "suffix"),
+            ),
+        )
+        val shadowContract = MyBatisInvocationContractFactory.build(shadowSource)
+        assertFalse(shadowContract.isPreparationBlocked)
+        assertEquals(
+            shadowContract.requirements.map { it.id },
+            shadowContract.requirements
+                .filter { InputUsageKind.RAW_INTERPOLATION in it.usageKinds }
+                .map { it.id },
+        )
+        val shadowExec = xmlSuccess(
+            request(
+                shadowSource,
+                shadowContract,
+                environment(
+                    shadowContract,
+                    listOf(
+                        shadowContract.requirements[0].id to InputValue.Text("pre_"),
+                        shadowContract.requirements[1].id to InputValue.Text("ignored"),
+                        shadowContract.requirements[2].id to InputValue.Text("col"),
+                    ),
+                ),
+            ),
+        )
+        assertMatchesStock(
+            shadowSource,
+            mapOf("prefix" to "pre_", "column" to "ignored", "suffix" to "col"),
+            shadowExec,
+        )
+        assertEquals("SELECT pre_col FROM t", normalizeSql(shadowExec.sqlWithPlaceholders))
+        assertEquals(
+            shadowContract.requirements.map { it.id },
+            shadowExec.rawInterpolations.map { it.requirementId },
+        )
+    }
+
+    @Test
+    fun multiRootMethodCallRawExpressionRoutesEveryRootAndFailsClosedUnderLayer1() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT ${rawOpen}prefix.concat(suffix)} FROM t WHERE id = #{id,jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+            mapperParameters = listOf(
+                parameter(0, "prefix", "java.lang.String", "prefix"),
+                parameter(1, "suffix", "java.lang.String", "suffix"),
+                parameter(2, "id", "java.lang.Long", "id"),
+            ),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertEquals(
+            listOf(contract.requirements[0].id, contract.requirements[1].id),
+            contract.requirements
+                .filter { InputUsageKind.RAW_INTERPOLATION in it.usageKinds }
+                .map { it.id },
+        )
+        val result = XmlMapperPreparationEngine.prepare(
+            request(
+                source,
+                contract,
+                environment(
+                    contract,
+                    listOf(
+                        contract.requirements[0].id to InputValue.Text("pre_"),
+                        contract.requirements[1].id to InputValue.Text("col"),
+                        contract.requirements[2].id to integer(42),
+                    ),
+                ),
+            ),
+        )
+        val failure = (result as PreparationResult.Failed).failure
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
+        assertEquals("mybatis-ognl-runtime-capability-unsupported", failure.code)
+        assertEquals("ASTMethod", failure.bindingProperty)
+    }
+
+    @Test
     fun conditionalBindOverrideInvalidatesConstantRawSuppression() {
         val source = xmlSource(
             body = """

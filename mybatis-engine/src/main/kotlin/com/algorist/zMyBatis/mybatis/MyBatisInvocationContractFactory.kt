@@ -395,7 +395,7 @@ object MyBatisInvocationContractFactory {
             // prefix + suffix: every referenced alias root is a raw
             // requirement, not only the first. An unrecognized free root
             // fans out to all parameters (fail-closed).
-            val indexes = rawExpressionRoots(use.expression, aliases)
+            val indexes = rawExpressionRoots(use.expression, aliases, use.internalNames)
                 ?: parameters.map { it.index }.toSet()
             indexes.forEach { index ->
                 result.getOrPut(index) { mutableListOf() } += use
@@ -418,7 +418,11 @@ object MyBatisInvocationContractFactory {
      * free identifier that is not a known alias (or no alias at all), so the
      * caller must fan out to every parameter instead of guessing.
      */
-    internal fun <T> rawExpressionRoots(expression: String, aliases: Map<String, T>): Set<T>? {
+    internal fun <T> rawExpressionRoots(
+        expression: String,
+        aliases: Map<String, T>,
+        internalNames: Set<String> = emptySet(),
+    ): Set<T>? {
         val roots = linkedSetOf<T>()
         var index = 0
         var previousSignificant: Char? = null
@@ -435,6 +439,33 @@ object MyBatisInvocationContractFactory {
                     index++
                     previousSignificant = char
                 }
+                char == '[' && previousSignificant !in setOf('a', ')', ']', '\'', '"') -> {
+                    // Indexed root access such as ['suffix'] reads the caller
+                    // root named by the string literal; member indexing such
+                    // as prefix['suffix'] is handled by the string skip above.
+                    var cursor = index + 1
+                    while (cursor < expression.length && expression[cursor].isWhitespace()) cursor++
+                    val quote = expression.getOrNull(cursor)
+                    if (quote != '\'' && quote != '"') {
+                        previousSignificant = char
+                        index++
+                    } else {
+                        cursor++
+                        val nameStart = cursor
+                        while (cursor < expression.length && expression[cursor] != quote) {
+                            if (expression[cursor] == '\\') cursor++
+                            cursor++
+                        }
+                        val name = expression.substring(nameStart, cursor)
+                        cursor++
+                        while (cursor < expression.length && expression[cursor].isWhitespace()) cursor++
+                        if (expression.getOrNull(cursor) != ']') return null
+                        if (name in internalNames) return null
+                        roots += aliases[name] ?: return null
+                        index = cursor + 1
+                        previousSignificant = ']'
+                    }
+                }
                 char.isLetter() || char == '_' || char == '$' -> {
                     val start = index
                     while (index < expression.length &&
@@ -447,6 +478,7 @@ object MyBatisInvocationContractFactory {
                         previousSignificant == '.' -> Unit // member/method name, not a root
                         previousSignificant == '#' || previousSignificant == '@' -> return null
                         name in ognlKeywords -> Unit
+                        name in internalNames -> return null
                         else -> roots += aliases[name] ?: return null
                     }
                     previousSignificant = 'a'
@@ -497,6 +529,11 @@ object MyBatisInvocationContractFactory {
     internal data class RawUse(
         val expression: String,
         val source: SourceEvidence,
+        // Local bind/foreach names in scope at the use site. A referenced
+        // name that is locally bound may shadow a mapper alias and carry
+        // caller dependencies the expression text alone cannot prove, so
+        // attribution must fan out instead of trusting the alias map.
+        val internalNames: Set<String> = emptySet(),
     )
 
     internal object XmlInvocationUsageScanner {
@@ -957,7 +994,7 @@ object MyBatisInvocationContractFactory {
                     scan.hasUnresolvedRawOpener = true
                     if (expression.isNotEmpty()) {
                         scan.requiresCallerObject = true
-                        scan.rawUses += RawUse(expression, source)
+                        scan.rawUses += RawUse(expression, source, branchStates.flatMapTo(linkedSetOf()) { it.boundInternalNames })
                         scan.objectEvidence += InputEvidence.Placeholder(
                             kind = InputKind.RAW_INTERPOLATION,
                             expression = expression,

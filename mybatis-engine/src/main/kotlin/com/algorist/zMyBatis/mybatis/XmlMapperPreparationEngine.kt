@@ -224,12 +224,14 @@ object XmlMapperPreparationEngine {
         val hasMapperParameters = requirements.any { requirement ->
             requirement.provenance.evidence.any { it is InputEvidence.MapperMethodParameter }
         }
-        for ((key, expectedCount) in expected) {
+        for (use in rawUses) {
+            val key = use.source.sourceFileId to use.expression.trim()
+            val expectedCount = expected.getValue(key)
             val requiredIds = when {
                 requirements.size == 1 || !hasMapperParameters ->
                     requirements.map { it.id }.toSet()
                 else -> MyBatisInvocationContractFactory
-                    .rawExpressionRoots(key.second, aliases)
+                    .rawExpressionRoots(key.second, aliases, use.internalNames)
                     ?: requirements.map { it.id }.toSet()
             }
             val proven = requiredIds.all { id ->
