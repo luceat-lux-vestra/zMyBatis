@@ -1641,6 +1641,29 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun branchStateCopyWorkIsBoundedAndSequentialBindsStayLinear() {
+        val binds = (1..2_000).joinToString("\n") { index ->
+            "<bind name=\"b$index\" value=\"'v$index'\"/>"
+        }
+        val sequentialSource = xmlSource(
+            body = "<select id=\"find\">$binds SELECT 1</select>",
+            mapperParameters = emptyList(),
+        )
+        val sequentialContract = MyBatisInvocationContractFactory.build(sequentialSource)
+        assertFalse(sequentialContract.isPreparationBlocked)
+        assertTrue(sequentialContract.requirements.isEmpty())
+
+        val branches = (1..2_000).joinToString("\n") {
+            "<when test=\"flag\"> </when>"
+        }
+        val adversarialSource = xmlSource(
+            body = "<select id=\"find\">$binds<choose>$branches</choose>SELECT 1</select>",
+        )
+        val adversarialContract = MyBatisInvocationContractFactory.build(adversarialSource)
+        assertTrue(adversarialContract.isPreparationBlocked)
+    }
+
+    @Test
     fun conditionalBindOverrideInvalidatesConstantRawSuppression() {
         val source = xmlSource(
             body = """

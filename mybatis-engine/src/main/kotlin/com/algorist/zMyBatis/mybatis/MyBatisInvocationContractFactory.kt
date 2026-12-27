@@ -553,6 +553,7 @@ object MyBatisInvocationContractFactory {
         private const val MAX_INCLUDE_DEPTH = 256
         private const val MAX_CONSTANT_BIND_VALUE_LENGTH = 256
         private const val MAX_CONSTANT_BIND_STATES = 32
+        private const val MAX_BRANCH_STATE_COPY_WORK = 1_000_000L
         private val bindLiteral = Regex(
             """null|true|false|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[lLfFdD]?|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"""",
         )
@@ -687,12 +688,12 @@ object MyBatisInvocationContractFactory {
 
                     if (node.tagName == "choose") {
                         inspectElementAttributes(node, variables, branchStates, scan, source)
-                        val branchOutcomes = mutableListOf<List<BranchState>>()
+                        val branchOutcomes = mutableListOf<BranchState>()
                         var hasOtherwise = false
                         node.childNodes.forEachNode { child ->
                             if (child is Element && (child.tagName == "when" || child.tagName == "otherwise")) {
                                 if (child.tagName == "otherwise") hasOtherwise = true
-                                val childBranchStates = copyBranchStates(branchStates)
+                                val childBranchStates = copyBranchStates(branchStates, scan)
                                 if (child.tagName == "when") {
                                     child.getAttribute("test").trim()
                                         .takeIf(String::isNotEmpty)
@@ -720,6 +721,16 @@ object MyBatisInvocationContractFactory {
                                     )
                                 }
                                 branchOutcomes += childBranchStates
+                                if (branchOutcomes.size > MAX_CONSTANT_BIND_STATES) {
+                                    // Compact incrementally so identical or
+                                    // widened outcomes are not all retained
+                                    // until the end of the choose.
+                                    replaceBranchStates(
+                                        branchOutcomes,
+                                        branchOutcomes.toList(),
+                                        scan,
+                                    )
+                                }
                             } else {
                                 inspectNode(
                                     child,
@@ -738,8 +749,8 @@ object MyBatisInvocationContractFactory {
                         if (branchOutcomes.isNotEmpty()) {
                             val combined = mutableListOf<BranchState>()
                             if (!hasOtherwise) combined.addAll(branchStates)
-                            branchOutcomes.forEach(combined::addAll)
-                            replaceBranchStates(branchStates, combined)
+                            combined.addAll(branchOutcomes)
+                            replaceBranchStates(branchStates, combined, scan)
                         }
                         return
                     }
@@ -805,14 +816,14 @@ object MyBatisInvocationContractFactory {
                                 state.constantBinds.remove(bindNameToAdd)
                             }
                         }
-                        replaceBranchStates(branchStates, branchStates)
+                        replaceBranchStates(branchStates, branchStates, scan)
                     }
 
                     val isConditionalBranch = node.tagName == "if" || node.tagName == "when" || node.tagName == "otherwise"
                     val isForeach = node.tagName == "foreach"
                     val childBranchStates = when {
-                        isConditionalBranch -> copyBranchStates(branchStates)
-                        isForeach -> copyBranchStates(branchStates).apply {
+                        isConditionalBranch -> copyBranchStates(branchStates, scan)
+                        isForeach -> copyBranchStates(branchStates, scan).apply {
                             forEach { state ->
                                 state.boundInternalNames.addAll(foreachScopedNames); state.possiblyBoundInternalNames.addAll(foreachScopedNames)
                                 foreachScopedNames.forEach(state.constantBinds::remove)
@@ -835,7 +846,7 @@ object MyBatisInvocationContractFactory {
                         )
                     }
                     if (isConditionalBranch) {
-                        replaceBranchStates(branchStates, branchStates + childBranchStates)
+                        replaceBranchStates(branchStates, branchStates + childBranchStates, scan)
                     }
                     // Foreach iterations run in a copied binding context in stock
                     // MyBatis: binds declared in the body (and the item/index names)
@@ -1140,21 +1151,46 @@ object MyBatisInvocationContractFactory {
 
         private fun copyBranchStates(
             states: List<BranchState>,
-        ): MutableList<BranchState> = states.mapTo(mutableListOf()) { state ->
-            BranchState(
-                boundInternalNames = LinkedHashSet(state.boundInternalNames),
-                constantBinds = LinkedHashMap(state.constantBinds),
-                possiblyBoundInternalNames = LinkedHashSet(state.possiblyBoundInternalNames),
-            )
+            scan: ScanState,
+        ): MutableList<BranchState> {
+            val work = states.sumOf { state ->
+                (state.boundInternalNames.size +
+                    state.possiblyBoundInternalNames.size +
+                    state.constantBinds.size).toLong()
+            }
+            scan.branchStateCopyWork += work
+            if (scan.branchStateCopyWork > MAX_BRANCH_STATE_COPY_WORK) {
+                // Fail closed typed instead of exhausting the IDE heap on
+                // adversarial branch/bind combinations.
+                scan.expansionBudgetExceeded = true
+                return mutableListOf(BranchState(linkedSetOf(), linkedMapOf()))
+            }
+            return states.mapTo(mutableListOf()) { state ->
+                BranchState(
+                    boundInternalNames = LinkedHashSet(state.boundInternalNames),
+                    constantBinds = LinkedHashMap(state.constantBinds),
+                    possiblyBoundInternalNames = LinkedHashSet(state.possiblyBoundInternalNames),
+                )
+            }
         }
 
         private fun replaceBranchStates(
             target: MutableList<BranchState>,
             candidates: List<BranchState>,
+            scan: ScanState,
         ) {
+            if (candidates.size <= 1) {
+                // A single state needs no deduplication or widening; copying
+                // it after every unconditional bind is quadratic work.
+                if (target !== candidates) {
+                    target.clear()
+                    target.addAll(candidates)
+                }
+                return
+            }
             val deduped = candidates.distinct()
             val compacted = if (deduped.size <= MAX_CONSTANT_BIND_STATES) {
-                copyBranchStates(deduped)
+                copyBranchStates(deduped, scan)
             } else {
                 val widenedBound = LinkedHashSet(deduped.first().boundInternalNames)
                 for (idx in 1 until deduped.size) {
@@ -1435,6 +1471,7 @@ object MyBatisInvocationContractFactory {
             var hasUnresolvedRawOpener: Boolean = false
             var expandedIncludeOccurrences: Int = 0
             var expansionBudgetExceeded: Boolean = false
+            var branchStateCopyWork: Long = 0
             val rawUses = mutableListOf<RawUse>()
             val objectEvidence = mutableListOf<InputEvidence>()
             val literalBindBoundEvidence = mutableListOf<InputEvidence>()
