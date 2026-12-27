@@ -207,7 +207,7 @@ object XmlMapperPreparationEngine {
         if (requirements.isEmpty()) return rawInputUnsupported()
 
         // Mirror the contract factory's alias derivation so each caller root a
-        // raw expression references (e.g. both roots of prefix.concat(suffix))
+        // raw expression references (e.g. both roots of prefix + suffix)
         // must carry the raw evidence itself; a total-count match attributed
         // to only the first root is not proof for the others. An unrecognized
         // free root must fan out to every requirement.

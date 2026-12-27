@@ -1290,7 +1290,7 @@ class P2CallerAuthorityParityTest {
         val source = xmlSource(
             body = """
                 <select id="find">
-                    SELECT ${rawOpen}prefix.concat(suffix)} FROM t WHERE id = #{id,jdbcType=BIGINT}
+                    SELECT ${rawOpen}prefix + suffix} FROM t WHERE id = #{id,jdbcType=BIGINT}
                 </select>
             """.trimIndent(),
             mapperParameters = listOf(
@@ -1314,7 +1314,7 @@ class P2CallerAuthorityParityTest {
                 requirement.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
                     .any {
                         it.kind == InputKind.RAW_INTERPOLATION &&
-                            it.expression == "prefix.concat(suffix)"
+                            it.expression == "prefix + suffix"
                     },
             )
         }
@@ -1622,7 +1622,11 @@ class P2CallerAuthorityParityTest {
             setOf(InputUsageKind.BOUND_PLACEHOLDER, InputUsageKind.RAW_INTERPOLATION),
             methodInput.usageKinds,
         )
-        val methodExec = xmlSuccess(
+        // The contract still preserves caller/raw evidence, but the Layer 1
+        // sandbox admission (#637) refuses OGNL method invocation (ASTMethod)
+        // before preparation, so this shape now fails closed typed instead of
+        // executing like stock MyBatis.
+        val methodResult = XmlMapperPreparationEngine.prepare(
             request(
                 methodCallSource,
                 methodContract,
@@ -1636,9 +1640,10 @@ class P2CallerAuthorityParityTest {
                 ),
             ),
         )
-        assertMatchesStock(methodCallSource, mapOf("column" to "_caller", "id" to 42L), methodExec)
-        assertEquals("SELECT id_caller, ?", normalizeSql(methodExec.sqlWithPlaceholders))
-        assertEquals(listOf(methodInput.id), methodExec.rawInterpolations.map { it.requirementId })
+        val methodFailure = (methodResult as PreparationResult.Failed).failure
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, methodFailure.kind)
+        assertEquals("mybatis-ognl-runtime-capability-unsupported", methodFailure.code)
+        assertEquals("ASTMethod", methodFailure.bindingProperty)
     }
 
     @Test

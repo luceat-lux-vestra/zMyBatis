@@ -392,7 +392,7 @@ object MyBatisInvocationContractFactory {
         val result = linkedMapOf<Int, MutableList<RawUse>>()
         for (use in rawUses) {
             // A raw expression can read several caller roots, e.g.
-            // prefix.concat(suffix): every referenced alias root is a raw
+            // prefix + suffix: every referenced alias root is a raw
             // requirement, not only the first. An unrecognized free root
             // fans out to all parameters (fail-closed).
             val indexes = rawExpressionRoots(use.expression, aliases)
