@@ -1245,16 +1245,104 @@ class P2CallerAuthorityParityTest {
                 </select>
             """.trimIndent(),
         )
+        // Stock MyBatis gives each foreach iteration a copied binding context:
+        // the inner non-constant bind does not replace the outer constant, so
+        // the post-loop raw token stays constant-suppressed for any iteration
+        // count. Only the bind value expression itself is caller evidence.
         val rebindContract = MyBatisInvocationContractFactory.build(rebindSource)
+        assertFalse(rebindContract.isPreparationBlocked)
         val rebindInput = rebindContract.requirements.single()
-        assertEquals(
-            setOf(InputUsageKind.BOUND_PLACEHOLDER, InputUsageKind.RAW_INTERPOLATION),
-            rebindInput.usageKinds,
-        )
-        assertTrue(
+        assertEquals(setOf(InputUsageKind.BOUND_PLACEHOLDER), rebindInput.usageKinds)
+        assertFalse(
             rebindInput.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
-                .any { it.kind == InputKind.RAW_INTERPOLATION && it.expression == "v" },
+                .any { it.kind == InputKind.RAW_INTERPOLATION },
         )
+        for (ids in listOf(emptyList(), listOf(integer(1)), listOf(integer(1), integer(2)))) {
+            val rebindExec = xmlSuccess(
+                request(
+                    rebindSource,
+                    rebindContract,
+                    environment(
+                        rebindContract,
+                        listOf(
+                            rebindInput.id to InputValue.ObjectValue(
+                                mapOf(
+                                    "ids" to InputValue.ListValue(ids),
+                                    "callerValue" to InputValue.Text("caller_col"),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            assertMatchesStock(
+                rebindSource,
+                mapOf("ids" to ids.map { 1L }, "callerValue" to "caller_col"),
+                rebindExec,
+            )
+            assertEquals("SELECT id", normalizeSql(rebindExec.sqlWithPlaceholders))
+            assertTrue(rebindExec.rawInterpolations.isEmpty())
+        }
+    }
+
+    @Test
+    fun multiRootRawExpressionRequiresRawConfirmationForEveryCallerRoot() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT ${rawOpen}prefix.concat(suffix)} FROM t WHERE id = #{id,jdbcType=BIGINT}
+                </select>
+            """.trimIndent(),
+            mapperParameters = listOf(
+                parameter(0, "prefix", "java.lang.String", "prefix"),
+                parameter(1, "suffix", "java.lang.String", "suffix"),
+                parameter(2, "id", "java.lang.Long", "id"),
+            ),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertEquals(3, contract.requirements.size)
+        val rawRequirementIds = contract.requirements
+            .filter { InputUsageKind.RAW_INTERPOLATION in it.usageKinds }
+            .map { it.id }
+        assertEquals(
+            listOf(contract.requirements[0].id, contract.requirements[1].id),
+            rawRequirementIds,
+        )
+        contract.requirements.take(2).forEach { requirement ->
+            assertTrue(
+                requirement.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                    .any {
+                        it.kind == InputKind.RAW_INTERPOLATION &&
+                            it.expression == "prefix.concat(suffix)"
+                    },
+            )
+        }
+
+        val execution = xmlSuccess(
+            request(
+                source,
+                contract,
+                environment(
+                    contract,
+                    listOf(
+                        contract.requirements[0].id to InputValue.Text("pre_"),
+                        contract.requirements[1].id to InputValue.Text("col"),
+                        contract.requirements[2].id to integer(42),
+                    ),
+                ),
+            ),
+        )
+        assertMatchesStock(
+            source,
+            mapOf("prefix" to "pre_", "suffix" to "col", "id" to 42L),
+            execution,
+        )
+        assertEquals(
+            "SELECT pre_col FROM t WHERE id = ?",
+            normalizeSql(execution.sqlWithPlaceholders),
+        )
+        assertEquals(rawRequirementIds, execution.rawInterpolations.map { it.requirementId })
     }
 
     @Test

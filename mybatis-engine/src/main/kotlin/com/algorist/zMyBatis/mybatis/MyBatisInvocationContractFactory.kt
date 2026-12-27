@@ -391,17 +391,73 @@ object MyBatisInvocationContractFactory {
         }
         val result = linkedMapOf<Int, MutableList<RawUse>>()
         for (use in rawUses) {
-            val root = use.expression.substringBefore('.').trim()
-            val index = root.takeIf(simpleRoot::matches)?.let(aliases::get)
-            if (index == null) {
-                parameters.forEach { parameter ->
-                    result.getOrPut(parameter.index) { mutableListOf() } += use
-                }
-            } else {
+            // A raw expression can read several caller roots, e.g.
+            // prefix.concat(suffix): every referenced alias root is a raw
+            // requirement, not only the first. An unrecognized free root
+            // fans out to all parameters (fail-closed).
+            val indexes = rawExpressionRoots(use.expression, aliases)
+                ?: parameters.map { it.index }.toSet()
+            indexes.forEach { index ->
                 result.getOrPut(index) { mutableListOf() } += use
             }
         }
         return result.mapValues { (_, uses) -> uses.toList() }
+    }
+
+
+    private val ognlKeywords = setOf(
+        "true", "false", "null", "new", "instanceof", "in", "not", "and", "or",
+        "eq", "neq", "lt", "gt", "lte", "gte", "div", "mod", "band", "bor",
+        "bxor", "shl", "shr", "ushr",
+    )
+
+    /**
+     * Alias roots referenced as free identifiers by a raw OGNL expression,
+     * mapped through [aliases]. Member names after a dot and string literal
+     * contents are not roots. Returns null when the expression references a
+     * free identifier that is not a known alias (or no alias at all), so the
+     * caller must fan out to every parameter instead of guessing.
+     */
+    internal fun <T> rawExpressionRoots(expression: String, aliases: Map<String, T>): Set<T>? {
+        val roots = linkedSetOf<T>()
+        var index = 0
+        var previousSignificant: Char? = null
+        while (index < expression.length) {
+            val char = expression[index]
+            when {
+                char.isWhitespace() -> index++
+                char == '\'' || char == '"' -> {
+                    index++
+                    while (index < expression.length && expression[index] != char) {
+                        if (expression[index] == '\\') index++
+                        index++
+                    }
+                    index++
+                    previousSignificant = char
+                }
+                char.isLetter() || char == '_' || char == '$' -> {
+                    val start = index
+                    while (index < expression.length &&
+                        (expression[index].isLetterOrDigit() || expression[index] == '_' || expression[index] == '$')
+                    ) {
+                        index++
+                    }
+                    val name = expression.substring(start, index)
+                    when {
+                        previousSignificant == '.' -> Unit // member/method name, not a root
+                        previousSignificant == '#' || previousSignificant == '@' -> return null
+                        name in ognlKeywords -> Unit
+                        else -> roots += aliases[name] ?: return null
+                    }
+                    previousSignificant = 'a'
+                }
+                else -> {
+                    previousSignificant = char
+                    index++
+                }
+            }
+        }
+        return roots.takeIf { it.isNotEmpty() }
     }
 
     private fun runtimeRawUses(
@@ -729,17 +785,14 @@ object MyBatisInvocationContractFactory {
                             includeDepth,
                         )
                     }
-                    if (isForeach && foreachScopedNames.isNotEmpty()) {
-                        val preForeachBound = intersectedBoundInternalNames(branchStates)
-                        foreachScopedNames.forEach { loopName ->
-                            if (loopName !in preForeachBound) {
-                                childBranchStates.forEach { it.boundInternalNames.remove(loopName) }
-                            }
-                        }
-                    }
-                    if (isConditionalBranch || isForeach) {
+                    if (isConditionalBranch) {
                         replaceBranchStates(branchStates, branchStates + childBranchStates)
                     }
+                    // Foreach iterations run in a copied binding context in stock
+                    // MyBatis: binds declared in the body (and the item/index names)
+                    // do not replace outer binds after the loop. Evidence collected
+                    // inside the body is already recorded in the scan, so the child
+                    // branch states are discarded and the incoming states preserved.
                 }
                 else -> if (node.nodeType == Node.TEXT_NODE || node.nodeType == Node.CDATA_SECTION_NODE) {
                     inspectText(node.nodeValue.orEmpty(), variables, branchStates, scan, source)

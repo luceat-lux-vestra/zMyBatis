@@ -192,9 +192,8 @@ object XmlMapperPreparationEngine {
             .groupingBy { it.source.sourceFileId to it.expression.trim() }
             .eachCount()
         val requirements = request.parameterContract.requirements
-        val rawRequirements = requirements.filter { it.usesRawInterpolation }
-        val perRequirementCounts = rawRequirements.map { requirement ->
-            requirement.provenance.evidence
+        val countsByRequirementId = requirements.associate { requirement ->
+            requirement.id to requirement.provenance.evidence
                 .asSequence()
                 .filterIsInstance<InputEvidence.Placeholder>()
                 .filter { it.kind == InputKind.RAW_INTERPOLATION }
@@ -202,19 +201,41 @@ object XmlMapperPreparationEngine {
                 .groupingBy { it }
                 .eachCount()
         }
-        val provenKeys = perRequirementCounts.flatMapTo(linkedSetOf()) { it.keys }
+        val provenKeys = countsByRequirementId.values.flatMapTo(linkedSetOf()) { it.keys }
         if (provenKeys != expected.keys) return rawInputUnsupported()
+        if (expected.isEmpty()) return null
+        if (requirements.isEmpty()) return rawInputUnsupported()
 
-        for ((key, expectedCount) in expected) {
-            val counts = perRequirementCounts.map { it[key] ?: 0 }
-            val matchedTotal = counts.sum() == expectedCount
-            val fannedOutToAllParameters =
-                requirements.size > 1 &&
-                    rawRequirements.size == requirements.size &&
-                    counts.all { it == expectedCount }
-            if (!matchedTotal && !fannedOutToAllParameters) {
-                return rawInputUnsupported()
+        // Mirror the contract factory's alias derivation so each caller root a
+        // raw expression references (e.g. both roots of prefix.concat(suffix))
+        // must carry the raw evidence itself; a total-count match attributed
+        // to only the first root is not proof for the others. An unrecognized
+        // free root must fan out to every requirement.
+        val aliases = buildMap {
+            requirements.forEachIndexed { ordinal, requirement ->
+                val evidence = requirement.provenance.evidence
+                evidence.filterIsInstance<InputEvidence.ExplicitParamAlias>()
+                    .forEach { put(it.alias, requirement.id) }
+                evidence.filterIsInstance<InputEvidence.MapperMethodParameter>()
+                    .forEach { parameter -> parameter.sourceName?.let { putIfAbsent(it, requirement.id) } }
+                putIfAbsent("param${ordinal + 1}", requirement.id)
             }
+        }
+        val hasMapperParameters = requirements.any { requirement ->
+            requirement.provenance.evidence.any { it is InputEvidence.MapperMethodParameter }
+        }
+        for ((key, expectedCount) in expected) {
+            val requiredIds = when {
+                requirements.size == 1 || !hasMapperParameters ->
+                    requirements.map { it.id }.toSet()
+                else -> MyBatisInvocationContractFactory
+                    .rawExpressionRoots(key.second, aliases)
+                    ?: requirements.map { it.id }.toSet()
+            }
+            val proven = requiredIds.all { id ->
+                countsByRequirementId[id]?.get(key) == expectedCount
+            }
+            if (!proven) return rawInputUnsupported()
         }
         return null
     }
