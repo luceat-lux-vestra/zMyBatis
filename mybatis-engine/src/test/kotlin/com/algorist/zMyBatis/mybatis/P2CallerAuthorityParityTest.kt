@@ -417,6 +417,76 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun includedConditionalBindsDoNotHideCallerRawUseOnAlternativePaths() {
+        val bind = """<bind name="${rawOpen}localName}" value="'safe'"/>"""
+        val select = "SELECT ${rawOpen}col}"
+        val scenarios = listOf(
+            """<choose><when test="flag">$bind $select</when><otherwise>$select</otherwise></choose>""",
+            """<choose><when test="flag">$bind</when></choose> $select""",
+            """<if test="flag">$bind</if> $select""",
+        )
+        for (scenario in scenarios) {
+            val source = xmlSource(
+                body = """
+                    <sql id="fragment">$scenario</sql>
+                    <select id="find">
+                        <include refid="fragment"><property name="localName" value="col"/></include>
+                    </select>
+                """.trimIndent(),
+                mapperParameters = listOf(
+                    parameter(0, "flag", "boolean", "flag"),
+                    parameter(1, "col", String::class.java.name, "col"),
+                ),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val (flag, column) = contract.requirements
+            assertFalse(flag.usesRawInterpolation)
+            assertTrue(scenario, column.usesRawInterpolation)
+            for (enabled in listOf(false, true)) {
+                val env = environment(
+                    contract,
+                    listOf(flag.id to InputValue.BooleanValue(enabled), column.id to InputValue.Text("caller")),
+                )
+                val prepared = xmlSuccess(request(source, contract, env))
+                assertEquals(if (enabled) "SELECT safe" else "SELECT caller", normalizeSql(prepared.sqlWithPlaceholders))
+                assertEquals(column.id, prepared.rawInterpolations.single().requirementId)
+            }
+        }
+    }
+
+    @Test
+    fun chooseRetainsOnlyBindingsGuaranteedByEveryPath() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="outer" value="'before'"/>
+                    <choose>
+                        <when test="first">
+                            <bind name="shared" value="'a'"/>
+                            <bind name="partial" value="'one'"/>
+                            #{partial}
+                        </when>
+                        <when test="second">
+                            <bind name="shared" value="'b'"/>
+                            #{partial}
+                        </when>
+                        <otherwise>
+                            <bind name="shared" value="'c'"/>
+                            <if test="third"><bind name="partial" value="'three'"/></if>
+                        </otherwise>
+                    </choose>
+                    #{outer}, #{shared}, #{partial}
+                </select>
+            """.trimIndent(),
+        )
+        val evidence = MyBatisInvocationContractFactory.build(source).requirements.single().provenance.evidence
+        assertEquals(
+            listOf("partial", "partial"),
+            evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+        )
+    }
+
+    @Test
     fun foreachRestoresOuterBindingsAndExposesOnlyPostLoopCallerReferences() {
         val source = xmlSource(
             body = """

@@ -198,10 +198,16 @@ internal object DynamicOgnlSafetyAdmission {
         if (content.length > MAX_XML_LENGTH) {
             return ParseRootOutcome.Failed(unsupported("DynamicScript[length]"))
         }
+        return try {
+            readXmlRoot(content, rootPath)
+        } catch (_: StackOverflowError) {
+            ParseRootOutcome.Failed(unsupported("DynamicScript[parser-depth]"))
+        }
+    }
+
+    private fun readXmlRoot(content: String, rootPath: String): ParseRootOutcome {
         val root = try {
             XPathParser(content, false, null, XMLMapperEntityResolver()).evalNode(rootPath)
-        } catch (_: StackOverflowError) {
-            return ParseRootOutcome.Failed(unsupported("DynamicScript[parser-depth]"))
         } catch (failure: BuilderException) {
             val prepFailure = if (isParserDepthLimitFailure(failure)) {
                 unsupported(REASON_SCRIPT_DEPTH)

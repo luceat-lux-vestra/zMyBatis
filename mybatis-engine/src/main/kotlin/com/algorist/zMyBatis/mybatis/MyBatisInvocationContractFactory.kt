@@ -528,7 +528,7 @@ object MyBatisInvocationContractFactory {
                             val attribute = attributes.item(index)
                             inspectText(substitute(attribute.nodeValue.orEmpty(), variables), scan, source)
                         }
-                        node.childNodes.forEachNode { child ->
+                        scan.visitChildren(node) { child ->
                             inspectNode(child, variables, fragments, fragmentStack, source, scan)
                         }
                     }
@@ -718,19 +718,41 @@ object MyBatisInvocationContractFactory {
 
             fun isLocal(name: String): Boolean = name in internalNames
 
-            // MyBatis copies bindings for trim variants and each foreach iteration. Includes
-            // expand inline. Undo only new names so a shadowed outer name stays visible.
+            // Trim variants and foreach copy bindings. An if may never run. In both cases
+            // only names already present on entry are guaranteed to be available afterwards.
             fun withBindingScope(tag: String, visit: () -> Unit) {
                 when (tag) {
-                    "trim", "where", "set", "foreach" -> {
-                        val start = declarations.size
-                        try {
-                            visit()
-                        } finally {
-                            while (declarations.size > start) internalNames.remove(declarations.removeLast())
-                        }
-                    }
+                    "trim", "where", "set", "foreach", "if" -> withLocalDeclarations { visit() }
                     else -> visit()
+                }
+            }
+
+            fun visitChildren(element: Element, visit: (Node) -> Unit) {
+                if (element.tagName != "choose") {
+                    element.childNodes.forEachNode(visit)
+                    return
+                }
+                // Each branch starts from the same bindings. Without an otherwise, no
+                // branch may run, so even names common to all when blocks are optional.
+                var common: Set<String>? = null
+                var exhaustive = false
+                for (branch in directChildren(element)) {
+                    if (branch.tagName == "otherwise") exhaustive = true
+                    val names = withLocalDeclarations { start ->
+                        visit(branch)
+                        declarations.subList(start, declarations.size).toSet()
+                    }
+                    common = common?.let { names.intersect(it) } ?: names
+                }
+                if (exhaustive) common.orEmpty().forEach(::declareLocal)
+            }
+
+            private inline fun <T> withLocalDeclarations(visit: (Int) -> T): T {
+                val start = declarations.size
+                try {
+                    return visit(start)
+                } finally {
+                    while (declarations.size > start) internalNames.remove(declarations.removeLast())
                 }
             }
         }

@@ -9,6 +9,7 @@ import com.algorist.zMyBatis.core.execution.TargetResolutionFailureKind
 import com.algorist.zMyBatis.core.source.ConventionalMyBatisDatabaseIds
 import com.intellij.database.Dbms
 import com.intellij.openapi.progress.ProcessCanceledException
+import java.util.concurrent.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -71,7 +72,7 @@ class DatabaseToolsTargetResolverTest {
 
     @Test
     fun targetSemanticsShareOneMetadataReadAndFailClosedOnUnavailableMetadata() {
-        val descriptor = descriptor("ds-1", "public")
+        val descriptor = descriptor(DATA_SOURCE_ID, SCHEMA)
         var reads = 0
         val target = resolveDatabaseToolsTarget(descriptor) {
             reads++
@@ -81,41 +82,49 @@ class DatabaseToolsTargetResolverTest {
         assertEquals(ConventionalMyBatisDatabaseIds.POSTGRESQL, target.effectiveDatabaseId?.value)
         assertEquals(SqlDialect.POSTGRESQL, target.sqlDialect)
 
-        val unknown = resolveDatabaseToolsTarget(descriptor) { throw IllegalStateException("metadata unavailable") }
-        assertEquals(null, unknown.effectiveDatabaseId)
-        assertEquals(SqlDialect.ANSI, unknown.sqlDialect)
+        for (failure in listOf(IllegalStateException(), IllegalArgumentException(), java.io.IOException())) {
+            val unknown = resolveDatabaseToolsTarget(descriptor) { throw failure }
+            assertSame(descriptor, unknown.descriptor)
+            assertEquals(null, unknown.effectiveDatabaseId)
+            assertEquals(SqlDialect.ANSI, unknown.sqlDialect)
+        }
     }
 
     @Test
-    fun targetLookupPreservesCancellationAndUnexpectedFailures() {
-        val descriptor = descriptor("ds-1", "public")
+    fun targetLookupPreservesCancellationAndFatalFailures() {
+        val descriptor = descriptor(DATA_SOURCE_ID, SCHEMA)
         val cancellation = ProcessCanceledException()
         assertSame(cancellation, assertThrows(ProcessCanceledException::class.java) {
             resolveDatabaseToolsTarget(descriptor) { throw cancellation }
         })
-        assertThrows(java.util.concurrent.CancellationException::class.java) {
-            resolveDatabaseToolsTarget(descriptor) { throw java.util.concurrent.CancellationException() }
-        }
-        assertThrows(IllegalArgumentException::class.java) {
-            resolveDatabaseToolsTarget(descriptor) { throw IllegalArgumentException() }
+        val cancelled = CancellationException()
+        assertSame(cancelled, assertThrows(CancellationException::class.java) {
+            resolveDatabaseToolsTarget(descriptor) { throw cancelled }
+        })
+        val fatal = LinkageError()
+        assertSame(fatal, assertThrows(LinkageError::class.java) {
+            resolveDatabaseToolsTarget(descriptor) { throw fatal }
+        })
+        assertThrows(InterruptedException::class.java) {
+            resolveDatabaseToolsTarget(descriptor) { throw InterruptedException() }
         }
     }
 
     @Test
     fun uniqueDatasourceAndSchemaResolveExactResourcesWithoutDbmsClassification() {
-        val descriptor = descriptor("ds-1", "public", "renamed-display")
+        val descriptor = descriptor(DATA_SOURCE_ID, SCHEMA, "renamed-display")
         val ds = Resource("datasource-1")
         val schema = Resource("schema-public")
 
         val result = ExactTargetSelectionPolicy.resolve(
             descriptor = descriptor,
             dataSources = listOf(
-                DataSourceCandidate("ds-1", ds),
-                DataSourceCandidate("ds-2", Resource("other")),
+                DataSourceCandidate(DATA_SOURCE_ID, ds),
+                DataSourceCandidate("ds-2", Resource(OTHER_NAME)),
             ),
             schemas = {
                 listOf(
-                    SchemaCandidate("public", schema),
+                    SchemaCandidate(SCHEMA, schema),
                     SchemaCandidate("audit", Resource("schema-audit")),
                 )
             },
@@ -131,9 +140,9 @@ class DatabaseToolsTargetResolverTest {
     fun missingDatasourceFailsBeforeSchemaLookup() {
         var schemaCalls = 0
         val result = ExactTargetSelectionPolicy.resolve(
-            descriptor = descriptor("wanted", "public"),
+            descriptor = descriptor("wanted", SCHEMA),
             dataSources = listOf(
-                DataSourceCandidate("other", Resource("other")),
+                DataSourceCandidate(OTHER_NAME, Resource(OTHER_NAME)),
                 DataSourceCandidate(null, Resource("unproven-id")),
             ),
             schemas = {
@@ -150,14 +159,14 @@ class DatabaseToolsTargetResolverTest {
     fun duplicateStableDatasourceIdFailsAmbiguousWithoutNameFallback() {
         var schemaCalls = 0
         val result = ExactTargetSelectionPolicy.resolve(
-            descriptor = descriptor("ds-1", "public", "display-name-is-not-authority"),
+            descriptor = descriptor(DATA_SOURCE_ID, SCHEMA, "display-name-is-not-authority"),
             dataSources = listOf(
-                DataSourceCandidate("ds-1", Resource("first")),
-                DataSourceCandidate("ds-1", Resource("second")),
+                DataSourceCandidate(DATA_SOURCE_ID, Resource("first")),
+                DataSourceCandidate(DATA_SOURCE_ID, Resource("second")),
             ),
             schemas = {
                 schemaCalls++
-                listOf(SchemaCandidate("public", Resource("schema")))
+                listOf(SchemaCandidate(SCHEMA, Resource("schema")))
             },
         )
 
@@ -168,9 +177,9 @@ class DatabaseToolsTargetResolverTest {
     @Test
     fun missingSchemaFailsClosed() {
         val result = ExactTargetSelectionPolicy.resolve(
-            descriptor = descriptor("ds-1", "public"),
-            dataSources = listOf(DataSourceCandidate("ds-1", Resource("ds"))),
-            schemas = { listOf(SchemaCandidate("other", Resource("other-schema"))) },
+            descriptor = descriptor(DATA_SOURCE_ID, SCHEMA),
+            dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource("ds"))),
+            schemas = { listOf(SchemaCandidate(OTHER_NAME, Resource("other-schema"))) },
         )
 
         assertFailure(result, TargetResolutionFailureKind.SCHEMA_MISSING)
@@ -179,12 +188,12 @@ class DatabaseToolsTargetResolverTest {
     @Test
     fun duplicateExactSchemaFailsAmbiguous() {
         val result = ExactTargetSelectionPolicy.resolve(
-            descriptor = descriptor("ds-1", "public"),
-            dataSources = listOf(DataSourceCandidate("ds-1", Resource("ds"))),
+            descriptor = descriptor(DATA_SOURCE_ID, SCHEMA),
+            dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource("ds"))),
             schemas = {
                 listOf(
-                    SchemaCandidate("public", Resource("schema-1")),
-                    SchemaCandidate("public", Resource("schema-2")),
+                    SchemaCandidate(SCHEMA, Resource("schema-1")),
+                    SchemaCandidate(SCHEMA, Resource("schema-2")),
                 )
             },
         )
@@ -195,9 +204,9 @@ class DatabaseToolsTargetResolverTest {
     @Test
     fun schemaMatchingIsExactAndCaseSensitive() {
         val result = ExactTargetSelectionPolicy.resolve(
-            descriptor = descriptor("ds-1", "Public"),
-            dataSources = listOf(DataSourceCandidate("ds-1", Resource("ds"))),
-            schemas = { listOf(SchemaCandidate("public", Resource("schema"))) },
+            descriptor = descriptor(DATA_SOURCE_ID, "Public"),
+            dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource("ds"))),
+            schemas = { listOf(SchemaCandidate(SCHEMA, Resource("schema"))) },
         )
 
         assertFailure(result, TargetResolutionFailureKind.SCHEMA_MISSING)
@@ -205,18 +214,18 @@ class DatabaseToolsTargetResolverTest {
 
     @Test
     fun displayNameChangesCannotAffectSelection() {
-        val dataSources = listOf(DataSourceCandidate("ds-1", Resource("ds")))
+        val dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource("ds")))
         val schemas: (Resource) -> List<SchemaCandidate<Resource>> = {
-            listOf(SchemaCandidate("public", Resource("schema")))
+            listOf(SchemaCandidate(SCHEMA, Resource("schema")))
         }
 
         val before = ExactTargetSelectionPolicy.resolve(
-            descriptor("ds-1", "public", "old-name"),
+            descriptor(DATA_SOURCE_ID, SCHEMA, "old-name"),
             dataSources,
             schemas,
         ) as ExactTargetSelectionResult.Success
         val after = ExactTargetSelectionPolicy.resolve(
-            descriptor("ds-1", "public", "new-name"),
+            descriptor(DATA_SOURCE_ID, SCHEMA, "new-name"),
             dataSources,
             schemas,
         ) as ExactTargetSelectionResult.Success
@@ -229,8 +238,8 @@ class DatabaseToolsTargetResolverTest {
     fun failureDiagnosticsContainNoResourcesOrSql() {
         val secretResource = Resource("jdbc-console-secret")
         val result = ExactTargetSelectionPolicy.resolve(
-            descriptor = descriptor("missing", "public"),
-            dataSources = listOf(DataSourceCandidate("other", secretResource)),
+            descriptor = descriptor("missing", SCHEMA),
+            dataSources = listOf(DataSourceCandidate(OTHER_NAME, secretResource)),
             schemas = { emptyList<SchemaCandidate<Resource>>() },
         )
 
@@ -261,4 +270,10 @@ class DatabaseToolsTargetResolverTest {
     }
 
     private data class Resource(val id: String)
+
+    private companion object {
+        const val DATA_SOURCE_ID = "ds-1"
+        const val SCHEMA = "public"
+        const val OTHER_NAME = "other"
+    }
 }

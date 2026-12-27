@@ -450,7 +450,7 @@ object JavaAnnotationSourceCaptureAdapter {
                 annotationMatches(annotation, annotationName)
             } ?: return@forEach
             val directAnnotationName = container.key.removeSuffix(".List")
-            val value = annotation.findAttributeValue("value")
+            val value = annotation.findAttributeValue(ATTR_VALUE)
                 ?: return StatementAnnotationsResolution.Failed
             val members = if (value is PsiArrayInitializerMemberValue) {
                 value.initializers.toList()
@@ -583,7 +583,7 @@ object JavaAnnotationSourceCaptureAdapter {
         ownerFileId: SourceFileId,
         state: CaptureState,
     ): StringsResolution {
-        val value = annotation.findAttributeValue("value")
+        val value = annotation.findAttributeValue(ATTR_VALUE)
             ?: return StringsResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_ANNOTATION_VALUE)
         val values = if (value is PsiArrayInitializerMemberValue) value.initializers.toList() else listOf(value)
         if (values.isEmpty()) {
@@ -604,7 +604,7 @@ object JavaAnnotationSourceCaptureAdapter {
         annotation: PsiAnnotation,
         ownerFileId: SourceFileId,
         state: CaptureState,
-        attributeName: String = "value",
+        attributeName: String = ATTR_VALUE,
     ): StringResolution {
         val value = annotation.findAttributeValue(attributeName)
             ?: return StringResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_ANNOTATION_VALUE)

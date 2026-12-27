@@ -13,7 +13,7 @@ import com.intellij.database.psi.DbDataSource
 import com.intellij.database.psi.DbPsiFacade
 import com.intellij.database.util.DasUtil
 import com.intellij.database.util.DbImplUtil
-import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.diagnostic.ControlFlowException
 import com.intellij.openapi.project.Project
 import java.util.concurrent.CancellationException
 
@@ -123,13 +123,7 @@ internal fun resolveDatabaseToolsTarget(
     descriptor: ExecutionTargetDescriptor,
     dbmsLookup: () -> Dbms?,
 ): ResolvedExecutionTarget {
-    val dbms = try {
-        dbmsLookup()
-    } catch (failure: IllegalStateException) {
-        // CancellationException is also an IllegalStateException.
-        if (failure is CancellationException) throw failure
-        null
-    }
+    val dbms = readDataSourceMetadata(dbmsLookup)
     return ResolvedExecutionTarget(
         descriptor = descriptor,
         effectiveDatabaseId = classifyDatabaseToolsDatabaseId(dbms),
@@ -137,16 +131,23 @@ internal fun resolveDatabaseToolsTarget(
     )
 }
 
-internal fun databaseToolsStableDataSourceId(dataSource: DbDataSource): String? = try {
+internal fun databaseToolsStableDataSourceId(dataSource: DbDataSource): String? = readDataSourceMetadata {
     DbImplUtil.getMaybeLocalDataSource(dataSource)
         ?.uniqueId
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
-} catch (ex: ProcessCanceledException) {
-    throw ex
-} catch (_: Exception) {
-    null
 }
+
+// Only ordinary metadata failures mean "unknown". Preserve platform control flow and fatal errors.
+private inline fun <T> readDataSourceMetadata(lookup: () -> T?): T? =
+    runCatching(lookup).getOrElse { failure ->
+        if (failure !is Exception || failure is ControlFlowException ||
+            failure is CancellationException || failure is InterruptedException
+        ) {
+            throw failure
+        }
+        null
+    }
 
 /**
  * Database Tools DBMS identity determines MyBatis databaseId and the SQL literal dialect.
