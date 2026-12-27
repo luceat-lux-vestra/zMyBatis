@@ -391,6 +391,13 @@ object JavaAnnotationSourceCaptureAdapter {
             initialClass
         }
 
+        for (superType in collectEditableJavaSuperTypes(enumClass)) {
+            when (val synced = state.authoritativeSuperType(superType)) {
+                is EnumClassResolution.Resolved -> Unit
+                is EnumClassResolution.Failed -> return EnumResolution.Failed(synced.failure)
+            }
+        }
+
         val constants = enumClass.fields
             .filterIsInstance<PsiEnumConstant>()
             .mapNotNull { it.name.takeIf(String::isNotBlank) }
@@ -403,6 +410,24 @@ object JavaAnnotationSourceCaptureAdapter {
                 definesOrdinalPropertyGetter = enumDefinesPropertyGetter(enumClass, "getOrdinal", "isOrdinal"),
             ),
         )
+    }
+
+    internal fun collectEditableJavaSuperTypes(psiClass: PsiClass): List<PsiClass> {
+        val visited = LinkedHashSet<PsiClass>()
+        val result = ArrayList<PsiClass>()
+        fun visit(current: PsiClass) {
+            for (superClass in current.supers) {
+                val qualified = superClass.qualifiedName
+                if (qualified == "java.lang.Enum" || qualified == "java.lang.Object") continue
+                if (!visited.add(superClass)) continue
+                if (isEditableJavaSourceEnum(superClass)) {
+                    result += superClass
+                }
+                visit(superClass)
+            }
+        }
+        visit(psiClass)
+        return result
     }
 
     internal fun isEditableJavaSourceEnum(psiClass: PsiClass): Boolean {
@@ -825,6 +850,59 @@ object JavaAnnotationSourceCaptureAdapter {
                 return FieldResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
             }
             return FieldResolution.Resolved(field, capturedBeforeSynchronization)
+        }
+
+        fun authoritativeSuperType(initialSuperType: PsiClass): EnumClassResolution {
+            val qualifiedName = initialSuperType.qualifiedName
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
+            val initialFile = initialSuperType.containingFile
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
+            val virtualFile = initialFile.virtualFile
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.DEPENDENT_SOURCE_UNAVAILABLE)
+
+            val capturedBefore = when (val result = captureAdditionalAuthoritySnapshot(initialFile)) {
+                is SnapshotResolution.Resolved -> result.snapshot
+                is SnapshotResolution.Failed -> return EnumClassResolution.Failed(result.failure)
+            }
+
+            val fileDocumentManager = FileDocumentManager.getInstance()
+            val cachedDocument = fileDocumentManager.getCachedDocument(virtualFile)
+            if (cachedDocument == null) {
+                if (initialFile.text != capturedBefore.content || !rangeMatchesSnapshot(initialSuperType, capturedBefore)) {
+                    return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+                }
+                return EnumClassResolution.Resolved(initialSuperType)
+            }
+
+            val documentManager = PsiDocumentManager.getInstance(project)
+            if (documentManager.isCommitted(cachedDocument) && !fileDocumentManager.isDocumentUnsaved(cachedDocument)) {
+                if (initialFile.text != capturedBefore.content || !rangeMatchesSnapshot(initialSuperType, capturedBefore)) {
+                    return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+                }
+                return EnumClassResolution.Resolved(initialSuperType)
+            }
+            if (!documentManager.isCommitted(cachedDocument)) {
+                documentManager.commitDocument(cachedDocument)
+            }
+            val synchronizedFile = documentManager.getPsiFile(cachedDocument)
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+            val capturedAfter = when (val result = captureAdditionalAuthoritySnapshot(synchronizedFile)) {
+                is SnapshotResolution.Resolved -> result.snapshot
+                is SnapshotResolution.Failed -> return EnumClassResolution.Failed(result.failure)
+            }
+            if (capturedBefore != capturedAfter) {
+                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+            }
+            if (synchronizedFile.text != capturedBefore.content) {
+                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+            }
+            val resolvedSuper = PsiTreeUtil.findChildrenOfType(synchronizedFile, PsiClass::class.java)
+                .singleOrNull { it.qualifiedName == qualifiedName }
+                ?: return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
+            if (!rangeMatchesSnapshot(resolvedSuper, capturedBefore)) {
+                return EnumClassResolution.Failed(JavaAnnotationSourceCaptureFailure.SOURCE_PSI_MISMATCH)
+            }
+            return EnumClassResolution.Resolved(resolvedSuper)
         }
 
         fun authoritativeEnumClass(initialEnumClass: PsiClass): EnumClassResolution {

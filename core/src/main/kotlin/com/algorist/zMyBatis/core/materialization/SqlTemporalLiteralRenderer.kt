@@ -15,16 +15,27 @@ import java.util.Locale
 internal object SqlTemporalLiteralRenderer {
     private const val MSSQL_MIN_YEAR = 1
     private const val MSSQL_MAX_YEAR = 9999
+    private const val MYSQL_MIN_YEAR = 1000
+    private const val MYSQL_MAX_YEAR = 9999
+    private const val ORACLE_MIN_YEAR = -4712
+    private const val ORACLE_MAX_YEAR = 9999
     private const val MSSQL_MAX_OFFSET_SECONDS = 14 * 3600
     private const val MSSQL_MIN_NANO_STEP = 100
-    private const val MYSQL_MIN_UNIXTIME_SEC = 0L
-    private const val MYSQL_MAX_UNIXTIME_SEC = 2_147_483_647L
+    private const val SUB_MICROSECOND_NANO_STEP = 1_000
 
     fun renderDate(dialect: SqlDialect, value: LocalDate): RenderResult {
         val formatted = DateTimeFormatter.ISO_LOCAL_DATE.format(value)
         return when (dialect) {
-            SqlDialect.POSTGRESQL, SqlDialect.MYSQL, SqlDialect.ORACLE, SqlDialect.H2 ->
+            SqlDialect.POSTGRESQL, SqlDialect.H2 ->
                 RenderResult.Ready("DATE '$formatted'")
+            SqlDialect.MYSQL -> {
+                if (!isSupportedMysqlYear(value.year)) return RenderResult.ValueUnsupported
+                RenderResult.Ready("DATE '$formatted'")
+            }
+            SqlDialect.ORACLE -> {
+                if (!isSupportedOracleYear(value.year)) return RenderResult.ValueUnsupported
+                RenderResult.Ready("DATE '$formatted'")
+            }
             SqlDialect.MSSQL -> {
                 if (!isSupportedMssqlYear(value.year)) return RenderResult.ValueUnsupported
                 RenderResult.Ready("CAST('$formatted' AS date)")
@@ -34,8 +45,12 @@ internal object SqlTemporalLiteralRenderer {
     }
 
     fun renderTime(dialect: SqlDialect, value: LocalTime): RenderResult = when (dialect) {
-        SqlDialect.POSTGRESQL, SqlDialect.MYSQL, SqlDialect.H2 ->
+        SqlDialect.POSTGRESQL, SqlDialect.H2 ->
             RenderResult.Ready("TIME '${formatLocalTime(value)}'")
+        SqlDialect.MYSQL -> {
+            if (value.nano % SUB_MICROSECOND_NANO_STEP != 0) return RenderResult.ValueUnsupported
+            RenderResult.Ready("TIME '${formatLocalTime(value)}'")
+        }
         SqlDialect.MSSQL -> {
             if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
             RenderResult.Ready("CAST('${formatLocalTime(value, maxFractionDigits = 7)}' AS time)")
@@ -46,8 +61,18 @@ internal object SqlTemporalLiteralRenderer {
     fun renderDateTime(dialect: SqlDialect, value: LocalDateTime): RenderResult {
         val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(value.toLocalDate())
         return when (dialect) {
-            SqlDialect.POSTGRESQL, SqlDialect.MYSQL, SqlDialect.ORACLE, SqlDialect.H2 ->
+            SqlDialect.POSTGRESQL, SqlDialect.H2 ->
                 RenderResult.Ready("TIMESTAMP '$datePart ${formatLocalTime(value.toLocalTime())}'")
+            SqlDialect.MYSQL -> {
+                if (!isSupportedMysqlYear(value.year) || value.nano % SUB_MICROSECOND_NANO_STEP != 0) {
+                    return RenderResult.ValueUnsupported
+                }
+                RenderResult.Ready("TIMESTAMP '$datePart ${formatLocalTime(value.toLocalTime())}'")
+            }
+            SqlDialect.ORACLE -> {
+                if (!isSupportedOracleYear(value.year)) return RenderResult.ValueUnsupported
+                RenderResult.Ready("TIMESTAMP '$datePart ${formatLocalTime(value.toLocalTime())}'")
+            }
             SqlDialect.MSSQL -> {
                 if (!isSupportedMssqlYear(value.year) || value.nano % MSSQL_MIN_NANO_STEP != 0) {
                     return RenderResult.ValueUnsupported
@@ -64,7 +89,10 @@ internal object SqlTemporalLiteralRenderer {
             return RenderResult.MetadataUnsupported
         }
         if (dialect == SqlDialect.MYSQL) {
-            return renderMysqlInstant(value)
+            // MySQL has no timezone-aware TIMESTAMP literal independent of session time_zone;
+            // FROM_UNIXTIME produces a session-local DATETIME that collapses instants across DST
+            // fallback transitions unless a UTC session is guaranteed.
+            return RenderResult.ValueUnsupported
         }
         val utc = try {
             value.atOffset(ZoneOffset.UTC)
@@ -74,6 +102,7 @@ internal object SqlTemporalLiteralRenderer {
         return when (dialect) {
             SqlDialect.POSTGRESQL -> RenderResult.Ready("TIMESTAMPTZ '${DateTimeFormatter.ISO_INSTANT.format(value)}'")
             SqlDialect.ORACLE -> {
+                if (!isSupportedOracleYear(utc.year)) return RenderResult.ValueUnsupported
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
                 val timePart = formatLocalTime(utc.toLocalTime())
                 RenderResult.Ready("TIMESTAMP '$datePart $timePart +00:00'")
@@ -97,7 +126,7 @@ internal object SqlTemporalLiteralRenderer {
 
     fun renderOffsetDateTime(dialect: SqlDialect, value: OffsetDateTime): RenderResult {
         if (dialect == SqlDialect.MYSQL) {
-            return renderInstant(dialect, value.toInstant())
+            return RenderResult.ValueUnsupported
         }
         val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(value.toLocalDate())
         val timePart = formatLocalTime(value.toLocalTime())
@@ -108,6 +137,14 @@ internal object SqlTemporalLiteralRenderer {
                 RenderResult.Ready("TIMESTAMPTZ '${datePart}T$timePart$offsetText'")
             }
             SqlDialect.ORACLE -> {
+                val utcYear = try {
+                    value.withOffsetSameInstant(ZoneOffset.UTC).year
+                } catch (_: DateTimeException) {
+                    return RenderResult.ValueUnsupported
+                }
+                if (!isSupportedOracleYear(value.year) || !isSupportedOracleYear(utcYear)) {
+                    return RenderResult.ValueUnsupported
+                }
                 val offsetText = formatNumericOffset(value.offset, allowSeconds = false)
                     ?: return RenderResult.ValueUnsupported
                 RenderResult.Ready("TIMESTAMP '$datePart $timePart $offsetText'")
@@ -120,23 +157,6 @@ internal object SqlTemporalLiteralRenderer {
             }
             SqlDialect.MYSQL, SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
-    }
-
-    private fun renderMysqlInstant(value: Instant): RenderResult {
-        // FROM_UNIXTIME interprets its argument as UTC epoch seconds and converts into the
-        // active MySQL session time_zone, preserving the exact instant regardless of session offset.
-        val epochSec = value.epochSecond
-        val nano = value.nano
-        if (epochSec !in MYSQL_MIN_UNIXTIME_SEC..MYSQL_MAX_UNIXTIME_SEC || nano % 1_000 != 0) {
-            return RenderResult.ValueUnsupported
-        }
-        val literal = if (nano == 0) {
-            "FROM_UNIXTIME($epochSec)"
-        } else {
-            val micros = String.format(Locale.ROOT, "%06d", nano / 1_000).trimEnd('0')
-            "FROM_UNIXTIME($epochSec.$micros)"
-        }
-        return RenderResult.Ready(literal)
     }
 
     private fun renderMssqlOffsetDateTime(value: OffsetDateTime, datePart: String): RenderResult {
@@ -184,4 +204,10 @@ internal object SqlTemporalLiteralRenderer {
 
     private fun isSupportedMssqlYear(year: Int): Boolean =
         year in MSSQL_MIN_YEAR..MSSQL_MAX_YEAR
+
+    private fun isSupportedMysqlYear(year: Int): Boolean =
+        year in MYSQL_MIN_YEAR..MYSQL_MAX_YEAR
+
+    private fun isSupportedOracleYear(year: Int): Boolean =
+        year != 0 && year in ORACLE_MIN_YEAR..ORACLE_MAX_YEAR
 }

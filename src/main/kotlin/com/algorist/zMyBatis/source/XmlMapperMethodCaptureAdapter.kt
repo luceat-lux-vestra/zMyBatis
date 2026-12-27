@@ -191,11 +191,19 @@ object XmlMapperMethodCaptureAdapter {
         for (parameter in method.parameterList.parameters) {
             val resolved = (parameter.type as? PsiClassType)?.resolve() ?: continue
             if (!resolved.isEnum) continue
-            if (!JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(resolved)) continue
-            val enumJavaFile = resolved.containingFile as? PsiJavaFile ?: continue
-            val enumVf = enumJavaFile.virtualFile ?: continue
-            if (enumVf != mapperVirtualFile) {
-                files += enumVf
+            if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(resolved)) {
+                val enumJavaFile = resolved.containingFile as? PsiJavaFile ?: continue
+                val enumVf = enumJavaFile.virtualFile ?: continue
+                if (enumVf != mapperVirtualFile) {
+                    files += enumVf
+                }
+            }
+            for (superType in JavaAnnotationSourceCaptureAdapter.collectEditableJavaSuperTypes(resolved)) {
+                val superJavaFile = superType.containingFile as? PsiJavaFile ?: continue
+                val superVf = superJavaFile.virtualFile ?: continue
+                if (superVf != mapperVirtualFile) {
+                    files += superVf
+                }
             }
         }
         return files.toList()
@@ -318,7 +326,7 @@ object XmlMapperMethodCaptureAdapter {
             ) {
                 is EnumCaptureResult.None -> null
                 is EnumCaptureResult.Captured -> {
-                    enumRes.additionalSnapshot?.let { snap ->
+                    enumRes.additionalSnapshots.forEach { snap ->
                         additionalSnapshotsByFileId[snap.fileId] = snap
                     }
                     enumRes.metadata
@@ -401,22 +409,28 @@ object XmlMapperMethodCaptureAdapter {
         val psiClass = (type as? PsiClassType)?.resolve() ?: return EnumCaptureResult.None
         if (!psiClass.isEnum) return EnumCaptureResult.None
 
-        var additionalSnapshot: SourceSnapshot? = null
-        if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(psiClass)) {
-            val enumJavaFile = psiClass.containingFile as PsiJavaFile
-            val enumVf = enumJavaFile.virtualFile
+        val snapshots = LinkedHashMap<com.algorist.zMyBatis.core.source.SourceFileId, SourceSnapshot>()
+        val sourceTypes = buildList {
+            if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(psiClass)) {
+                add(psiClass)
+            }
+            addAll(JavaAnnotationSourceCaptureAdapter.collectEditableJavaSuperTypes(psiClass))
+        }
+        for (sourceType in sourceTypes) {
+            val sourceJavaFile = sourceType.containingFile as PsiJavaFile
+            val sourceVf = sourceJavaFile.virtualFile
                 ?: return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
-            if (enumVf == mapperVirtualFile) {
-                if (enumJavaFile.text != mapperSnapshot.content) {
+            if (sourceVf == mapperVirtualFile) {
+                if (sourceJavaFile.text != mapperSnapshot.content) {
                     return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
                 }
             } else {
-                val enumSnapshot = enumSnapshotsByVirtualFile[enumVf]
+                val typeSnapshot = enumSnapshotsByVirtualFile[sourceVf]
                     ?: return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
-                if (enumJavaFile.text != enumSnapshot.content) {
+                if (sourceJavaFile.text != typeSnapshot.content) {
                     return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
                 }
-                additionalSnapshot = enumSnapshot
+                snapshots[typeSnapshot.fileId] = typeSnapshot
             }
         }
 
@@ -439,7 +453,7 @@ object XmlMapperMethodCaptureAdapter {
                     "isOrdinal",
                 ),
             ),
-            additionalSnapshot = additionalSnapshot,
+            additionalSnapshots = snapshots.values.toList(),
         )
     }
 
@@ -447,7 +461,7 @@ object XmlMapperMethodCaptureAdapter {
         data object None : EnumCaptureResult
         data class Captured(
             val metadata: JavaEnumMetadata,
-            val additionalSnapshot: SourceSnapshot?,
+            val additionalSnapshots: List<SourceSnapshot>,
         ) : EnumCaptureResult
         data class Failed(val failure: XmlMapperMethodCaptureFailure) : EnumCaptureResult
     }

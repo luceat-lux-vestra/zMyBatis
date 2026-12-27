@@ -233,8 +233,17 @@ final class SlotTrackingSession {
             }
             List<String> current = scopeStack.peek();
             if (current != null) {
+                String normalized = expression == null ? "" : expression;
+                for (int i = current.size() - 2; i >= 0; i -= 2) {
+                    if (name.equals(current.get(i))) {
+                        if (normalized.equals(current.get(i + 1))) {
+                            return;
+                        }
+                        break;
+                    }
+                }
                 current.add(name);
-                current.add(expression == null ? "" : expression);
+                current.add(normalized);
             }
         }
 

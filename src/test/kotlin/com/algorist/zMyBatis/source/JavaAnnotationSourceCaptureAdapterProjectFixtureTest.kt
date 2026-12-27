@@ -485,11 +485,19 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
     }
 
     fun testEnumParameterCapturesConstantNamesWithoutRetainingPsi() {
+        val labelInterface = myFixture.addClass(
+            """
+            package fixture;
+
+            public interface OrderLabels {
+            }
+            """.trimIndent(),
+        )
         val enumClass = myFixture.addClass(
             """
             package fixture;
 
-            public enum OrderStatus {
+            public enum OrderStatus implements OrderLabels {
                 OPEN,
                 PENDING,
                 CLOSED
@@ -577,7 +585,11 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
             ),
             fifth.enumMetadata,
         )
-        assertEquals(3, capture.additionalAuthoritySnapshots.size)
+        assertEquals(4, capture.additionalAuthoritySnapshots.size)
+        val labelInterfaceVf = labelInterface.containingFile.virtualFile
+        assertTrue(
+            capture.additionalAuthoritySnapshots.any { it.fileId.value == "vfs:${labelInterfaceVf.url}" },
+        )
 
         // Freshness check: editing OrderStatus.java invalidates the captured enum authority snapshot
         assertEquals(

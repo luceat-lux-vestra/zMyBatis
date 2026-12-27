@@ -177,7 +177,7 @@ internal object XmlMapperPreparationProjection {
             directChildren(mapper.document.documentElement)
                 .filter { it.tagName == "sql" && it.getAttribute("id").isNotBlank() }
                 .forEach { fragment ->
-                    val id = fragment.getAttribute("id").trim()
+                    val id = fragment.getAttribute("id")
                     val node = XmlIncludeGraphResolver.FragmentNode(
                         identity = XmlIncludeGraphResolver.FragmentIdentity(
                             sourceFileId = mapper.sourceFileId,

@@ -375,10 +375,15 @@ class PreparedPlanSqlMaterializerTest {
             "SELECT TIMESTAMPTZ '2026-11-18T03:00:17Z', TIMESTAMPTZ '2026-11-18T12:34:56+09:00'",
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "PostgreSQL", SqlDialect.POSTGRESQL), acceptAllValidator)).executionSql,
         )
-        assertEquals(
-            "SELECT FROM_UNIXTIME(${instant.epochSecond}), FROM_UNIXTIME(${offsetDateTime.toInstant().epochSecond})",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "MySQL", SqlDialect.MYSQL), acceptAllValidator)).executionSql,
-        )
+        // MySQL has no timezone-aware TIMESTAMP literal independent of session time_zone;
+        // Instant and OffsetDateTime fail closed rather than risking DST ambiguity via FROM_UNIXTIME.
+        temporalBindings.forEach { tzTemporal ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(tzTemporal.copy(index = 0)), "MySQL", SqlDialect.MYSQL), acceptAllValidator),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                "prepared-plan-sql-binding-value-unsupported",
+            )
+        }
         assertEquals(
             "SELECT TIMESTAMP '2026-11-18 03:00:17 +00:00', TIMESTAMP '2026-11-18 12:34:56 +09:00'",
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?, ?", temporalBindings, "Oracle", SqlDialect.ORACLE), acceptAllValidator)).executionSql,
@@ -471,11 +476,11 @@ class PreparedPlanSqlMaterializerTest {
             )
             val mysql = ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(bindings[2].copy(index = 0)), "MySQL", SqlDialect.MYSQL),
+                    plan("SELECT ?", listOf(bindings[0]), "MySQL", SqlDialect.MYSQL),
                     acceptAllValidator,
                 ),
             )
-            assertEquals("SELECT FROM_UNIXTIME(1794970817.0005)", mysql.executionSql)
+            assertEquals("SELECT TIME '12:34:56.123'", mysql.executionSql)
         } finally {
             Locale.setDefault(previous)
         }
@@ -500,14 +505,11 @@ class PreparedPlanSqlMaterializerTest {
             "SELECT TIMESTAMP WITH TIME ZONE '2026-01-01 00:00:00+05:30:45'",
             ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), "H2", SqlDialect.H2), acceptAllValidator)).executionSql,
         )
-        assertEquals(
-            "SELECT FROM_UNIXTIME(${secondOffset.toInstant().epochSecond})",
-            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), "MySQL", SqlDialect.MYSQL), acceptAllValidator)).executionSql,
-        )
-        // Oracle and MSSQL do not support second-precision offsets -> fail closed instead of silently truncating
+        // Oracle, MSSQL, and MySQL (without verified UTC session) fail closed
         listOf(
             "Oracle" to SqlDialect.ORACLE,
             "Microsoft SQL Server" to SqlDialect.MSSQL,
+            "MySQL" to SqlDialect.MYSQL,
         ).forEach { (dbId, dialect) ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(b), dbId, dialect), acceptAllValidator),
@@ -672,25 +674,66 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
-    fun mysqlInstantRejectsOutOfRangeEpochAndSubMicrosecondPrecision() {
-        val preEpoch = binding(
+    fun mysqlFloatingPointUsesScientificNotationAndTemporalBoundsFailClosed() {
+        val floatOne = binding(
             0,
-            InputValue.InstantValue(Instant.parse("1969-12-31T23:59:59Z")),
-            "java.time.Instant",
+            InputValue.DecimalValue(BigDecimal("1.0")),
+            "java.lang.Float",
             null,
-            "org.apache.ibatis.type.InstantTypeHandler",
+            "org.apache.ibatis.type.FloatTypeHandler",
         )
-        val subMicro = binding(
-            0,
-            InputValue.InstantValue(Instant.ofEpochSecond(1_700_000_000L, 1)),
-            "java.time.Instant",
+        val doubleOne = binding(
+            1,
+            InputValue.DecimalValue(BigDecimal("1.0")),
+            "java.lang.Double",
             null,
-            "org.apache.ibatis.type.InstantTypeHandler",
+            "org.apache.ibatis.type.DoubleTypeHandler",
         )
-        listOf(preEpoch, subMicro).forEach { bad ->
+        val negDouble = binding(
+            2,
+            InputValue.DecimalValue(BigDecimal("-2.5")),
+            "java.lang.Double",
+            null,
+            "org.apache.ibatis.type.DoubleTypeHandler",
+        )
+        val mysqlFloat = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ? / 3, ? / 3, 1-?", listOf(floatOne, doubleOne, negDouble), "MySQL", SqlDialect.MYSQL),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals("SELECT 1.0E0 / 3, 1.0E0 / 3, 1-(-2.5E0)", mysqlFloat.executionSql)
+
+        // MySQL temporal year bounds (1000..9999) and microsecond precision (nano % 1000 == 0)
+        listOf(
+            binding(0, InputValue.DateValue(LocalDate.of(999, 12, 31)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
+            binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
+            binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_789)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(999, 12, 31, 0, 0, 0)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(2026, 1, 1, 12, 34, 56, 1)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
+        ).forEach { badMysql ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?", listOf(bad), "MySQL", SqlDialect.MYSQL),
+                    plan("SELECT ?", listOf(badMysql), "MySQL", SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                "prepared-plan-sql-binding-value-unsupported",
+            )
+        }
+
+        // Oracle temporal year bounds (-4712..9999, excluding year 0)
+        listOf(
+            binding(0, InputValue.DateValue(LocalDate.of(0, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
+            binding(0, InputValue.DateValue(LocalDate.of(-4713, 12, 31)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
+            binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(10000, 1, 1, 0, 0, 0)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
+            binding(0, InputValue.InstantValue(Instant.parse("+10000-01-01T00:00:00Z")), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:00:00-02:00")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+        ).forEach { badOracle ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ? FROM dual", listOf(badOracle), "Oracle", SqlDialect.ORACLE),
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,

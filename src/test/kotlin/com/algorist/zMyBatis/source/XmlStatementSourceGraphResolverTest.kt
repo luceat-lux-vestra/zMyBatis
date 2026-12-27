@@ -114,6 +114,36 @@ class XmlStatementSourceGraphResolverTest {
     }
 
     @Test
+    fun paddedFragmentIdsAndIncludeRefidsMatchVerbatimWithoutTrimming() {
+        val padded = document(
+            "padded.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  <sql id="columns ">id</sql>
+                  <select id="find">SELECT <include refid="columns "/> FROM t</select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val graph = resolved(resolve(rootId(padded, "a.Mapper", "find"), padded))
+        assertEquals(listOf("vfs:padded.xml"), graph.sourceSnapshots.map { it.fileId.value })
+        assertEquals(1, graph.dependencies.size)
+
+        val unpaddedRef = document(
+            "unpadded-ref.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  <sql id="columns ">id</sql>
+                  <select id="find">SELECT <include refid="columns"/> FROM t</select>
+                </mapper>
+            """.trimIndent(),
+        )
+        assertTrue(
+            failed(resolve(rootId(unpaddedRef, "a.Mapper", "find"), unpaddedRef))
+                is XmlStatementSourceGraphFailure.MissingFragment,
+        )
+    }
+
+    @Test
     fun databaseIdDependentRootFailsNarrowlyWithoutAuthorityOrWithUnprovenCustomMapping() {
         val conventional = document(
             "conventional.xml",

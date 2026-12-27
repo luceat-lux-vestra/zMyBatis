@@ -110,14 +110,14 @@ object XmlIncludeGraphResolver {
         var edgeVisits = 0
 
         fun resolveTarget(include: IncludeRef<R>): TargetResult<F, R> {
-            val trimmed = include.refid.trim()
-            if (trimmed.isEmpty() || containsPropertyPlaceholder(trimmed)) {
+            val rawRefid = include.refid
+            if (rawRefid.isBlank() || containsPropertyPlaceholder(rawRefid)) {
                 return TargetResult.Failed(ResolutionFailure.UnsupportedReference(include))
             }
-            val canonicalName = if ('.' in trimmed) {
-                trimmed
+            val canonicalName = if ('.' in rawRefid) {
+                rawRefid
             } else {
-                "${include.ownerNamespace}.$trimmed"
+                "${include.ownerNamespace}.$rawRefid"
             }
             val candidates = candidatesByCanonicalName[canonicalName].orEmpty()
             return when (

@@ -101,18 +101,19 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                     index,
                     tracker
                 );
-                ForEachSqlNode trackedForEach = new ForEachSqlNode(
-                    configuration,
-                    iterationBody,
-                    collection,
-                    nullable,
-                    index,
-                    item,
-                    open,
-                    close,
-                    separator
+                wrapped.add(
+                    new SlotTrackingForEachSqlNode(
+                        configuration,
+                        iterationBody,
+                        collection,
+                        nullable,
+                        index,
+                        item,
+                        open,
+                        close,
+                        separator
+                    )
                 );
-                wrapped.add(new SlotTrackingForEachSqlNode(trackedForEach, collection));
             } else if (child instanceof TrimSqlNode trimNode) {
                 wrapped.add(new SlotTrackingScopedSqlNode(trimNode, tracker));
             } else {
@@ -228,21 +229,68 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
      * accumulate quadratically across iterations.
      */
     private static final class SlotTrackingForEachSqlNode implements SqlNode {
-        private final ForEachSqlNode delegate;
-        private final String collectionExpression;
+        private static final String SYNTHETIC_COLLECTION_KEY = "__zmybatis_foreach_collection__";
 
-        SlotTrackingForEachSqlNode(ForEachSqlNode delegate, String collectionExpression) {
-            this.delegate = delegate;
+        private final Configuration configuration;
+        private final SqlNode contents;
+        private final String collectionExpression;
+        private final Boolean nullable;
+        private final String index;
+        private final String item;
+        private final String open;
+        private final String close;
+        private final String separator;
+
+        SlotTrackingForEachSqlNode(
+                Configuration configuration,
+                SqlNode contents,
+                String collectionExpression,
+                Boolean nullable,
+                String index,
+                String item,
+                String open,
+                String close,
+                String separator) {
+            this.configuration = configuration;
+            this.contents = contents;
             this.collectionExpression = collectionExpression;
+            this.nullable = nullable;
+            this.index = index;
+            this.item = item;
+            this.open = open;
+            this.close = close;
+            this.separator = separator;
         }
 
         @Override
         public boolean apply(DynamicContext context) {
-            Object collectionValue = OgnlCache.getValue(collectionExpression, context.getBindings());
+            Map<String, Object> bindings = context.getBindings();
+            Object collectionValue = OgnlCache.getValue(collectionExpression, bindings);
             if (collectionValue instanceof SandboxDtoMap) {
                 throw new SandboxDtoMap.DtoForEachIterationUnsupportedException();
             }
-            return delegate.apply(context);
+            boolean hadPrevious = bindings.containsKey(SYNTHETIC_COLLECTION_KEY);
+            Object previous = bindings.put(SYNTHETIC_COLLECTION_KEY, collectionValue);
+            try {
+                ForEachSqlNode delegate = new ForEachSqlNode(
+                    configuration,
+                    contents,
+                    SYNTHETIC_COLLECTION_KEY,
+                    nullable,
+                    index,
+                    item,
+                    open,
+                    close,
+                    separator
+                );
+                return delegate.apply(context);
+            } finally {
+                if (hadPrevious) {
+                    bindings.put(SYNTHETIC_COLLECTION_KEY, previous);
+                } else {
+                    bindings.remove(SYNTHETIC_COLLECTION_KEY);
+                }
+            }
         }
     }
 

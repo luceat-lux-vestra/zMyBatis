@@ -528,6 +528,66 @@ public class SlotTrackingLanguageDriverTest {
         assertEquals(List.of("value", "'safe'", "value", "_parameter"), origins.get(0));
     }
 
+    @Test
+    public void repeatedScalarValueInterpolationDoesNotAccumulateDuplicateOriginsAndForeachEvaluatesCollectionOnce() throws Exception {
+        // 1. Repeated ${value} on a single scalar parameter must keep O(1) origin entries instead of O(n^2) copies
+        String repeatedRawXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+            <mapper namespace="demo.RepeatedRawMapper">
+              <select id="q">
+                SELECT ${value}, ${value}, ${value}, ${value}
+              </select>
+            </mapper>
+            """;
+        Map<String, Object> repeatedSandbox = invokeSandboxXml(
+            List.of("demo/RepeatedRawMapper.xml"),
+            List.of(repeatedRawXml),
+            "demo/RepeatedRawMapper.xml",
+            "demo.RepeatedRawMapper.q",
+            "SELECT",
+            "SINGLE",
+            "1",
+            "java.lang.String"
+        );
+        assertEquals("READY", repeatedSandbox.get("status"));
+        assertEquals("SELECT 1, 1, 1, 1", ((String) repeatedSandbox.get("sql")).trim());
+        @SuppressWarnings("unchecked")
+        List<List<String>> repeatedOrigins = (List<List<String>>) repeatedSandbox.get("observedRawOrigins");
+        assertEquals(4, repeatedOrigins.size());
+        for (List<String> origin : repeatedOrigins) {
+            assertEquals(List.of("value", "_parameter"), origin);
+        }
+
+        // 2. Stateful Iterator collection expression in <foreach> must be evaluated only once
+        String iteratorForeachXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+            <mapper namespace="demo.IteratorForeachMapper">
+              <select id="q">
+                <bind name="it" value="groups.iterator"/>
+                SELECT <foreach collection="it.next" item="v" separator=",">#{v}</foreach>
+              </select>
+            </mapper>
+            """;
+        Map<String, Object> iterParams = new LinkedHashMap<>();
+        iterParams.put("groups", List.of(List.of(10, 20), List.of(30)));
+        BoundSql stockIter = stockXmlBoundSql(iteratorForeachXml, "demo.IteratorForeachMapper.q", iterParams);
+        Map<String, Object> iterSandbox = invokeSandboxXml(
+            List.of("demo/IteratorForeachMapper.xml"),
+            List.of(iteratorForeachXml),
+            "demo/IteratorForeachMapper.xml",
+            "demo.IteratorForeachMapper.q",
+            "SELECT",
+            "MULTI",
+            iterParams,
+            null
+        );
+        assertEquals("READY", iterSandbox.get("status"));
+        assertEquals(stockIter.getSql(), iterSandbox.get("sql"));
+        assertEquals(2, ((int[]) iterSandbox.get("bindMarkerOffsets")).length);
+    }
+
     private static BoundSql stockXmlBoundSql(String mapperXml, String statementId, Object param) {
         Configuration config = new Configuration();
         XMLMapperBuilder builder = new XMLMapperBuilder(

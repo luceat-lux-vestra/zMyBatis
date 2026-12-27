@@ -283,11 +283,11 @@ internal object SqlNumericLiteralRenderer {
         isNegative: Boolean,
     ): RenderResult = when (semanticType) {
         SqlLiteralSemanticType.FLOAT -> {
-            val token = value.toFloat().toString()
+            val token = approximateNumericToken(value.toFloat().toString())
             RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
         }
         SqlLiteralSemanticType.DOUBLE -> {
-            val token = value.toDouble().toString()
+            val token = approximateNumericToken(value.toDouble().toString())
             RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
         }
         SqlLiteralSemanticType.BIG_DECIMAL -> {
@@ -300,6 +300,9 @@ internal object SqlNumericLiteralRenderer {
         }
         else -> RenderResult.MetadataUnsupported
     }
+
+    private fun approximateNumericToken(text: String): String =
+        if ('E' in text) text else "${text}E0"
 
     private fun renderSqliteDecimal(
         semanticType: SqlLiteralSemanticType,

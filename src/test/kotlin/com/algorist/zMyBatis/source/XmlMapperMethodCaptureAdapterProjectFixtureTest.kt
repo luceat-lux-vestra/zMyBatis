@@ -530,12 +530,21 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
     }
 
     fun testEnumParameterCapturesConstantMetadataAndPreparesWithoutClassloadingUserEnum() {
+        val labelInterfaceFile = myFixture.addFileToProject(
+            "fixture/StatusLabels.java",
+            """
+            package fixture;
+
+            public interface StatusLabels {
+            }
+            """.trimIndent(),
+        )
         val enumFile = myFixture.addFileToProject(
             "fixture/OrderStatus.java",
             """
             package fixture;
 
-            public enum OrderStatus {
+            public enum OrderStatus implements StatusLabels {
                 OPEN,
                 CLOSED
             }
@@ -560,8 +569,9 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         val param = capture.parameters.single()
         assertEquals("fixture.OrderStatus", param.typeIdentity.value)
         assertEquals(JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = false), param.enumMetadata)
-        assertEquals(1, capture.additionalSourceSnapshots.size)
-        assertEquals("vfs:${enumFile.virtualFile.url}", capture.additionalSourceSnapshots.single().fileId.value)
+        assertEquals(2, capture.additionalSourceSnapshots.size)
+        assertTrue(capture.additionalSourceSnapshots.any { it.fileId.value == "vfs:${enumFile.virtualFile.url}" })
+        assertTrue(capture.additionalSourceSnapshots.any { it.fileId.value == "vfs:${labelInterfaceFile.virtualFile.url}" })
 
         val xmlContent = """
             <?xml version="1.0" encoding="UTF-8" ?>
