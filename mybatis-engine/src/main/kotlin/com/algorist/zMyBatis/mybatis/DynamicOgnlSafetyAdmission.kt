@@ -5,10 +5,13 @@ import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import java.util.ArrayDeque
+import java.util.Properties
 import org.apache.ibatis.builder.xml.XMLMapperEntityResolver
 import org.apache.ibatis.parsing.GenericTokenParser
+import org.apache.ibatis.parsing.PropertyParser
 import org.apache.ibatis.parsing.XNode
 import org.apache.ibatis.parsing.XPathParser
+import org.w3c.dom.Element
 import org.w3c.dom.Node
 
 /**
@@ -31,13 +34,24 @@ internal object DynamicOgnlSafetyAdmission {
     private const val MAX_DYNAMIC_DEPTH = 128
     private val rawOpen = String(charArrayOf('$', '{'))
     private val reservedBindNames = setOf("_parameter", "_databaseId")
+    private val statementElementNames = setOf("select", "insert", "update", "delete")
 
     data class EnumRelationalContext(
         val enumRootIdentifiers: Set<String> = emptySet(),
         val singleDirectEnum: Boolean = false,
+        val hasParameterMap: Boolean = false,
     ) {
         val hasEnums: Boolean
             get() = singleDirectEnum || enumRootIdentifiers.isNotEmpty()
+
+        internal fun initialTrackingState(): IsolatedOgnlAstAdmission.EnumTrackingState =
+            IsolatedOgnlAstAdmission.EnumTrackingState(
+                enumIdentifiers = enumRootIdentifiers,
+                paramMapAliases = if (hasParameterMap) setOf("_parameter") else emptySet(),
+                paramMapEnumProperties = if (hasParameterMap) enumRootIdentifiers else emptySet(),
+                singleDirectEnum = singleDirectEnum,
+                nonEnumBindNames = emptySet(),
+            )
 
         companion object {
             val NONE = EnumRelationalContext()
@@ -68,6 +82,7 @@ internal object DynamicOgnlSafetyAdmission {
                 return EnumRelationalContext(
                     enumRootIdentifiers = aliases,
                     singleDirectEnum = singleDirectEnum,
+                    hasParameterMap = !singleDirectEnum && request.parameterContract.aliases.isNotEmpty(),
                 )
             }
         }
@@ -85,16 +100,14 @@ internal object DynamicOgnlSafetyAdmission {
         databaseIdAvailable: Boolean = true,
         enumContext: EnumRelationalContext = EnumRelationalContext.NONE,
     ): PreparationFailure? =
-        contents.firstNotNullOfOrNull { content ->
-            inspectDocuments(listOf(content), "/mapper", databaseIdAvailable, enumContext)
-        }
+        inspectDocuments(contents, "/mapper", databaseIdAvailable, enumContext)
 
     fun failureForExpressions(
         expressions: List<String>,
         databaseIdAvailable: Boolean = true,
         enumContext: EnumRelationalContext = EnumRelationalContext.NONE,
     ): PreparationFailure? =
-        inspectExpressions(expressions, databaseIdAvailable, enumContext, binds = emptyList())
+        inspectExpressions(expressions, databaseIdAvailable, enumContext)
 
     /**
      * Extracts `${...}` expressions from raw text using stock MyBatis [GenericTokenParser],
@@ -120,7 +133,7 @@ internal object DynamicOgnlSafetyAdmission {
         enumContext: EnumRelationalContext,
     ): PreparationFailure? {
         val expressions = mutableListOf<String>()
-        val binds = mutableListOf<Pair<String, String>>()
+        val parsedRoots = mutableListOf<XNode>()
         for (content in contents) {
             if (content.length > MAX_XML_LENGTH) return unsupported("DynamicScript[length]")
             val root = try {
@@ -140,6 +153,7 @@ internal object DynamicOgnlSafetyAdmission {
                 PreparationFailureKind.MYBATIS_PARSE,
                 SCRIPT_MALFORMED,
             )
+            parsedRoots += root
 
             val pending = ArrayDeque<Pair<XNode, Int>>()
             pending.addLast(root to 0)
@@ -157,13 +171,7 @@ internal object DynamicOgnlSafetyAdmission {
                     "bind" -> {
                         val name = node.getStringAttribute("name")
                         if (name in reservedBindNames) return unsupported("Bind[reserved-context]")
-                        val value = node.getStringAttribute("value")
-                        if (value != null) {
-                            expressions += value
-                            if (!name.isNullOrBlank()) {
-                                binds += name to value
-                            }
-                        }
+                        node.getStringAttribute("value")?.let(expressions::add)
                     }
                 }
 
@@ -191,14 +199,32 @@ internal object DynamicOgnlSafetyAdmission {
             }
         }
 
-        return inspectExpressions(expressions, databaseIdAvailable, enumContext, binds)
+        inspectCapabilitiesAndDatabaseId(expressions, databaseIdAvailable)?.let { return it }
+
+        if (enumContext.hasEnums) {
+            inspectDocumentsForEnumRelationalComparisons(parsedRoots, rootPath, enumContext)?.let { return it }
+        }
+        return null
     }
 
     private fun inspectExpressions(
         expressions: List<String>,
         databaseIdAvailable: Boolean,
         enumContext: EnumRelationalContext,
-        binds: List<Pair<String, String>>,
+    ): PreparationFailure? {
+        inspectCapabilitiesAndDatabaseId(expressions, databaseIdAvailable)?.let { return it }
+        if (enumContext.hasEnums) {
+            return inspectEnumRelationalExpressions(
+                expressions = expressions.distinct(),
+                state = enumContext.initialTrackingState(),
+            )
+        }
+        return null
+    }
+
+    private fun inspectCapabilitiesAndDatabaseId(
+        expressions: List<String>,
+        databaseIdAvailable: Boolean,
     ): PreparationFailure? {
         val distinct = expressions.distinct()
         if (!databaseIdAvailable && distinct.any(::referencesDatabaseId)) {
@@ -207,15 +233,15 @@ internal object DynamicOgnlSafetyAdmission {
                 DATABASE_ID_AUTHORITY_UNAVAILABLE,
             )
         }
-        when (val result = IsolatedOgnlAstAdmission.inspectCapabilities(distinct)) {
-            IsolatedOgnlAstAdmission.Result.Admitted -> Unit
-            is IsolatedOgnlAstAdmission.Result.Unsupported -> return unsupported(result.nodeType)
-            is IsolatedOgnlAstAdmission.Result.Malformed -> return PreparationFailure(
+        return when (val result = IsolatedOgnlAstAdmission.inspectCapabilities(distinct)) {
+            IsolatedOgnlAstAdmission.Result.Admitted -> null
+            is IsolatedOgnlAstAdmission.Result.Unsupported -> unsupported(result.nodeType)
+            is IsolatedOgnlAstAdmission.Result.Malformed -> PreparationFailure(
                 PreparationFailureKind.OGNL,
                 MALFORMED,
                 diagnosticType = result.diagnosticType,
             )
-            is IsolatedOgnlAstAdmission.Result.Invariant -> return PreparationFailure(
+            is IsolatedOgnlAstAdmission.Result.Invariant -> PreparationFailure(
                 PreparationFailureKind.PREPARATION_INVARIANT,
                 INVARIANT,
                 diagnosticType = result.diagnosticType,
@@ -223,63 +249,426 @@ internal object DynamicOgnlSafetyAdmission {
             is IsolatedOgnlAstAdmission.Result.UnprovenProperty ->
                 error("capability-only OGNL inspection cannot produce caller-property admission failures")
         }
+    }
 
-        if (enumContext.hasEnums) {
-            val enumIds = enumContext.enumRootIdentifiers.toMutableSet()
-            val nonEnumBindNames = binds
-                .asSequence()
-                .map { it.first }
-                .filter { it !in enumIds }
-                .toMutableSet()
-            var changed = true
-            while (changed && binds.isNotEmpty()) {
-                changed = false
-                for ((name, valueExpr) in binds) {
-                    if (
-                        name !in enumIds &&
-                        IsolatedOgnlAstAdmission.mayEvaluateToEnum(
-                            expression = valueExpr,
-                            enumIdentifiers = enumIds,
-                            singleDirectEnum = enumContext.singleDirectEnum,
-                            nonEnumBindNames = nonEnumBindNames,
-                        )
-                    ) {
-                        enumIds += name
-                        nonEnumBindNames -= name
-                        changed = true
+    private fun inspectEnumRelationalExpressions(
+        expressions: List<String>,
+        state: IsolatedOgnlAstAdmission.EnumTrackingState,
+    ): PreparationFailure? {
+        if (!state.hasEnums || expressions.isEmpty()) return null
+        return when (val result = IsolatedOgnlAstAdmission.inspectEnumRelationalComparisons(expressions, state)) {
+            IsolatedOgnlAstAdmission.Result.Admitted -> null
+            is IsolatedOgnlAstAdmission.Result.Unsupported -> PreparationFailure(
+                PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                ENUM_RELATIONAL_COMPARISON_UNSUPPORTED,
+                bindingProperty = result.nodeType,
+            )
+            is IsolatedOgnlAstAdmission.Result.Malformed -> PreparationFailure(
+                PreparationFailureKind.OGNL,
+                MALFORMED,
+                diagnosticType = result.diagnosticType,
+            )
+            is IsolatedOgnlAstAdmission.Result.Invariant -> PreparationFailure(
+                PreparationFailureKind.PREPARATION_INVARIANT,
+                INVARIANT,
+                diagnosticType = result.diagnosticType,
+            )
+            is IsolatedOgnlAstAdmission.Result.UnprovenProperty ->
+                error("enum relational OGNL inspection cannot produce caller-property admission failures")
+        }
+    }
+
+    private data class FragmentEntry(
+        val namespace: String,
+        val element: Element,
+    )
+
+    private class FragmentIndex(
+        val byCanonical: Map<String, List<FragmentEntry>>,
+        val byLocalId: Map<String, List<FragmentEntry>>,
+    ) {
+        fun resolve(refid: String, currentNamespace: String): List<FragmentEntry> {
+            byCanonical[refid]?.let { return it }
+            if (currentNamespace.isNotBlank() && '.' !in refid) {
+                byCanonical["$currentNamespace.$refid"]?.let { return it }
+            }
+            return byLocalId[refid].orEmpty()
+        }
+    }
+
+    private sealed interface WalkOutcome {
+        data class Ok(val state: IsolatedOgnlAstAdmission.EnumTrackingState) : WalkOutcome
+        data class Failed(val failure: PreparationFailure) : WalkOutcome
+    }
+
+    private class WalkBudget(var visited: Int = 0)
+
+    private fun inspectDocumentsForEnumRelationalComparisons(
+        parsedRoots: List<XNode>,
+        rootPath: String,
+        enumContext: EnumRelationalContext,
+    ): PreparationFailure? {
+        val initialState = enumContext.initialTrackingState()
+        if (rootPath == "/script") {
+            val emptyIndex = FragmentIndex(emptyMap(), emptyMap())
+            val budget = WalkBudget()
+            for (root in parsedRoots) {
+                val element = root.node as? Element ?: continue
+                when (val outcome = walkChildren(element, "", emptyIndex, Properties(), initialState, 0, budget)) {
+                    is WalkOutcome.Ok -> Unit
+                    is WalkOutcome.Failed -> return outcome.failure
+                }
+            }
+            return null
+        }
+
+        val byCanonical = linkedMapOf<String, MutableList<FragmentEntry>>()
+        val byLocalId = linkedMapOf<String, MutableList<FragmentEntry>>()
+        val statements = mutableListOf<Pair<String, Element>>()
+        for (root in parsedRoots) {
+            val mapperElement = root.node as? Element ?: continue
+            val namespace = mapperElement.getAttribute("namespace").trim()
+            val children = mapperElement.childNodes
+            for (i in 0 until children.length) {
+                val child = children.item(i) as? Element ?: continue
+                when {
+                    child.tagName == "sql" -> {
+                        val id = child.getAttribute("id").trim()
+                        if (id.isNotEmpty()) {
+                            val entry = FragmentEntry(namespace, child)
+                            val canonical = if (namespace.isNotEmpty()) "$namespace.$id" else id
+                            byCanonical.getOrPut(canonical) { mutableListOf() }.add(entry)
+                            byLocalId.getOrPut(id) { mutableListOf() }.add(entry)
+                        }
+                    }
+                    child.tagName in statementElementNames -> {
+                        statements += namespace to child
                     }
                 }
             }
+        }
+        val fragmentIndex = FragmentIndex(byCanonical, byLocalId)
+        val budget = WalkBudget()
+        if (statements.isEmpty()) {
+            // Standalone fragment-only input (e.g. direct unit tests): inspect fragments directly.
+            for (entries in byCanonical.values) {
+                for (entry in entries) {
+                    when (
+                        val outcome = walkChildren(
+                            entry.element,
+                            entry.namespace,
+                            fragmentIndex,
+                            Properties(),
+                            initialState,
+                            0,
+                            budget,
+                        )
+                    ) {
+                        is WalkOutcome.Ok -> Unit
+                        is WalkOutcome.Failed -> return outcome.failure
+                    }
+                }
+            }
+            return null
+        }
+
+        for ((namespace, statement) in statements) {
             when (
-                val enumResult = IsolatedOgnlAstAdmission.inspectEnumRelationalComparisons(
-                    expressions = distinct,
-                    enumIdentifiers = enumIds,
-                    singleDirectEnum = enumContext.singleDirectEnum,
-                    nonEnumBindNames = nonEnumBindNames,
+                val outcome = walkChildren(
+                    statement,
+                    namespace,
+                    fragmentIndex,
+                    Properties(),
+                    initialState,
+                    0,
+                    budget,
                 )
             ) {
-                IsolatedOgnlAstAdmission.Result.Admitted -> Unit
-                is IsolatedOgnlAstAdmission.Result.Unsupported -> return PreparationFailure(
-                    PreparationFailureKind.UNSUPPORTED_SEMANTIC,
-                    ENUM_RELATIONAL_COMPARISON_UNSUPPORTED,
-                    bindingProperty = enumResult.nodeType,
-                )
-                is IsolatedOgnlAstAdmission.Result.Malformed -> return PreparationFailure(
-                    PreparationFailureKind.OGNL,
-                    MALFORMED,
-                    diagnosticType = enumResult.diagnosticType,
-                )
-                is IsolatedOgnlAstAdmission.Result.Invariant -> return PreparationFailure(
-                    PreparationFailureKind.PREPARATION_INVARIANT,
-                    INVARIANT,
-                    diagnosticType = enumResult.diagnosticType,
-                )
-                is IsolatedOgnlAstAdmission.Result.UnprovenProperty ->
-                    error("enum relational OGNL inspection cannot produce caller-property admission failures")
+                is WalkOutcome.Ok -> Unit
+                is WalkOutcome.Failed -> return outcome.failure
             }
         }
         return null
     }
+
+    private fun walkChildren(
+        parent: Element,
+        namespace: String,
+        fragmentIndex: FragmentIndex,
+        includeProps: Properties,
+        initialState: IsolatedOgnlAstAdmission.EnumTrackingState,
+        depth: Int,
+        budget: WalkBudget,
+    ): WalkOutcome {
+        if (depth > MAX_DYNAMIC_DEPTH) {
+            return WalkOutcome.Failed(unsupported("DynamicScript[depth]"))
+        }
+        var currentState = initialState
+        val children = parent.childNodes
+        for (i in 0 until children.length) {
+            if (++budget.visited > MAX_DYNAMIC_NODES) {
+                return WalkOutcome.Failed(unsupported("DynamicScript[node-budget]"))
+            }
+            val child = children.item(i)
+            when (child.nodeType) {
+                Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
+                    val raw = child.nodeValue
+                    if (!raw.isNullOrEmpty()) {
+                        val text = applyIncludeProperties(raw, includeProps)
+                        val rawExprs = extractRawExpressions(text)
+                        inspectEnumRelationalExpressions(rawExprs, currentState)?.let {
+                            return WalkOutcome.Failed(it)
+                        }
+                    }
+                }
+                Node.ELEMENT_NODE -> {
+                    val element = child as Element
+                    when (
+                        val outcome = walkElement(
+                            element,
+                            namespace,
+                            fragmentIndex,
+                            includeProps,
+                            currentState,
+                            depth + 1,
+                            budget,
+                        )
+                    ) {
+                        is WalkOutcome.Ok -> currentState = outcome.state
+                        is WalkOutcome.Failed -> return outcome
+                    }
+                }
+            }
+        }
+        return WalkOutcome.Ok(currentState)
+    }
+
+    private fun walkElement(
+        element: Element,
+        namespace: String,
+        fragmentIndex: FragmentIndex,
+        includeProps: Properties,
+        state: IsolatedOgnlAstAdmission.EnumTrackingState,
+        depth: Int,
+        budget: WalkBudget,
+    ): WalkOutcome {
+        if (depth > MAX_DYNAMIC_DEPTH) {
+            return WalkOutcome.Failed(unsupported("DynamicScript[depth]"))
+        }
+        return when (element.tagName) {
+            "bind" -> {
+                val name = element.getAttribute("name").trim()
+                val rawValue = element.getAttribute("value")
+                if (rawValue.isNullOrEmpty()) {
+                    WalkOutcome.Ok(state)
+                } else {
+                    val expr = applyIncludeProperties(rawValue, includeProps)
+                    inspectEnumRelationalExpressions(listOf(expr), state)?.let {
+                        return WalkOutcome.Failed(it)
+                    }
+                    if (name.isEmpty()) {
+                        WalkOutcome.Ok(state)
+                    } else {
+                        val classification = IsolatedOgnlAstAdmission.classifyEnumExpression(expr, state)
+                        WalkOutcome.Ok(
+                            state.withBinding(
+                                name = name,
+                                mayEvaluateToEnum = classification.mayEvaluateToEnum,
+                                mayEvaluateToParamMap = classification.mayEvaluateToParamMap,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            "if" -> {
+                val test = applyIncludeProperties(element.getAttribute("test"), includeProps)
+                if (test.isNotBlank()) {
+                    inspectEnumRelationalExpressions(listOf(test), state)?.let {
+                        return WalkOutcome.Failed(it)
+                    }
+                }
+                when (val branch = walkChildren(element, namespace, fragmentIndex, includeProps, state, depth + 1, budget)) {
+                    is WalkOutcome.Ok -> WalkOutcome.Ok(state.join(branch.state))
+                    is WalkOutcome.Failed -> branch
+                }
+            }
+
+            "choose" -> {
+                val branchStates = mutableListOf<IsolatedOgnlAstAdmission.EnumTrackingState>()
+                var hasOtherwise = false
+                val children = element.childNodes
+                for (i in 0 until children.length) {
+                    val child = children.item(i) as? Element ?: continue
+                    when (child.tagName) {
+                        "when" -> {
+                            val test = applyIncludeProperties(child.getAttribute("test"), includeProps)
+                            if (test.isNotBlank()) {
+                                inspectEnumRelationalExpressions(listOf(test), state)?.let {
+                                    return WalkOutcome.Failed(it)
+                                }
+                            }
+                            when (
+                                val branch = walkChildren(
+                                    child,
+                                    namespace,
+                                    fragmentIndex,
+                                    includeProps,
+                                    state,
+                                    depth + 1,
+                                    budget,
+                                )
+                            ) {
+                                is WalkOutcome.Ok -> branchStates += branch.state
+                                is WalkOutcome.Failed -> return branch
+                            }
+                        }
+                        "otherwise" -> {
+                            hasOtherwise = true
+                            when (
+                                val branch = walkChildren(
+                                    child,
+                                    namespace,
+                                    fragmentIndex,
+                                    includeProps,
+                                    state,
+                                    depth + 1,
+                                    budget,
+                                )
+                            ) {
+                                is WalkOutcome.Ok -> branchStates += branch.state
+                                is WalkOutcome.Failed -> return branch
+                            }
+                        }
+                    }
+                }
+                if (!hasOtherwise) {
+                    branchStates += state
+                }
+                val merged = if (branchStates.isEmpty()) {
+                    state
+                } else {
+                    branchStates.reduce(IsolatedOgnlAstAdmission.EnumTrackingState::join)
+                }
+                WalkOutcome.Ok(merged)
+            }
+
+            "trim", "where", "set" -> {
+                // In MyBatis 3.6.0, TrimSqlNode$FilteredDynamicContext copies bindings into a child
+                // ContextMap so <bind> declarations inside <trim>/<where>/<set> never escape to the
+                // enclosing context.
+                when (val inner = walkChildren(element, namespace, fragmentIndex, includeProps, state, depth + 1, budget)) {
+                    is WalkOutcome.Ok -> WalkOutcome.Ok(state)
+                    is WalkOutcome.Failed -> inner
+                }
+            }
+
+            "foreach" -> {
+                val collection = applyIncludeProperties(element.getAttribute("collection"), includeProps)
+                if (collection.isNotBlank()) {
+                    inspectEnumRelationalExpressions(listOf(collection), state)?.let {
+                        return WalkOutcome.Failed(it)
+                    }
+                }
+                val classification = if (collection.isNotBlank()) {
+                    IsolatedOgnlAstAdmission.classifyEnumExpression(collection, state)
+                } else {
+                    IsolatedOgnlAstAdmission.EnumExpressionClassification(
+                        mayEvaluateToEnum = false,
+                        mayEvaluateToParamMap = false,
+                        mayYieldEnumElements = false,
+                    )
+                }
+                var iterState = state
+                val indexName = element.getAttribute("index").trim()
+                if (indexName.isNotEmpty()) {
+                    iterState = iterState.withBinding(
+                        name = indexName,
+                        mayEvaluateToEnum = false,
+                        mayEvaluateToParamMap = false,
+                    )
+                }
+                val itemName = element.getAttribute("item").trim()
+                if (itemName.isNotEmpty()) {
+                    iterState = iterState.withBinding(
+                        name = itemName,
+                        mayEvaluateToEnum = classification.mayYieldEnumElements,
+                        mayEvaluateToParamMap = false,
+                    )
+                }
+                when (
+                    val inner = walkChildren(
+                        element,
+                        namespace,
+                        fragmentIndex,
+                        includeProps,
+                        iterState,
+                        depth + 1,
+                        budget,
+                    )
+                ) {
+                    is WalkOutcome.Ok -> WalkOutcome.Ok(state)
+                    is WalkOutcome.Failed -> inner
+                }
+            }
+
+            "include" -> {
+                val refid = applyIncludeProperties(element.getAttribute("refid"), includeProps).trim()
+                if (refid.isEmpty()) return WalkOutcome.Ok(state)
+                val mergedProps = Properties().apply {
+                    putAll(includeProps)
+                    val children = element.childNodes
+                    for (i in 0 until children.length) {
+                        val prop = children.item(i) as? Element ?: continue
+                        if (prop.tagName == "property") {
+                            val propName = prop.getAttribute("name").trim()
+                            if (propName.isNotEmpty()) {
+                                setProperty(propName, applyIncludeProperties(prop.getAttribute("value"), includeProps))
+                            }
+                        }
+                    }
+                }
+                val targets = fragmentIndex.resolve(refid, namespace)
+                if (targets.isEmpty()) return WalkOutcome.Ok(state)
+                if (targets.size == 1) {
+                    val target = targets.single()
+                    walkChildren(
+                        target.element,
+                        target.namespace,
+                        fragmentIndex,
+                        mergedProps,
+                        state,
+                        depth + 1,
+                        budget,
+                    )
+                } else {
+                    val states = mutableListOf<IsolatedOgnlAstAdmission.EnumTrackingState>()
+                    for (target in targets) {
+                        when (
+                            val branch = walkChildren(
+                                target.element,
+                                target.namespace,
+                                fragmentIndex,
+                                mergedProps,
+                                state,
+                                depth + 1,
+                                budget,
+                            )
+                        ) {
+                            is WalkOutcome.Ok -> states += branch.state
+                            is WalkOutcome.Failed -> return branch
+                        }
+                    }
+                    WalkOutcome.Ok(states.reduce(IsolatedOgnlAstAdmission.EnumTrackingState::join))
+                }
+            }
+
+            else -> walkChildren(element, namespace, fragmentIndex, includeProps, state, depth + 1, budget)
+        }
+    }
+
+    private fun applyIncludeProperties(text: String, includeProps: Properties): String =
+        if (includeProps.isEmpty || rawOpen !in text) text else PropertyParser.parse(text, includeProps)
 
     private fun isParserDepthLimitFailure(failure: RuntimeException): Boolean =
         generateSequence<Throwable>(failure) { it.cause }

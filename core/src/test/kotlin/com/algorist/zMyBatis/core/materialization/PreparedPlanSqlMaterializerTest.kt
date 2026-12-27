@@ -755,6 +755,139 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun extremeScientificNotationDecimalsFailClosedWithoutHeapExpansion() {
+        val hugePositiveExp = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("1E+1000000000")),
+            "java.math.BigDecimal",
+            null,
+            "org.apache.ibatis.type.BigDecimalTypeHandler",
+        )
+        val hugeNegativeExp = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("1E-1000000000")),
+            "java.math.BigDecimal",
+            null,
+            "org.apache.ibatis.type.BigDecimalTypeHandler",
+        )
+        listOf(
+            "PostgreSQL" to SqlDialect.POSTGRESQL,
+            "Oracle" to SqlDialect.ORACLE,
+            "Microsoft SQL Server" to SqlDialect.MSSQL,
+            "H2" to SqlDialect.H2,
+            "MySQL" to SqlDialect.MYSQL,
+            "SQLite" to SqlDialect.SQLITE,
+        ).forEach { (dbId, dialect) ->
+            listOf(hugePositiveExp, hugeNegativeExp).forEach { extreme ->
+                assertFailure(
+                    NativeExecutionPlanMaterializer.materialize(
+                        plan("SELECT ?", listOf(extreme), dbId, dialect),
+                        acceptAllValidator,
+                    ),
+                    PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                    "prepared-plan-sql-binding-value-unsupported",
+                )
+            }
+        }
+
+        // Zero with huge negative scale (0E+1000000000, scale=-1000000000) normalizes to 0 without expanding
+        val zeroHugeScale = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("0E+1000000000")),
+            "java.math.BigDecimal",
+            null,
+            "org.apache.ibatis.type.BigDecimalTypeHandler",
+        )
+        assertEquals(
+            "SELECT CAST('0' AS NUMERIC(1, 0))",
+            ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(zeroHugeScale), "H2", SqlDialect.H2),
+                    acceptAllValidator,
+                ),
+            ).executionSql,
+        )
+    }
+
+    @Test
+    fun mysqlRejectsExactNumbersExceedingDecimal65PrecisionOr30Scale() {
+        val exact65Int = binding(
+            0,
+            InputValue.IntegerValue(BigInteger("9".repeat(65))),
+            "java.math.BigInteger",
+            null,
+            "org.apache.ibatis.type.BigIntegerTypeHandler",
+        )
+        assertEquals(
+            "SELECT ${"9".repeat(65)}",
+            ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(exact65Int), "MySQL", SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+            ).executionSql,
+        )
+
+        val overflow66Int = binding(
+            0,
+            InputValue.IntegerValue(BigInteger("9".repeat(66))),
+            "java.math.BigInteger",
+            null,
+            "org.apache.ibatis.type.BigIntegerTypeHandler",
+        )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ?", listOf(overflow66Int), "MySQL", SqlDialect.MYSQL),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            "prepared-plan-sql-binding-value-unsupported",
+        )
+
+        val exact65Scale30 = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("${"1".repeat(35)}.${"2".repeat(30)}")),
+            "java.math.BigDecimal",
+            null,
+            "org.apache.ibatis.type.BigDecimalTypeHandler",
+        )
+        assertEquals(
+            "SELECT ${"1".repeat(35)}.${"2".repeat(30)}",
+            ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(exact65Scale30), "MySQL", SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+            ).executionSql,
+        )
+
+        val scale31 = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("0.${"0".repeat(30)}1")),
+            "java.math.BigDecimal",
+            null,
+            "org.apache.ibatis.type.BigDecimalTypeHandler",
+        )
+        val precision66 = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal("${"1".repeat(36)}.${"2".repeat(30)}")),
+            "java.math.BigDecimal",
+            null,
+            "org.apache.ibatis.type.BigDecimalTypeHandler",
+        )
+        listOf(scale31, precision66).forEach { overflow ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(overflow), "MySQL", SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                "prepared-plan-sql-binding-value-unsupported",
+            )
+        }
+    }
+
+    @Test
     fun mssqlTemporalRejectsSub100NanosecondPrecisionAndPreservesExactScaleSeven() {
         val exactScale7 = listOf(
             binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_700)), "java.time.LocalTime", null, "org.apache.ibatis.type.LocalTimeTypeHandler"),

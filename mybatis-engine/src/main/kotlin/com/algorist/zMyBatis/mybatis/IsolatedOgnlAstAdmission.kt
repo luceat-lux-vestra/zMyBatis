@@ -86,46 +86,96 @@ internal object IsolatedOgnlAstAdmission {
             inspectCapabilityTree(root)
         }
 
+    data class EnumTrackingState(
+        val enumIdentifiers: Set<String> = emptySet(),
+        val paramMapAliases: Set<String> = emptySet(),
+        val paramMapEnumProperties: Set<String> = emptySet(),
+        val singleDirectEnum: Boolean = false,
+        val nonEnumBindNames: Set<String> = emptySet(),
+    ) {
+        val hasEnums: Boolean
+            get() = singleDirectEnum || enumIdentifiers.isNotEmpty() || paramMapEnumProperties.isNotEmpty()
+
+        fun join(other: EnumTrackingState): EnumTrackingState = EnumTrackingState(
+            enumIdentifiers = enumIdentifiers + other.enumIdentifiers,
+            paramMapAliases = paramMapAliases + other.paramMapAliases,
+            paramMapEnumProperties = paramMapEnumProperties + other.paramMapEnumProperties,
+            singleDirectEnum = singleDirectEnum || other.singleDirectEnum,
+            nonEnumBindNames = nonEnumBindNames intersect other.nonEnumBindNames,
+        )
+
+        fun withBinding(
+            name: String,
+            mayEvaluateToEnum: Boolean,
+            mayEvaluateToParamMap: Boolean,
+        ): EnumTrackingState = EnumTrackingState(
+            enumIdentifiers = if (mayEvaluateToEnum) enumIdentifiers + name else enumIdentifiers - name,
+            paramMapAliases = if (mayEvaluateToParamMap) paramMapAliases + name else paramMapAliases - name,
+            paramMapEnumProperties = paramMapEnumProperties,
+            singleDirectEnum = singleDirectEnum,
+            nonEnumBindNames = if (mayEvaluateToEnum) nonEnumBindNames - name else nonEnumBindNames + name,
+        )
+    }
+
+    data class EnumExpressionClassification(
+        val mayEvaluateToEnum: Boolean,
+        val mayEvaluateToParamMap: Boolean,
+        val mayYieldEnumElements: Boolean,
+    )
+
     /**
      * Rejects OGNL relational comparisons (`<`, `<=`, `>`, `>=`, `lt`, `lte`, `gt`, `gte`) whose
-     * operand may evaluate to an enum-bound parameter, because enums cross the sandbox as constant
-     * names (which OGNL would order lexically rather than by declaration order). Name-based
-     * equality (`==`, `!=`) remains supported.
+     * operand may evaluate to an enum-bound parameter (directly, via `<bind>` aliases, via
+     * `_parameter` or parameter-map aliases, or via `<foreach>` items over enum-bearing collections),
+     * because enums cross the sandbox as constant names (which OGNL would order lexically rather
+     * than by declaration order). Name-based equality (`==`, `!=`) remains supported.
      */
     fun inspectEnumRelationalComparisons(
         expressions: List<String>,
-        enumIdentifiers: Set<String>,
-        singleDirectEnum: Boolean,
-        nonEnumBindNames: Set<String> = emptySet(),
+        state: EnumTrackingState,
     ): Result {
-        if (!singleDirectEnum && enumIdentifiers.isEmpty()) return Result.Admitted
+        if (!state.hasEnums || expressions.isEmpty()) return Result.Admitted
         return StaticOgnlAstParser.parseAndInspect(
             expressions = expressions,
             includeExpressionInFailure = false,
         ) { _, root ->
-            inspectEnumRelationalTree(root, enumIdentifiers, singleDirectEnum, nonEnumBindNames)
+            inspectEnumRelationalTree(root, state)
         }
     }
 
     /**
-     * Returns `true` when [expression] parses via stock MyBatis OGNL to an AST whose value may be
-     * one of the enum-bound identifiers (used for `<bind>` alias propagation).
+     * Classifies [expression] using stock MyBatis's OGNL AST to determine whether it may evaluate
+     * to an enum value, a parameter-map alias, or a collection yielding enum elements.
      */
-    fun mayEvaluateToEnum(
+    fun classifyEnumExpression(
         expression: String,
-        enumIdentifiers: Set<String>,
-        singleDirectEnum: Boolean,
-        nonEnumBindNames: Set<String> = emptySet(),
-    ): Boolean {
-        var result = false
+        state: EnumTrackingState,
+    ): EnumExpressionClassification {
+        var classification = EnumExpressionClassification(
+            mayEvaluateToEnum = false,
+            mayEvaluateToParamMap = false,
+            mayYieldEnumElements = false,
+        )
         val parsed = StaticOgnlAstParser.parseAndInspect(
             expressions = listOf(expression),
             includeExpressionInFailure = false,
         ) { _, root ->
-            result = mayEvaluateToEnumNode(root, enumIdentifiers, singleDirectEnum, nonEnumBindNames, depth = 1)
+            classification = EnumExpressionClassification(
+                mayEvaluateToEnum = mayEvaluateToEnumNode(root, state, depth = 1),
+                mayEvaluateToParamMap = mayEvaluateToParamMapNode(root, state, depth = 1),
+                mayYieldEnumElements = mayCollectionYieldEnumNode(root, state, depth = 1),
+            )
             Result.Admitted
         }
-        return parsed is Result.Admitted && result
+        return if (parsed is Result.Admitted) {
+            classification
+        } else {
+            EnumExpressionClassification(
+                mayEvaluateToEnum = false,
+                mayEvaluateToParamMap = false,
+                mayYieldEnumElements = false,
+            )
+        }
     }
 
     /**
@@ -185,9 +235,7 @@ internal object IsolatedOgnlAstAdmission {
 
     private fun inspectEnumRelationalTree(
         root: Any,
-        enumIdentifiers: Set<String>,
-        singleDirectEnum: Boolean,
-        nonEnumBindNames: Set<String>,
+        state: EnumTrackingState,
     ): Result {
         val pending = ArrayDeque<Pair<Any, Int>>()
         pending.addLast(root to 1)
@@ -208,8 +256,8 @@ internal object IsolatedOgnlAstAdmission {
                 val left = StaticOgnlAstParser.child(node, 0)
                 val right = StaticOgnlAstParser.child(node, 1)
                 if (
-                    mayEvaluateToEnumNode(left, enumIdentifiers, singleDirectEnum, nonEnumBindNames, depth = 1) ||
-                    mayEvaluateToEnumNode(right, enumIdentifiers, singleDirectEnum, nonEnumBindNames, depth = 1)
+                    mayEvaluateToEnumNode(left, state, depth = 1) ||
+                    mayEvaluateToEnumNode(right, state, depth = 1)
                 ) {
                     return Result.Unsupported("EnumRelationalComparison[$nodeType]")
                 }
@@ -224,9 +272,7 @@ internal object IsolatedOgnlAstAdmission {
 
     private fun mayEvaluateToEnumNode(
         node: Any,
-        enumIdentifiers: Set<String>,
-        singleDirectEnum: Boolean,
-        nonEnumBindNames: Set<String>,
+        state: EnumTrackingState,
         depth: Int,
     ): Boolean {
         if (depth > StaticOgnlAstParser.MAX_AST_DEPTH) return true
@@ -236,8 +282,8 @@ internal object IsolatedOgnlAstAdmission {
                     false
                 } else {
                     val name = constantStringChild(node) ?: return false
-                    name in enumIdentifiers ||
-                        (singleDirectEnum && name != "_databaseId" && name !in nonEnumBindNames)
+                    name in state.enumIdentifiers ||
+                        (state.singleDirectEnum && name != "_databaseId" && name !in state.nonEnumBindNames)
                 }
             }
             "ASTChain" -> {
@@ -246,30 +292,81 @@ internal object IsolatedOgnlAstAdmission {
                 } else {
                     val first = StaticOgnlAstParser.child(node, 0)
                     val second = StaticOgnlAstParser.child(node, 1)
-                    first.javaClass.simpleName == "ASTProperty" &&
-                        !StaticOgnlAstParser.isIndexedAccess(first) &&
-                        constantStringChild(first) == "_parameter" &&
+                    mayEvaluateToParamMapNode(first, state, depth + 1) &&
                         second.javaClass.simpleName == "ASTProperty" &&
-                        constantStringChild(second)?.let { it in enumIdentifiers } == true
+                        constantStringChild(second)?.let { it in state.paramMapEnumProperties } == true
                 }
             }
             "ASTTest" -> {
                 if (StaticOgnlAstParser.childCount(node) != 3) {
                     false
                 } else {
-                    mayEvaluateToEnumNode(
-                        StaticOgnlAstParser.child(node, 1),
-                        enumIdentifiers,
-                        singleDirectEnum,
-                        nonEnumBindNames,
-                        depth + 1,
-                    ) || mayEvaluateToEnumNode(
-                        StaticOgnlAstParser.child(node, 2),
-                        enumIdentifiers,
-                        singleDirectEnum,
-                        nonEnumBindNames,
-                        depth + 1,
-                    )
+                    mayEvaluateToEnumNode(StaticOgnlAstParser.child(node, 1), state, depth + 1) ||
+                        mayEvaluateToEnumNode(StaticOgnlAstParser.child(node, 2), state, depth + 1)
+                }
+            }
+            else -> false
+        }
+    }
+
+    private fun mayEvaluateToParamMapNode(
+        node: Any,
+        state: EnumTrackingState,
+        depth: Int,
+    ): Boolean {
+        if (depth > StaticOgnlAstParser.MAX_AST_DEPTH) return true
+        if (state.paramMapAliases.isEmpty()) return false
+        return when (node.javaClass.simpleName) {
+            "ASTProperty" -> {
+                if (StaticOgnlAstParser.isIndexedAccess(node) || StaticOgnlAstParser.childCount(node) != 1) {
+                    false
+                } else {
+                    constantStringChild(node)?.let { it in state.paramMapAliases } == true
+                }
+            }
+            "ASTTest" -> {
+                if (StaticOgnlAstParser.childCount(node) != 3) {
+                    false
+                } else {
+                    mayEvaluateToParamMapNode(StaticOgnlAstParser.child(node, 1), state, depth + 1) ||
+                        mayEvaluateToParamMapNode(StaticOgnlAstParser.child(node, 2), state, depth + 1)
+                }
+            }
+            else -> false
+        }
+    }
+
+    private fun mayCollectionYieldEnumNode(
+        node: Any,
+        state: EnumTrackingState,
+        depth: Int,
+    ): Boolean {
+        if (depth > StaticOgnlAstParser.MAX_AST_DEPTH) return true
+        if (state.paramMapEnumProperties.isNotEmpty() && mayEvaluateToParamMapNode(node, state, depth)) {
+            return true
+        }
+        return when (node.javaClass.simpleName) {
+            "ASTList" -> {
+                val count = StaticOgnlAstParser.childCount(node)
+                (0 until count).any { idx ->
+                    mayEvaluateToEnumNode(StaticOgnlAstParser.child(node, idx), state, depth + 1)
+                }
+            }
+            "ASTMap" -> {
+                val count = StaticOgnlAstParser.childCount(node)
+                (0 until count).any { idx ->
+                    val entry = StaticOgnlAstParser.child(node, idx)
+                    entry.javaClass.simpleName == "ASTKeyValue" &&
+                        StaticOgnlAstParser.childCount(entry) == 2 &&
+                        mayEvaluateToEnumNode(StaticOgnlAstParser.child(entry, 1), state, depth + 1)
+                }
+            }
+            "ASTTest" -> {
+                if (StaticOgnlAstParser.childCount(node) != 3) {
+                    false
+                } else {
+                    mayCollectionYieldEnumNode(StaticOgnlAstParser.child(node, 1), state, depth + 1) ||
+                        mayCollectionYieldEnumNode(StaticOgnlAstParser.child(node, 2), state, depth + 1)
                 }
             }
             else -> false

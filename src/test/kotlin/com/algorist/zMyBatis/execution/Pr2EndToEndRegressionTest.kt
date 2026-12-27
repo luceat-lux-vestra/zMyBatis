@@ -654,13 +654,25 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         )
         val limitParam = parameter(2, "limit", "java.lang.Integer", "limit")
 
-        // Relational comparisons involving enum operands (direct, keyword, _parameter, or via <bind>) must fail closed
+        // Relational comparisons involving enum operands (direct, keyword, _parameter, param-map alias,
+        // included SQL fragment, foreach over param-map, or before/conditional/trim-scoped shadowing) must fail closed
         listOf(
             """<select id="find">SELECT 1 <if test="left > right">WHERE 1 = 1</if></select>""",
             """<select id="find">SELECT 1 <if test="left &lt;= 'ZEBRA'">WHERE 1 = 1</if></select>""",
             """<select id="find">SELECT 1 <if test="left gt right">WHERE 1 = 1</if></select>""",
             """<select id="find">SELECT 1 <if test="_parameter.left >= _parameter.right">WHERE 1 = 1</if></select>""",
             """<select id="find"><bind name="s" value="left"/>SELECT 1 <if test="s > right">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <if test="args.left > args.right">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <if test="args['left'] > args['right']">WHERE 1 = 1</if></select>""",
+            """<sql id="cmp"><if test="a > b">WHERE 1 = 1</if></sql>
+               <select id="find"><bind name="a" value="left"/><bind name="b" value="right"/>SELECT 1 <include refid="cmp"/></select>""",
+            """<sql id="bindA"><bind name="a" value="left"/></sql>
+               <select id="find"><include refid="bindA"/>SELECT 1 <if test="a > right">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="left > 'ALPHA'">WHERE 1 = 1</if><bind name="left" value="'ZEBRA'"/></select>""",
+            """<select id="find"><if test="limit > 5"><bind name="left" value="'ZEBRA'"/></if>SELECT 1 <if test="left > 'ALPHA'">WHERE 1 = 1</if></select>""",
+            """<select id="find"><trim><bind name="left" value="'ZEBRA'"/></trim>SELECT 1 <if test="left > 'ALPHA'">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <foreach collection="_parameter" item="entry"><if test="entry > right">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="args" value="_parameter"/>SELECT 1 <foreach collection="args" item="entry"><if test="entry > right">AND 1 = 1</if></foreach></select>""",
         ).forEach { body ->
             val src = xmlSource(body = body, parameters = listOf(leftEnum, rightEnum, limitParam))
             val contract = MyBatisInvocationContractFactory.build(src)
@@ -678,6 +690,23 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (res as PreparationResult.Failed).failure.kind)
             assertEquals("mybatis-enum-relational-comparison-unsupported", res.failure.code)
         }
+
+        // Unconditional non-enum <bind> shadowing an enum parameter name restores string relational comparison
+        val shadowedSrc = xmlSource(
+            body = """<select id="find"><bind name="left" value="'ZEBRA'"/>SELECT 1 <if test="left > 'ALPHA'">WHERE status = #{right}</if></select>""",
+            parameters = listOf(leftEnum, rightEnum, limitParam),
+        )
+        val shadowedContract = MyBatisInvocationContractFactory.build(shadowedSrc)
+        val shadowedEnv = environment(
+            shadowedContract,
+            listOf(
+                shadowedContract.requirements[0].id to InputValue.Text("ALPHA"),
+                shadowedContract.requirements[1].id to InputValue.Text("ZEBRA"),
+                shadowedContract.requirements[2].id to InputValue.IntegerValue(BigInteger.TEN),
+            ),
+        )
+        val shadowedPrepared = prepareXml(shadowedSrc, shadowedContract, shadowedEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT 1 WHERE status = ?", normalize(shadowedPrepared.sqlWithPlaceholders))
 
         // Single direct (unannotated) enum parameter relational comparison must also fail closed
         val singleEnum = JavaMethodParameterMetadata(
