@@ -25,6 +25,8 @@ internal object DynamicOgnlSafetyAdmission {
     private const val UNSUPPORTED = "mybatis-ognl-runtime-capability-unsupported"
     private const val ENUM_RELATIONAL_COMPARISON_UNSUPPORTED =
         "mybatis-enum-relational-comparison-unsupported"
+    private const val ENUM_MAP_KEY_UNSUPPORTED =
+        "mybatis-enum-map-key-unsupported"
     private const val MALFORMED = "mybatis-ognl-expression-malformed"
     private const val SCRIPT_MALFORMED = "mybatis-dynamic-script-malformed"
     private const val INVARIANT = "mybatis-ognl-safety-invariant"
@@ -260,7 +262,11 @@ internal object DynamicOgnlSafetyAdmission {
             IsolatedOgnlAstAdmission.Result.Admitted -> null
             is IsolatedOgnlAstAdmission.Result.Unsupported -> PreparationFailure(
                 PreparationFailureKind.UNSUPPORTED_SEMANTIC,
-                ENUM_RELATIONAL_COMPARISON_UNSUPPORTED,
+                if (result.nodeType == IsolatedOgnlAstAdmission.ENUM_KEYED_MAP_NODE) {
+                    ENUM_MAP_KEY_UNSUPPORTED
+                } else {
+                    ENUM_RELATIONAL_COMPARISON_UNSUPPORTED
+                },
                 bindingProperty = result.nodeType,
             )
             is IsolatedOgnlAstAdmission.Result.Malformed -> PreparationFailure(
@@ -572,12 +578,13 @@ internal object DynamicOgnlSafetyAdmission {
                 var iterState = state
                 val indexName = element.getAttribute("index").trim()
                 if (indexName.isNotEmpty()) {
-                    val indexClassification = if (classification.mayHaveEnumKeys) {
-                        IsolatedOgnlAstAdmission.EnumExpressionClassification.TOP
-                    } else {
-                        IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE
-                    }
-                    iterState = iterState.withBinding(indexName, indexClassification)
+                    // Maps with enum-tainted keys are rejected fail-closed at ASTMap construction,
+                    // so foreach index variables are always non-enum (integer list indices or
+                    // non-enum map keys).
+                    iterState = iterState.withBinding(
+                        indexName,
+                        IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE,
+                    )
                 }
                 val itemName = element.getAttribute("item").trim()
                 if (itemName.isNotEmpty()) {
@@ -585,8 +592,6 @@ internal object DynamicOgnlSafetyAdmission {
                         mayEvaluateToEnum = classification.mayYieldEnumElements(state),
                         mayEvaluateToParamMap = false,
                         mayBeEnumContainer = classification.mayBeEnumContainer,
-                        mayHaveEnumKeys = classification.mayValueBeEnumKeyMap,
-                        mayValueBeEnumKeyMap = classification.mayValueBeEnumKeyMap,
                     )
                     iterState = iterState.withBinding(itemName, itemClassification)
                 }

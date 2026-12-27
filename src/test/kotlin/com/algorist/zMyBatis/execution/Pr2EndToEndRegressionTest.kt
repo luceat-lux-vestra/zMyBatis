@@ -683,10 +683,6 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find"><bind name="statuses" value="#{'first': left, 'second': right}"/>SELECT 1 <foreach collection="statuses.values" item="v"><if test="v > right">AND 1 = 1</if></foreach></select>""",
             """<select id="find"><bind name="matrix" value="{{left, right}}"/>SELECT 1 <foreach collection="matrix" item="row"><foreach collection="row" item="cell"><if test="cell > right">AND 1 = 1</if></foreach></foreach></select>""",
             """<select id="find">SELECT 1 <if test="(left || right) > 'ALPHA'">WHERE 1 = 1</if></select>""",
-            """<select id="find">SELECT 1 <foreach collection="#{left: 1}" index="a" item="v1"><foreach collection="#{right: 1}" index="b" item="v2"><if test="a > b">AND 1 = 1</if></foreach></foreach></select>""",
-            """<select id="find"><bind name="byStatus" value="#{left: 1}"/>SELECT 1 <foreach collection="byStatus" index="a" item="v"><if test="a > right">AND 1 = 1</if></foreach></select>""",
-            """<select id="find"><bind name="byStatus" value="#{left: 1}"/>SELECT 1 <foreach collection="byStatus.keySet" item="k"><if test="k > right">AND 1 = 1</if></foreach></select>""",
-            """<select id="find"><bind name="nestedMaps" value="{#{left: 1}}"/>SELECT 1 <foreach collection="nestedMaps" index="i" item="m"><foreach collection="m" index="k" item="v"><if test="k > right">AND 1 = 1</if></foreach></foreach></select>""",
         ).forEach { body ->
             val src = xmlSource(body = body, parameters = listOf(leftEnum, rightEnum, limitParam))
             val contract = MyBatisInvocationContractFactory.build(src)
@@ -705,24 +701,51 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             assertEquals("mybatis-enum-relational-comparison-unsupported", res.failure.code)
         }
 
+        // Maps with enum-tainted keys must fail closed at ASTMap construction because enum-to-string
+        // transport alters key equality (e.g. byStatus['ZEBRA'] lookup, key collision, foreach index ordering)
+        listOf(
+            """<select id="find">SELECT 1 <foreach collection="#{left: 1}" index="a" item="v1"><foreach collection="#{right: 1}" index="b" item="v2"><if test="a > b">AND 1 = 1</if></foreach></foreach></select>""",
+            """<select id="find"><bind name="byStatus" value="#{left: 1}"/>SELECT 1 <foreach collection="byStatus" index="a" item="v"><if test="a > right">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="byStatus" value="#{left: 1}"/>SELECT 1 <foreach collection="byStatus.keySet" item="k"><if test="k > right">AND 1 = 1</if></foreach></select>""",
+            """<select id="find"><bind name="nestedMaps" value="{#{left: 1}}"/>SELECT 1 <foreach collection="nestedMaps" index="i" item="m"><foreach collection="m" index="k" item="v"><if test="k > right">AND 1 = 1</if></foreach></foreach></select>""",
+            """<select id="find"><bind name="byStatus" value="#{right: 2}"/>SELECT 1 <if test="byStatus['ZEBRA'] > 1">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="byStatus" value="#{left: 1, 'ALPHA': 2}"/>SELECT 1 <if test="byStatus.size == 2">WHERE 1 = 1</if></select>""",
+        ).forEach { body ->
+            val src = xmlSource(body = body, parameters = listOf(leftEnum, rightEnum, limitParam))
+            val contract = MyBatisInvocationContractFactory.build(src)
+            val env = environment(
+                contract,
+                listOf(
+                    contract.requirements[0].id to InputValue.Text("ALPHA"),
+                    contract.requirements[1].id to InputValue.Text("ZEBRA"),
+                    contract.requirements[2].id to InputValue.IntegerValue(BigInteger.TEN),
+                ),
+            )
+            val req = (MyBatisPreparationRequest.create(src, contract, env, pgTarget.effectiveDatabaseId) as PreparationRequestResult.Ready).request
+            val res = XmlMapperPreparationEngine.prepare(req)
+            assertTrue("Expected enum-keyed map to fail closed for $body, got $res", res is PreparationResult.Failed)
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (res as PreparationResult.Failed).failure.kind)
+            assertEquals("mybatis-enum-map-key-unsupported", res.failure.code)
+        }
+
         // Unconditional non-enum <bind> shadowing (scalar and collection), non-enum param-map property
-        // lookups, collection metadata (.size), list integer indexes, and non-enum values of enum-keyed maps remain allowed
+        // lookups, collection metadata (.size), list integer indexes, and string-keyed maps remain allowed
         val shadowedSrc = xmlSource(
             body = """
                 <select id="find">
                     <bind name="left" value="'ZEBRA'"/>
                     <bind name="args" value="_parameter"/>
                     <bind name="enumMap" value="#{'first': right}"/>
-                    <bind name="byStatus" value="#{right: 2}"/>
+                    <bind name="scoreByName" value="#{'ZEBRA': 2}"/>
                     <bind name="enumList" value="{right}"/>
                     <bind name="statuses" value="{right}"/>
                     <bind name="statuses" value="{'ZEBRA', 'ALPHA'}"/>
                     SELECT 1
-                    <if test="left > 'ALPHA' and args['limit'] > 5 and enumMap.size > 0 and byStatus['ZEBRA'] > 1">
+                    <if test="left > 'ALPHA' and args['limit'] > 5 and enumMap.size > 0 and scoreByName['ZEBRA'] > 1">
                         <foreach collection="enumList" index="idx" item="unused">
                             <if test="idx >= 0">
-                                <foreach collection="byStatus" index="unusedKey" item="cnt">
-                                    <if test="cnt > 1">
+                                <foreach collection="scoreByName" index="label" item="cnt">
+                                    <if test="label > 'ALPHA' and cnt > 1">
                                         <foreach collection="statuses" item="s">
                                             <if test="s > 'BETA'">WHERE status = #{right}</if>
                                         </foreach>
