@@ -166,7 +166,7 @@ class DatabaseToolsTargetResolverTest {
             ),
             schemas = {
                 schemaCalls++
-                listOf(SchemaCandidate(SCHEMA, Resource("schema")))
+                listOf(SchemaCandidate(SCHEMA, Resource(SCHEMA_RESOURCE_ID)))
             },
         )
 
@@ -178,7 +178,7 @@ class DatabaseToolsTargetResolverTest {
     fun missingSchemaFailsClosed() {
         val result = ExactTargetSelectionPolicy.resolve(
             descriptor = descriptor(DATA_SOURCE_ID, SCHEMA),
-            dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource("ds"))),
+            dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource(DATA_SOURCE_RESOURCE_ID))),
             schemas = { listOf(SchemaCandidate(OTHER_NAME, Resource("other-schema"))) },
         )
 
@@ -189,7 +189,7 @@ class DatabaseToolsTargetResolverTest {
     fun duplicateExactSchemaFailsAmbiguous() {
         val result = ExactTargetSelectionPolicy.resolve(
             descriptor = descriptor(DATA_SOURCE_ID, SCHEMA),
-            dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource("ds"))),
+            dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource(DATA_SOURCE_RESOURCE_ID))),
             schemas = {
                 listOf(
                     SchemaCandidate(SCHEMA, Resource("schema-1")),
@@ -205,8 +205,8 @@ class DatabaseToolsTargetResolverTest {
     fun schemaMatchingIsExactAndCaseSensitive() {
         val result = ExactTargetSelectionPolicy.resolve(
             descriptor = descriptor(DATA_SOURCE_ID, "Public"),
-            dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource("ds"))),
-            schemas = { listOf(SchemaCandidate(SCHEMA, Resource("schema"))) },
+            dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource(DATA_SOURCE_RESOURCE_ID))),
+            schemas = { listOf(SchemaCandidate(SCHEMA, Resource(SCHEMA_RESOURCE_ID))) },
         )
 
         assertFailure(result, TargetResolutionFailureKind.SCHEMA_MISSING)
@@ -214,9 +214,9 @@ class DatabaseToolsTargetResolverTest {
 
     @Test
     fun displayNameChangesCannotAffectSelection() {
-        val dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource("ds")))
+        val dataSources = listOf(DataSourceCandidate(DATA_SOURCE_ID, Resource(DATA_SOURCE_RESOURCE_ID)))
         val schemas: (Resource) -> List<SchemaCandidate<Resource>> = {
-            listOf(SchemaCandidate(SCHEMA, Resource("schema")))
+            listOf(SchemaCandidate(SCHEMA, Resource(SCHEMA_RESOURCE_ID)))
         }
 
         val before = ExactTargetSelectionPolicy.resolve(
@@ -245,7 +245,7 @@ class DatabaseToolsTargetResolverTest {
 
         val failure = (result as ExactTargetSelectionResult.Failed).failure
         assertTrue(failure.code.startsWith("target-resolution-"))
-        assertTrue(!failure.toString().contains("jdbc-console-secret"))
+        assertTrue(!failure.toString().contains(secretResource.id))
         assertTrue(!failure.toString().contains("SELECT"))
     }
 
@@ -275,5 +275,7 @@ class DatabaseToolsTargetResolverTest {
         const val DATA_SOURCE_ID = "ds-1"
         const val SCHEMA = "public"
         const val OTHER_NAME = "other"
+        const val DATA_SOURCE_RESOURCE_ID = "ds"
+        const val SCHEMA_RESOURCE_ID = "schema"
     }
 }
