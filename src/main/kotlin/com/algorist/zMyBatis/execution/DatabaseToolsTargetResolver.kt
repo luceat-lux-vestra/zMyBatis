@@ -15,6 +15,7 @@ import com.intellij.database.util.DasUtil
 import com.intellij.database.util.DbImplUtil
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
+import java.util.concurrent.CancellationException
 
 internal data class DataSourceCandidate<D>(
     val stableId: String?,
@@ -117,23 +118,23 @@ internal fun classifyDatabaseToolsSqlDialect(dbms: Dbms?): SqlDialect = when (db
     else -> SqlDialect.ANSI
 }
 
-internal fun resolveDatabaseToolsDatabaseId(
+/** Derive both semantics from one metadata read, even when the datasource changes during resolution. */
+internal fun resolveDatabaseToolsTarget(
+    descriptor: ExecutionTargetDescriptor,
     dbmsLookup: () -> Dbms?,
-): MyBatisDatabaseId? = try {
-    classifyDatabaseToolsDatabaseId(dbmsLookup())
-} catch (ex: ProcessCanceledException) {
-    throw ex
-} catch (_: Exception) {
-    null
-}
-
-internal fun resolveDatabaseToolsSqlDialect(
-    dbmsLookup: () -> Dbms?,
-): SqlDialect = try {
-    classifyDatabaseToolsSqlDialect(dbmsLookup())
-} catch (ex: Exception) {
-    if (ex is ProcessCanceledException) throw ex
-    SqlDialect.ANSI
+): ResolvedExecutionTarget {
+    val dbms = try {
+        dbmsLookup()
+    } catch (failure: IllegalStateException) {
+        // CancellationException is also an IllegalStateException.
+        if (failure is CancellationException) throw failure
+        null
+    }
+    return ResolvedExecutionTarget(
+        descriptor = descriptor,
+        effectiveDatabaseId = classifyDatabaseToolsDatabaseId(dbms),
+        sqlDialect = classifyDatabaseToolsSqlDialect(dbms),
+    )
 }
 
 internal fun databaseToolsStableDataSourceId(dataSource: DbDataSource): String? = try {
@@ -148,7 +149,7 @@ internal fun databaseToolsStableDataSourceId(dataSource: DbDataSource): String? 
 }
 
 /**
- * Database Tools DBMS identity is semantic input for MyBatis databaseId only.
+ * Database Tools DBMS identity determines MyBatis databaseId and the SQL literal dialect.
  *
  * A missing or unmapped DBMS identity never invalidates the already-resolved datasource/schema.
  */
@@ -169,7 +170,7 @@ internal sealed interface DatabaseToolsTargetResolution {
  *
  * Datasource DBMS family is deliberately not an admission gate. IntelliJ Database Tools owns the
  * configured driver, connection/session, and vendor execution semantics. A proven DBMS identity is
- * translated only into optional MyBatis databaseId context after exact target resolution.
+ * translated into optional MyBatis databaseId and dialect context after exact target resolution.
  */
 @Suppress("unused") // #167 establishes the adapter; orchestration wiring is a later #65 slice.
 internal class DatabaseToolsTargetResolver(
@@ -195,11 +196,9 @@ internal class DatabaseToolsTargetResolver(
             )
         ) {
             is ExactTargetSelectionResult.Success -> DatabaseToolsTargetResolution.Success(
-                resolvedTarget = ResolvedExecutionTarget(
-                    descriptor = selected.resolvedTarget.descriptor,
-                    effectiveDatabaseId = resolveDatabaseToolsDatabaseId { selected.dataSource.dbms },
-                    sqlDialect = resolveDatabaseToolsSqlDialect { selected.dataSource.dbms },
-                ),
+                resolvedTarget = resolveDatabaseToolsTarget(selected.resolvedTarget.descriptor) {
+                    selected.dataSource.dbms
+                },
                 dataSource = selected.dataSource,
                 schema = selected.schema,
             )

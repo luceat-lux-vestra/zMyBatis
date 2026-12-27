@@ -11,6 +11,7 @@ import com.intellij.database.Dbms
 import com.intellij.openapi.progress.ProcessCanceledException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -69,19 +70,35 @@ class DatabaseToolsTargetResolverTest {
     }
 
     @Test
-    fun databaseIdLookupPreservesCancellationAndOrdinaryFailureBecomesUnknownContext() {
-        val cancellation = ProcessCanceledException()
-        try {
-            resolveDatabaseToolsDatabaseId { throw cancellation }
-            throw AssertionError("ProcessCanceledException must escape database-id lookup")
-        } catch (actual: ProcessCanceledException) {
-            assertSame(cancellation, actual)
+    fun targetSemanticsShareOneMetadataReadAndFailClosedOnUnavailableMetadata() {
+        val descriptor = descriptor("ds-1", "public")
+        var reads = 0
+        val target = resolveDatabaseToolsTarget(descriptor) {
+            reads++
+            Dbms.POSTGRES
         }
+        assertEquals(1, reads)
+        assertEquals(ConventionalMyBatisDatabaseIds.POSTGRESQL, target.effectiveDatabaseId?.value)
+        assertEquals(SqlDialect.POSTGRESQL, target.sqlDialect)
 
-        assertEquals(
-            null,
-            resolveDatabaseToolsDatabaseId { throw IllegalStateException("metadata unavailable") },
-        )
+        val unknown = resolveDatabaseToolsTarget(descriptor) { throw IllegalStateException("metadata unavailable") }
+        assertEquals(null, unknown.effectiveDatabaseId)
+        assertEquals(SqlDialect.ANSI, unknown.sqlDialect)
+    }
+
+    @Test
+    fun targetLookupPreservesCancellationAndUnexpectedFailures() {
+        val descriptor = descriptor("ds-1", "public")
+        val cancellation = ProcessCanceledException()
+        assertSame(cancellation, assertThrows(ProcessCanceledException::class.java) {
+            resolveDatabaseToolsTarget(descriptor) { throw cancellation }
+        })
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            resolveDatabaseToolsTarget(descriptor) { throw java.util.concurrent.CancellationException() }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            resolveDatabaseToolsTarget(descriptor) { throw IllegalArgumentException() }
+        }
     }
 
     @Test

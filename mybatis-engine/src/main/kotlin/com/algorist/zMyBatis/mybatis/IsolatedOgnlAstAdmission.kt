@@ -19,6 +19,8 @@ internal object IsolatedOgnlAstAdmission {
     private const val REASON_PROPERTY_SHAPE = "ASTProperty[shape]"
     private const val REASON_PROPERTY_DYNAMIC = "ASTProperty[dynamic]"
     private const val REASON_PROPERTY_CLASS = "ASTProperty[class]"
+    private const val REASON_PROPERTY_INDEXED = "ASTProperty[indexed]"
+    private const val REASON_DYNAMIC_INDEX = "ASTProperty[dynamic-index]"
 
     private val allowedNodeTypes = setOf(
         "ASTAdd",
@@ -265,26 +267,26 @@ internal object IsolatedOgnlAstAdmission {
         if (root.javaClass.simpleName != NODE_PROPERTY) {
             return Result.Unsupported("ASTProperty[exact-root-required]", expectedProperty)
         }
-        if (StaticOgnlAstParser.isIndexedAccess(root)) {
-            return Result.Unsupported("ASTProperty[indexed]", expectedProperty)
+        return inspectNamedProperty(root, expectedProperty) { it == expectedProperty }
+    }
+
+    private inline fun inspectNamedProperty(
+        node: Any,
+        expression: String? = null,
+        isAllowed: (String) -> Boolean,
+    ): Result {
+        if (StaticOgnlAstParser.isIndexedAccess(node)) {
+            return Result.Unsupported(REASON_PROPERTY_INDEXED, expression)
         }
-        if (StaticOgnlAstParser.childCount(root) != 1) {
-            return Result.Unsupported(REASON_PROPERTY_SHAPE, expectedProperty)
+        if (StaticOgnlAstParser.childCount(node) != 1) {
+            return Result.Unsupported(REASON_PROPERTY_SHAPE, expression)
         }
-        val constant = StaticOgnlAstParser.child(root, 0)
-        if (constant.javaClass.simpleName != NODE_CONST) {
-            return Result.Unsupported(REASON_PROPERTY_DYNAMIC, expectedProperty)
-        }
-        val property = StaticOgnlAstParser.constValue(constant) as? String
-            ?: return Result.Unsupported(REASON_PROPERTY_DYNAMIC, expectedProperty)
+        val property = constantStringChild(node)
+            ?: return Result.Unsupported(REASON_PROPERTY_DYNAMIC, expression)
         if (property in deniedPropertyNames) {
-            return Result.Unsupported(REASON_PROPERTY_CLASS, expectedProperty)
+            return Result.Unsupported(REASON_PROPERTY_CLASS, expression)
         }
-        return if (property == expectedProperty) {
-            Result.Admitted
-        } else {
-            Result.UnprovenProperty(property)
-        }
+        return if (isAllowed(property)) Result.Admitted else Result.UnprovenProperty(property)
     }
 
     private fun inspectEnumRelationalTree(
@@ -580,7 +582,7 @@ internal object IsolatedOgnlAstAdmission {
 
         if (indexed) {
             if (child0.javaClass.simpleName != NODE_CONST) {
-                return Result.Unsupported("ASTProperty[dynamic-index]")
+                return Result.Unsupported(REASON_DYNAMIC_INDEX)
             }
             val indexValue = StaticOgnlAstParser.constValue(child0)
             return when (indexValue) {
@@ -591,17 +593,17 @@ internal object IsolatedOgnlAstAdmission {
                         null
                     }
                 is Int, is Long, is Short, is Byte, is Char -> null
-                else -> Result.Unsupported("ASTProperty[dynamic-index]")
+                else -> Result.Unsupported(REASON_DYNAMIC_INDEX)
             }
         }
 
-        if (child0.javaClass.simpleName != "ASTConst") {
-            return Result.Unsupported("ASTProperty[dynamic]")
+        if (child0.javaClass.simpleName != NODE_CONST) {
+            return Result.Unsupported(REASON_PROPERTY_DYNAMIC)
         }
         val property = StaticOgnlAstParser.constValue(child0) as? String
-            ?: return Result.Unsupported("ASTProperty[dynamic]")
+            ?: return Result.Unsupported(REASON_PROPERTY_DYNAMIC)
         if (property in deniedPropertyNames) {
-            return Result.Unsupported("ASTProperty[class]")
+            return Result.Unsupported(REASON_PROPERTY_CLASS)
         }
         return null
     }
@@ -628,53 +630,33 @@ internal object IsolatedOgnlAstAdmission {
         allowedRootProperties: Set<String>,
     ): Result {
         val pending = ArrayDeque<PendingNode>()
-        pending.addLast(PendingNode(root, root.javaClass.simpleName == "ASTProperty", depth = 1))
+        pending.addLast(PendingNode(root, root.javaClass.simpleName == NODE_PROPERTY, depth = 1))
         var visitedNodes = 0
 
         while (pending.isNotEmpty()) {
             if (++visitedNodes > StaticOgnlAstParser.MAX_AST_NODES) {
-                return Result.Unsupported("OGNL[ast-node-budget]")
+                return Result.Unsupported(REASON_AST_NODE_BUDGET)
             }
 
             val current = pending.removeLast()
             if (current.depth > StaticOgnlAstParser.MAX_AST_DEPTH) {
-                return Result.Unsupported("OGNL[ast-depth]")
+                return Result.Unsupported(REASON_AST_DEPTH)
             }
 
             val node = current.node
             val nodeType = node.javaClass.simpleName
             if (nodeType !in allowedNodeTypes) return Result.Unsupported(nodeType)
 
-            if (nodeType == "ASTProperty") {
-                if (StaticOgnlAstParser.isIndexedAccess(node)) {
-                    return Result.Unsupported("ASTProperty[indexed]")
-                }
-                if (StaticOgnlAstParser.childCount(node) != 1) {
-                    return Result.Unsupported("ASTProperty[shape]")
-                }
-                val constant = StaticOgnlAstParser.child(node, 0)
-                if (constant.javaClass.simpleName != "ASTConst") {
-                    return Result.Unsupported("ASTProperty[dynamic]")
-                }
-                val property = StaticOgnlAstParser.constValue(constant) as? String
-                    ?: return Result.Unsupported("ASTProperty[dynamic]")
-                if (property in deniedPropertyNames) {
-                    return Result.Unsupported("ASTProperty[class]")
-                }
-                if (current.rootProperty && property !in allowedRootProperties) {
-                    return Result.UnprovenProperty(property)
-                }
+            if (nodeType == NODE_PROPERTY) {
+                val result = inspectNamedProperty(node) { !current.rootProperty || it in allowedRootProperties }
+                if (result != Result.Admitted) return result
             }
 
             val count = StaticOgnlAstParser.childCount(node)
             for (index in count - 1 downTo 0) {
                 val currentChild = StaticOgnlAstParser.child(node, index)
-                val childIsProperty = currentChild.javaClass.simpleName == "ASTProperty"
-                val childIsRoot = if (nodeType == "ASTChain") {
-                    index == 0 && childIsProperty
-                } else {
-                    childIsProperty
-                }
+                val childIsProperty = currentChild.javaClass.simpleName == NODE_PROPERTY
+                val childIsRoot = childIsProperty && (nodeType != NODE_CHAIN || index == 0)
                 pending.addLast(
                     PendingNode(
                         node = currentChild,

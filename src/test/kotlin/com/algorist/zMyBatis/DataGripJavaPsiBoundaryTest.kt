@@ -19,6 +19,7 @@ class DataGripJavaPsiBoundaryTest {
             "src/main/kotlin/com/algorist/zMyBatis/execution/LeapPreparationSourceSelectionAdapter.kt",
         )
 
+        assertTrue(pluginXml.contains("<depends>com.intellij.xml</depends>"))
         assertTrue(
             pluginXml.contains(
                 "<depends optional=\"true\" config-file=\"zMyBatis-withJava.xml\">com.intellij.java</depends>",

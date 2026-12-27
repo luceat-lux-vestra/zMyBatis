@@ -11,7 +11,9 @@ import com.algorist.zMyBatis.core.execution.StableDataSourceId
 import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
 import com.algorist.zMyBatis.core.input.InputEnvironment
 import com.algorist.zMyBatis.core.input.InputEnvironmentResult
+import com.algorist.zMyBatis.core.input.InputUsageKind
 import com.algorist.zMyBatis.core.input.InputValue
+import com.algorist.zMyBatis.core.input.ParameterContract
 import com.algorist.zMyBatis.core.input.ProvidedInput
 import com.algorist.zMyBatis.core.materialization.NativeExecutionPlanMaterializer
 import com.algorist.zMyBatis.core.materialization.PreparedPlanSqlMaterializationFailureKind
@@ -1054,11 +1056,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val sharedAliasPrepared = prepareXml(sharedAliasSrc, sharedAliasContract, sharedAliasEnv, pgTarget.effectiveDatabaseId)
         assertEquals("SELECT 1 WHERE 1 = 1", normalize(sharedAliasPrepared.sqlWithPlaceholders))
 
-        // 3. <trim><bind name="col" value="'safe'"/></trim> does NOT shadow caller @Param("col") in MyBatis 3.6.0
-        //    (TrimSqlNode$FilteredDynamicContext copies bindings into a child ContextMap). Because the static
-        //    contract scanner treats `col` as a local bind name and withholds caller raw approval, runtime
-        //    SlotTrackingScopedSqlNode pops the trim scope so unapproved caller `${col}` fails closed instead
-        //    of silently bypassing raw-input approval as RUNTIME_OBSERVED.
+        // 3. The trim child discards its local col. The next raw use belongs to the caller.
         val trimScopeSrc = xmlSource(
             body = """<select id="find"><trim><bind name="col" value="'safe'"/></trim> SELECT ${raw("col")} FROM t WHERE id = #{id}</select>""",
             parameters = listOf(
@@ -1066,14 +1064,29 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 parameter(1, "id", JAVA_LONG, "id"),
             ),
         )
-        val trimScopeContract = MyBatisInvocationContractFactory.build(trimScopeSrc)
-        val trimScopeEnv = environment(
-            trimScopeContract,
-            listOf(
-                trimScopeContract.requirements[0].id to InputValue.Text("id"),
-                trimScopeContract.requirements[1].id to InputValue.IntegerValue(BigInteger.ONE),
-            ),
+        val callerContract = MyBatisInvocationContractFactory.build(trimScopeSrc)
+        val column = callerContract.requirements.first()
+        assertTrue(column.usesRawInterpolation)
+        val inputs = listOf(
+            column.id to InputValue.Text("id"),
+            callerContract.requirements[1].id to InputValue.IntegerValue(BigInteger.ONE),
         )
+        val callerEnv = environment(callerContract, inputs)
+        val prepared = prepareXml(trimScopeSrc, callerContract, callerEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT id FROM t WHERE id = ?", normalize(prepared.sqlWithPlaceholders))
+        assertEquals(column.id, prepared.rawInterpolations.single().requirementId)
+
+        // Negative control: even if static analysis misses raw usage, runtime must still
+        // pop the trim scope and reject interpolation of an unapproved caller value.
+        val trimScopeContract = ParameterContract(
+            callerContract.statementId,
+            callerContract.requirements.map { it.copy(usageKinds = setOf(InputUsageKind.BOUND_PLACEHOLDER)) },
+            callerContract.aliases,
+            callerContract.internalBindings,
+            callerContract.blockingProblems,
+            callerContract.sourceRevisions,
+        )
+        val trimScopeEnv = environment(trimScopeContract, inputs)
         val trimScopeReq = (
             MyBatisPreparationRequest.create(trimScopeSrc, trimScopeContract, trimScopeEnv, pgTarget.effectiveDatabaseId)
                 as PreparationRequestResult.Ready
@@ -1358,7 +1371,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         JavaMethodParameterMetadata(index, sourceName, JavaTypeIdentity(type), alias)
 
     private fun environment(
-        contract: com.algorist.zMyBatis.core.input.ParameterContract,
+        contract: ParameterContract,
         values: List<Pair<com.algorist.zMyBatis.core.input.InputRequirementId, InputValue>>,
     ): InputEnvironment {
         val provided = values.map { (id, value) -> ProvidedInput(id, value, ExecutionInputOrigin.USER_ENTERED) }
@@ -1370,7 +1383,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
     private fun prepareXml(
         nestedSource: XmlMapperPreparationSource,
-        contract: com.algorist.zMyBatis.core.input.ParameterContract,
+        contract: ParameterContract,
         env: InputEnvironment,
         databaseId: MyBatisDatabaseId?,
     ) = when (

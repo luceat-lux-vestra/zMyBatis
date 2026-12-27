@@ -944,6 +944,31 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun postgresRejectsSubMicrosecondValuesInsteadOfRoundingThem() {
+        val time = LocalTime.of(12, 34, 56, 123_456_789)
+        val dateTime = LocalDate.of(2026, 11, 18).atTime(time)
+        val offset = dateTime.atOffset(java.time.ZoneOffset.UTC)
+        listOf(
+            binding(0, InputValue.TimeValue(time), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
+            binding(0, InputValue.DateTimeValue(dateTime), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+            binding(0, InputValue.InstantValue(offset.toInstant()), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(0, InputValue.OffsetDateTimeValue(offset), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
+        ).forEach { candidate ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan(SQL_SELECT_ONE_Q, listOf(candidate), DB_POSTGRESQL, SqlDialect.POSTGRESQL),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                CODE_BINDING_VALUE_UNSUPPORTED,
+            )
+        }
+        val exact = binding(0, InputValue.TimeValue(time.withNano(123_456_000)), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME)
+        val plan = plan(SQL_SELECT_ONE_Q, listOf(exact), DB_POSTGRESQL, SqlDialect.POSTGRESQL)
+        assertEquals("SELECT TIME '12:34:56.123456'", ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator)).executionSql)
+    }
+
+    @Test
     fun outOfRangeInstantsFailClosedWithoutDateTimeException() {
         val extremeInstants = listOf(Instant.MAX, Instant.MIN)
         listOf(

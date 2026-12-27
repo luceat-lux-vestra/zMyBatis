@@ -21,7 +21,7 @@ internal object SqlTemporalLiteralRenderer {
     private const val ORACLE_MAX_YEAR = 9999
     private const val MSSQL_MAX_OFFSET_SECONDS = 14 * 3600
     private const val MSSQL_MIN_NANO_STEP = 100
-    private const val SUB_MICROSECOND_NANO_STEP = 1_000
+    private const val NANOS_PER_MICROSECOND = 1_000
 
     private fun dateLiteral(formatted: String): RenderResult =
         RenderResult.Ready("DATE '$formatted'")
@@ -46,15 +46,14 @@ internal object SqlTemporalLiteralRenderer {
     }
 
     fun renderTime(dialect: SqlDialect, value: LocalTime): RenderResult = when (dialect) {
-        SqlDialect.POSTGRESQL, SqlDialect.H2 ->
-            RenderResult.Ready("TIME '${formatLocalTime(value)}'")
-        SqlDialect.MYSQL -> {
-            if (value.nano % SUB_MICROSECOND_NANO_STEP != 0) return RenderResult.ValueUnsupported
+        SqlDialect.H2 -> RenderResult.Ready("TIME '${formatLocalTime(value)}'")
+        SqlDialect.POSTGRESQL, SqlDialect.MYSQL -> {
+            if (value.nano % NANOS_PER_MICROSECOND != 0) return RenderResult.ValueUnsupported
             RenderResult.Ready("TIME '${formatLocalTime(value)}'")
         }
         SqlDialect.MSSQL -> {
             if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
-            RenderResult.Ready("CAST('${formatLocalTime(value, maxFractionDigits = 7)}' AS time)")
+            RenderResult.Ready("CAST('${formatLocalTime(value)}' AS time)")
         }
         SqlDialect.ORACLE, SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
     }
@@ -62,10 +61,11 @@ internal object SqlTemporalLiteralRenderer {
     fun renderDateTime(dialect: SqlDialect, value: LocalDateTime): RenderResult {
         val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(value.toLocalDate())
         return when (dialect) {
-            SqlDialect.POSTGRESQL, SqlDialect.H2 ->
-                timestampLiteral(datePart, formatLocalTime(value.toLocalTime()))
-            SqlDialect.MYSQL -> {
-                if (!isSupportedMysqlYear(value.year) || value.nano % SUB_MICROSECOND_NANO_STEP != 0) {
+            SqlDialect.H2 -> timestampLiteral(datePart, formatLocalTime(value.toLocalTime()))
+            SqlDialect.POSTGRESQL, SqlDialect.MYSQL -> {
+                if (value.nano % NANOS_PER_MICROSECOND != 0 ||
+                    (dialect == SqlDialect.MYSQL && !isSupportedMysqlYear(value.year))
+                ) {
                     return RenderResult.ValueUnsupported
                 }
                 timestampLiteral(datePart, formatLocalTime(value.toLocalTime()))
@@ -78,7 +78,7 @@ internal object SqlTemporalLiteralRenderer {
                 if (!isSupportedMssqlYear(value.year) || value.nano % MSSQL_MIN_NANO_STEP != 0) {
                     return RenderResult.ValueUnsupported
                 }
-                val mssqlTime = formatLocalTime(value.toLocalTime(), maxFractionDigits = 7)
+                val mssqlTime = formatLocalTime(value.toLocalTime())
                 RenderResult.Ready("CAST('${datePart}T$mssqlTime' AS datetime2)")
             }
             SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
@@ -101,7 +101,10 @@ internal object SqlTemporalLiteralRenderer {
             return RenderResult.ValueUnsupported
         }
         return when (dialect) {
-            SqlDialect.POSTGRESQL -> RenderResult.Ready("TIMESTAMPTZ '${DateTimeFormatter.ISO_INSTANT.format(value)}'")
+            SqlDialect.POSTGRESQL -> {
+                if (value.nano % NANOS_PER_MICROSECOND != 0) return RenderResult.ValueUnsupported
+                RenderResult.Ready("TIMESTAMPTZ '${DateTimeFormatter.ISO_INSTANT.format(value)}'")
+            }
             SqlDialect.ORACLE -> {
                 if (!isSupportedOracleYear(utc.year)) return RenderResult.ValueUnsupported
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
@@ -113,7 +116,7 @@ internal object SqlTemporalLiteralRenderer {
                     return RenderResult.ValueUnsupported
                 }
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
-                val timePart = formatLocalTime(utc.toLocalTime(), maxFractionDigits = 7)
+                val timePart = formatLocalTime(utc.toLocalTime())
                 RenderResult.Ready("CAST('${datePart}T$timePart+00:00' AS datetimeoffset)")
             }
             SqlDialect.H2 -> {
@@ -133,6 +136,7 @@ internal object SqlTemporalLiteralRenderer {
         val timePart = formatLocalTime(value.toLocalTime())
         return when (dialect) {
             SqlDialect.POSTGRESQL -> {
+                if (value.nano % NANOS_PER_MICROSECOND != 0) return RenderResult.ValueUnsupported
                 val offsetText = formatNumericOffset(value.offset, allowSeconds = true)
                     ?: return RenderResult.ValueUnsupported
                 RenderResult.Ready("TIMESTAMPTZ '${datePart}T$timePart$offsetText'")
@@ -150,7 +154,7 @@ internal object SqlTemporalLiteralRenderer {
                     ?: return RenderResult.ValueUnsupported
                 timestampLiteral(datePart, "$timePart $offsetText")
             }
-            SqlDialect.MSSQL -> renderMssqlOffsetDateTime(value, datePart)
+            SqlDialect.MSSQL -> renderMssqlOffsetDateTime(value, datePart, timePart)
             SqlDialect.H2 -> {
                 val offsetText = formatNumericOffset(value.offset, allowSeconds = true)
                     ?: return RenderResult.ValueUnsupported
@@ -160,7 +164,7 @@ internal object SqlTemporalLiteralRenderer {
         }
     }
 
-    private fun renderMssqlOffsetDateTime(value: OffsetDateTime, datePart: String): RenderResult {
+    private fun renderMssqlOffsetDateTime(value: OffsetDateTime, datePart: String, timePart: String): RenderResult {
         if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
         if (kotlin.math.abs(value.offset.totalSeconds) > MSSQL_MAX_OFFSET_SECONDS) {
             return RenderResult.ValueUnsupported
@@ -175,19 +179,11 @@ internal object SqlTemporalLiteralRenderer {
         }
         val offsetText = formatNumericOffset(value.offset, allowSeconds = false)
             ?: return RenderResult.ValueUnsupported
-        val mssqlTime = formatLocalTime(value.toLocalTime(), maxFractionDigits = 7)
-        return RenderResult.Ready("CAST('${datePart}T$mssqlTime$offsetText' AS datetimeoffset)")
+        return RenderResult.Ready("CAST('${datePart}T$timePart$offsetText' AS datetimeoffset)")
     }
 
-    private fun formatLocalTime(time: LocalTime, maxFractionDigits: Int = 9): String {
-        val base = String.format(Locale.ROOT, "%02d:%02d:%02d", time.hour, time.minute, time.second)
-        val nano = time.nano
-        if (nano == 0) return base
-        val full = String.format(Locale.ROOT, "%09d", nano)
-        val clipped = if (maxFractionDigits < 9) full.substring(0, maxFractionDigits) else full
-        val trimmed = clipped.trimEnd('0')
-        return if (trimmed.isEmpty()) base else "$base.$trimmed"
-    }
+    // Precision is validated before rendering. Never round or truncate the caller's value.
+    private fun formatLocalTime(time: LocalTime): String = DateTimeFormatter.ISO_LOCAL_TIME.format(time)
 
     private fun formatNumericOffset(offset: ZoneOffset, allowSeconds: Boolean): String? {
         val totalSeconds = offset.totalSeconds

@@ -46,6 +46,19 @@ class P2OgnlSafetyAdmissionTest {
     }
 
     @Test
+    fun malformedXmlAndMissingRootAreDistinctTypedParseFailures() {
+        val malformed = requireNotNull(DynamicOgnlSafetyAdmission.failureForScript("<script><if></script>"))
+        assertEquals(PreparationFailureKind.MYBATIS_PARSE, malformed.kind)
+        assertEquals("mybatis-dynamic-script-malformed", malformed.code)
+        assertEquals(org.apache.ibatis.builder.BuilderException::class.java.name, malformed.diagnosticType)
+
+        val absent = requireNotNull(DynamicOgnlSafetyAdmission.failureForScript("<mapper/>"))
+        assertEquals(malformed.kind, absent.kind)
+        assertEquals(malformed.code, absent.code)
+        assertNull(absent.diagnosticType)
+    }
+
+    @Test
     fun malformedOgnlRemainsTypedWithoutCallerPropertyAllowlist() {
         val failure = DynamicOgnlSafetyAdmission.failureForExpressions(listOf("("))
         requireNotNull(failure)

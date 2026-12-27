@@ -396,6 +396,48 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun includedBindNamesStayInsideMyBatisChildContexts() {
+        for (scope in listOf("trim", "where", "set")) {
+            val source = xmlSource(
+                body = """
+                    <sql id="scoped"><$scope><bind name="${rawOpen}local}" value="'local'"/></$scope></sql>
+                    <select id="find">
+                        <include refid="scoped"><property name="local" value="col"/></include>
+                        SELECT #{col}
+                    </select>
+                """.trimIndent(),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val caller = contract.requirements.single()
+            val value = InputValue.Text("caller")
+            val env = environment(contract, listOf(caller.id to InputValue.ObjectValue(mapOf("col" to value))))
+            val prepared = xmlSuccess(request(source, contract, env))
+            assertEquals(listOf(value), prepared.orderedBindings.map { it.value })
+        }
+    }
+
+    @Test
+    fun foreachRestoresOuterBindingsAndExposesOnlyPostLoopCallerReferences() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="outer" value="'preserved'"/>
+                    <foreach collection="rows" item="item" index="idx">
+                        <bind name="local" value="'inner'"/>
+                        #{item}, #{idx}, #{local}, #{outer}
+                    </foreach>
+                    #{item}, #{idx}, #{local}, #{outer}
+                </select>
+            """.trimIndent(),
+        )
+        val evidence = MyBatisInvocationContractFactory.build(source).requirements.single().provenance.evidence
+        assertEquals(
+            listOf("item", "idx", "local"),
+            evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
+        )
+    }
+
+    @Test
     fun xmlOnlyStaticBindLiteralDoesNotManufactureCallerInput() {
         val source = xmlSource(
             body = """

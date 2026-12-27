@@ -521,60 +521,70 @@ object MyBatisInvocationContractFactory {
                         return
                     }
 
-                    when (node.tagName) {
-                        "if", "when" -> substitute(node.getAttribute("test"), variables).trim()
-                            .takeIf(String::isNotEmpty)
-                            ?.let { expression ->
-                                scan.requiresCallerObject = true
-                                scan.objectEvidence += InputEvidence.OgnlExpression(
-                                    expression = expression,
-                                    source = source,
-                                )
-                            }
-                        "foreach" -> {
-                            substitute(node.getAttribute("item"), variables).trim()
-                                .takeIf(String::isNotEmpty)
-                                ?.let(scan.internalNames::add)
-                            substitute(node.getAttribute("index"), variables).trim()
-                                .takeIf(String::isNotEmpty)
-                                ?.let(scan.internalNames::add)
-                            substitute(node.getAttribute(ALIAS_COLLECTION), variables).trim()
-                                .takeIf(String::isNotEmpty)
-                                ?.let { expression ->
-                                    scan.requiresCallerObject = true
-                                    scan.objectEvidence += InputEvidence.ForeachCollection(
-                                        expression = expression,
-                                        source = source,
-                                    )
-                                }
+                    scan.withBindingScope(node.tagName) {
+                        inspectElementInputs(node, variables, source, scan)
+                        val attributes = node.attributes
+                        for (index in 0 until attributes.length) {
+                            val attribute = attributes.item(index)
+                            inspectText(substitute(attribute.nodeValue.orEmpty(), variables), scan, source)
                         }
-                        "bind" -> {
-                            substitute(node.getAttribute("name"), variables).trim()
-                                .takeIf(String::isNotEmpty)
-                                ?.let(scan.internalNames::add)
-                            substitute(node.getAttribute("value"), variables).trim()
-                                .takeIf(String::isNotEmpty)
-                                ?.takeUnless(::isSelfContainedBindLiteral)
-                                ?.let { expression ->
-                                    scan.requiresCallerObject = true
-                                    scan.objectEvidence += InputEvidence.OgnlExpression(
-                                        expression = expression,
-                                        source = source,
-                                    )
-                                }
+                        node.childNodes.forEachNode { child ->
+                            inspectNode(child, variables, fragments, fragmentStack, source, scan)
                         }
-                    }
-
-                    val attributes = node.attributes
-                    for (index in 0 until attributes.length) {
-                        val attribute = attributes.item(index)
-                        inspectText(substitute(attribute.nodeValue.orEmpty(), variables), scan, source)
-                    }
-                    node.childNodes.forEachNode { child ->
-                        inspectNode(child, variables, fragments, fragmentStack, source, scan)
                     }
                 }
                 else -> inspectText(substitute(node.nodeValue.orEmpty(), variables), scan, source)
+            }
+        }
+
+        private fun inspectElementInputs(
+            node: Element,
+            variables: Map<String, String>,
+            source: SourceEvidence,
+            scan: ScanState,
+        ) {
+            when (node.tagName) {
+                "if", "when" -> substitute(node.getAttribute("test"), variables).trim()
+                    .takeIf(String::isNotEmpty)
+                    ?.let { expression ->
+                        scan.requiresCallerObject = true
+                        scan.objectEvidence += InputEvidence.OgnlExpression(
+                            expression = expression,
+                            source = source,
+                        )
+                    }
+                "foreach" -> {
+                    substitute(node.getAttribute("item"), variables).trim()
+                        .takeIf(String::isNotEmpty)
+                        ?.let(scan::declareLocal)
+                    substitute(node.getAttribute("index"), variables).trim()
+                        .takeIf(String::isNotEmpty)
+                        ?.let(scan::declareLocal)
+                    substitute(node.getAttribute(ALIAS_COLLECTION), variables).trim()
+                        .takeIf(String::isNotEmpty)
+                        ?.let { expression ->
+                            scan.requiresCallerObject = true
+                            scan.objectEvidence += InputEvidence.ForeachCollection(
+                                expression = expression,
+                                source = source,
+                            )
+                        }
+                }
+                "bind" -> {
+                    substitute(node.getAttribute("name"), variables).trim()
+                        .takeIf(String::isNotEmpty)
+                        ?.let(scan::declareLocal)
+                    substitute(node.getAttribute("value"), variables).trim()
+                        .takeIf(String::isNotEmpty)
+                        ?.takeUnless(::isSelfContainedBindLiteral)
+                        ?.let { expression ->
+                            scan.requiresCallerObject = true
+                            scan.objectEvidence += InputEvidence.OgnlExpression(
+                                expression = expression,
+                                source = source,
+                            )
+                        }
+                }
             }
         }
 
@@ -588,7 +598,7 @@ object MyBatisInvocationContractFactory {
                 val root = expression.substringBefore('.').substringBefore('[').trim()
                 if (
                     expression.isEmpty() ||
-                    root in scan.internalNames
+                    scan.isLocal(root)
                 ) {
                     return@forEach
                 }
@@ -604,7 +614,7 @@ object MyBatisInvocationContractFactory {
                 val root = expression.substringBefore('.').substringBefore('[').trim()
                 if (
                     expression.isEmpty() ||
-                    root in scan.internalNames
+                    scan.isLocal(root)
                 ) {
                     return@forEach
                 }
@@ -699,7 +709,30 @@ object MyBatisInvocationContractFactory {
             var requiresCallerObject: Boolean = false
             val rawUses = mutableListOf<RawUse>()
             val objectEvidence = mutableListOf<InputEvidence>()
-            val internalNames = linkedSetOf<String>()
+            private val internalNames = mutableSetOf<String>()
+            private val declarations = ArrayDeque<String>()
+
+            fun declareLocal(name: String) {
+                if (internalNames.add(name)) declarations.addLast(name)
+            }
+
+            fun isLocal(name: String): Boolean = name in internalNames
+
+            // MyBatis copies bindings for trim variants and each foreach iteration. Includes
+            // expand inline. Undo only new names so a shadowed outer name stays visible.
+            fun withBindingScope(tag: String, visit: () -> Unit) {
+                when (tag) {
+                    "trim", "where", "set", "foreach" -> {
+                        val start = declarations.size
+                        try {
+                            visit()
+                        } finally {
+                            while (declarations.size > start) internalNames.remove(declarations.removeLast())
+                        }
+                    }
+                    else -> visit()
+                }
+            }
         }
     }
 }

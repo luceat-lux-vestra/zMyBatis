@@ -285,6 +285,11 @@ Under stock MyBatis 3.6.0, ordinary `#{id}` / `#{name}` placeholders leave
   `JavaAnnotationSourceCaptureAdapter`), emitting pure `:core` scalar metadata so `:core` and
   `:mybatis-engine` remain completely free of IntelliJ PSI dependencies.
 
+PostgreSQL time and timestamp literals, including `Instant` and `OffsetDateTime`, must be exact
+to the microsecond. Materialization rejects finer values with `BINDING_VALUE_UNSUPPORTED` before
+dispatch because PostgreSQL would round them. This also applies to supported MySQL time and
+datetime literals. SQL Server permits 100-nanosecond steps.
+
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
 | **String / Char / Enum** | `CAST(E'...' AS varchar)` (reject NUL / unpaired UTF-16) | Mode-safe string literal (escaped `'`/`\` or safe concat/hex) | `'...'` (`''` escape, `CHR(...)` for control chars) | `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |

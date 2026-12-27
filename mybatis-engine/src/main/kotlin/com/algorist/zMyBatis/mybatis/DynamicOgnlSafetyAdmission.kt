@@ -6,6 +6,7 @@ import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import java.util.ArrayDeque
 import java.util.Properties
+import org.apache.ibatis.builder.BuilderException
 import org.apache.ibatis.builder.xml.XMLMapperEntityResolver
 import org.apache.ibatis.parsing.GenericTokenParser
 import org.apache.ibatis.parsing.PropertyParser
@@ -201,7 +202,7 @@ internal object DynamicOgnlSafetyAdmission {
             XPathParser(content, false, null, XMLMapperEntityResolver()).evalNode(rootPath)
         } catch (_: StackOverflowError) {
             return ParseRootOutcome.Failed(unsupported("DynamicScript[parser-depth]"))
-        } catch (failure: RuntimeException) {
+        } catch (failure: BuilderException) {
             val prepFailure = if (isParserDepthLimitFailure(failure)) {
                 unsupported(REASON_SCRIPT_DEPTH)
             } else {
@@ -212,9 +213,10 @@ internal object DynamicOgnlSafetyAdmission {
                 )
             }
             return ParseRootOutcome.Failed(prepFailure)
-        } ?: return ParseRootOutcome.Failed(
-            PreparationFailure(PreparationFailureKind.MYBATIS_PARSE, SCRIPT_MALFORMED),
-        )
+        }
+        if (root == null) {
+            return ParseRootOutcome.Failed(PreparationFailure(PreparationFailureKind.MYBATIS_PARSE, SCRIPT_MALFORMED))
+        }
         return ParseRootOutcome.Ready(root)
     }
 
@@ -824,7 +826,7 @@ internal object DynamicOgnlSafetyAdmission {
     private fun applyIncludeProperties(text: String, includeProps: Properties): String =
         if (includeProps.isEmpty || rawOpen !in text) text else PropertyParser.parse(text, includeProps)
 
-    private fun isParserDepthLimitFailure(failure: RuntimeException): Boolean =
+    private fun isParserDepthLimitFailure(failure: BuilderException): Boolean =
         generateSequence<Throwable>(failure) { it.cause }
             .mapNotNull { it.message }
             .any { message ->

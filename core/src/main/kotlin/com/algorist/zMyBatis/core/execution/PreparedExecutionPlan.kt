@@ -430,7 +430,7 @@ private fun MessageDigest.temporalInputValue(value: InputValue) {
         is InputValue.DateTimeValue -> taggedText("date-time", value.value.toString())
         is InputValue.InstantValue -> taggedText("instant", value.value.toString())
         is InputValue.OffsetDateTimeValue -> taggedText("offset-date-time", value.value.toString())
-        else -> error("unexpected temporal input value: ${value::class.simpleName}")
+        else -> error("unexpected temporal input value: ${value.javaClass.name}")
     }
 }
 
@@ -440,7 +440,7 @@ private fun MessageDigest.structuredInputValue(value: InputValue) {
         is InputValue.MapValue -> objectOrMapFields("map", value.entries)
         is InputValue.ListValue -> sequenceFields("list", value.elements)
         is InputValue.ArrayValue -> sequenceFields("array", value.elements)
-        else -> error("unexpected structured input value: ${value::class.simpleName}")
+        else -> error("unexpected structured input value: ${value.javaClass.name}")
     }
 }
 
