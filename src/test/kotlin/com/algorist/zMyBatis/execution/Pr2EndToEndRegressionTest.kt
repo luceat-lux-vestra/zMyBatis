@@ -958,6 +958,58 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             assertTrue("Expected incompatible enum comparison to fail closed for $body, got $badEqRes", badEqRes is PreparationResult.Failed)
             assertEquals(PreparationFailureKind.OGNL, (badEqRes as PreparationResult.Failed).failure.kind)
         }
+
+        // Application-defined enum getters (getName()/isName() or getOrdinal()/isOrdinal()) shadow
+        // Enum.name()/ordinal() in stock OGNL, so .name/.ordinal property access must fail closed
+        // while ordinary same-type equality, null checks, and bound #{...} placeholders still work.
+        val customGetterEnum = JavaMethodParameterMetadata(
+            index = 0,
+            sourceName = "status",
+            typeIdentity = JavaTypeIdentity("com.acme.CustomGetterStatus"),
+            myBatisParamAlias = "status",
+            enumMetadata = JavaEnumMetadata(
+                listOf("OPEN", "CLOSED"),
+                overridesToString = false,
+                definesNamePropertyGetter = true,
+                definesOrdinalPropertyGetter = true,
+            ),
+        )
+        listOf(
+            """<select id="find">SELECT 1 <if test="status.name == 'Active'">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="status.ordinal == 99">WHERE 1 = 1</if></select>""",
+        ).forEach { body ->
+            val getterSrc = xmlSource(body = body, parameters = listOf(customGetterEnum))
+            val getterContract = MyBatisInvocationContractFactory.build(getterSrc)
+            val getterEnv = environment(
+                getterContract,
+                listOf(getterContract.requirements.single().id to InputValue.Text("OPEN")),
+            )
+            val getterReq = (
+                MyBatisPreparationRequest.create(getterSrc, getterContract, getterEnv, pgTarget.effectiveDatabaseId)
+                    as PreparationRequestResult.Ready
+                ).request
+            val getterRes = XmlMapperPreparationEngine.prepare(getterReq)
+            assertTrue("Expected custom enum getter property access to fail closed for $body, got $getterRes", getterRes is PreparationResult.Failed)
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (getterRes as PreparationResult.Failed).failure.kind)
+            assertEquals("mybatis-ognl-runtime-capability-unsupported", getterRes.failure.code)
+        }
+
+        val customGetterBoundSrc = xmlSource(
+            body = """<select id="find">SELECT 1 <if test="status != null">WHERE status = #{status}</if></select>""",
+            parameters = listOf(customGetterEnum),
+        )
+        val customGetterBoundContract = MyBatisInvocationContractFactory.build(customGetterBoundSrc)
+        val customGetterBoundEnv = environment(
+            customGetterBoundContract,
+            listOf(customGetterBoundContract.requirements.single().id to InputValue.Text("OPEN")),
+        )
+        val customGetterBoundPrepared = prepareXml(
+            customGetterBoundSrc,
+            customGetterBoundContract,
+            customGetterBoundEnv,
+            pgTarget.effectiveDatabaseId,
+        )
+        assertEquals("SELECT 1 WHERE status = ?", normalize(customGetterBoundPrepared.sqlWithPlaceholders))
     }
 
     fun testDtoForeachRefusedAndSharedAliasIdentityAndTrimBindScopeEnforcedEndToEnd() {

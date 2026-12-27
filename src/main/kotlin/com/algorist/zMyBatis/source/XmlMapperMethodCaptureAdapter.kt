@@ -428,6 +428,16 @@ object XmlMapperMethodCaptureAdapter {
             metadata = JavaEnumMetadata(
                 constantNames = constants,
                 overridesToString = JavaAnnotationSourceCaptureAdapter.enumOverridesToString(psiClass),
+                definesNamePropertyGetter = JavaAnnotationSourceCaptureAdapter.enumDefinesPropertyGetter(
+                    psiClass,
+                    "getName",
+                    "isName",
+                ),
+                definesOrdinalPropertyGetter = JavaAnnotationSourceCaptureAdapter.enumDefinesPropertyGetter(
+                    psiClass,
+                    "getOrdinal",
+                    "isOrdinal",
+                ),
             ),
             additionalSnapshot = additionalSnapshot,
         )

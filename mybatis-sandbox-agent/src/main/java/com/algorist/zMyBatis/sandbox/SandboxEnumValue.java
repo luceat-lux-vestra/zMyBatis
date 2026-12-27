@@ -22,12 +22,22 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
     private final String constantName;
     private final boolean overridesToString;
     private final int ordinal;
+    private final boolean definesNamePropertyGetter;
+    private final boolean definesOrdinalPropertyGetter;
 
-    SandboxEnumValue(String enumType, String constantName, boolean overridesToString, int ordinal) {
+    SandboxEnumValue(
+            String enumType,
+            String constantName,
+            boolean overridesToString,
+            int ordinal,
+            boolean definesNamePropertyGetter,
+            boolean definesOrdinalPropertyGetter) {
         this.enumType = Objects.requireNonNull(enumType, "enumType");
         this.constantName = Objects.requireNonNull(constantName, "constantName");
         this.overridesToString = overridesToString;
         this.ordinal = ordinal;
+        this.definesNamePropertyGetter = definesNamePropertyGetter;
+        this.definesOrdinalPropertyGetter = definesOrdinalPropertyGetter;
     }
 
     String enumType() {
@@ -44,6 +54,14 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
 
     int ordinal() {
         return ordinal;
+    }
+
+    boolean definesNamePropertyGetter() {
+        return definesNamePropertyGetter;
+    }
+
+    boolean definesOrdinalPropertyGetter() {
+        return definesOrdinalPropertyGetter;
     }
 
     @Override

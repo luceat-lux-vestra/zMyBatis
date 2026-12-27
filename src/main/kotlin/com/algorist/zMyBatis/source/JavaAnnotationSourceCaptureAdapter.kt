@@ -399,6 +399,8 @@ object JavaAnnotationSourceCaptureAdapter {
             JavaEnumMetadata(
                 constantNames = constants,
                 overridesToString = enumOverridesToString(enumClass),
+                definesNamePropertyGetter = enumDefinesPropertyGetter(enumClass, "getName", "isName"),
+                definesOrdinalPropertyGetter = enumDefinesPropertyGetter(enumClass, "getOrdinal", "isOrdinal"),
             ),
         )
     }
@@ -422,6 +424,22 @@ object JavaAnnotationSourceCaptureAdapter {
             constant.initializingClass?.findMethodsByName("toString", false)?.any {
                 it.parameterList.isEmpty && !it.hasModifierProperty(PsiModifier.ABSTRACT)
             } == true
+        }
+    }
+
+    internal fun enumDefinesPropertyGetter(psiClass: PsiClass, vararg methodNames: String): Boolean {
+        val hasClassGetter = methodNames.any { name ->
+            psiClass.findMethodsByName(name, true).any { method ->
+                method.parameterList.isEmpty &&
+                    method.containingClass?.qualifiedName !in setOf("java.lang.Enum", "java.lang.Object")
+            }
+        }
+        if (hasClassGetter) return true
+        return psiClass.fields.filterIsInstance<PsiEnumConstant>().any { constant ->
+            val body = constant.initializingClass ?: return@any false
+            methodNames.any { name ->
+                body.findMethodsByName(name, false).any { it.parameterList.isEmpty }
+            }
         }
     }
 

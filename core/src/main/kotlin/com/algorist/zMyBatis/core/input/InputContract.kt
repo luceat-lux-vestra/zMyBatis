@@ -75,6 +75,8 @@ data class ExpectedInputType(
     val nullability: InputNullability = InputNullability.UNKNOWN,
     val enumConstants: List<String>? = null,
     val enumOverridesToString: Boolean = false,
+    val enumDefinesNamePropertyGetter: Boolean = false,
+    val enumDefinesOrdinalPropertyGetter: Boolean = false,
 ) {
     init {
         val temporalTypes = setOf(
@@ -114,9 +116,9 @@ data class ExpectedInputType(
                 "enum constant names must not be duplicated"
             }
         }
-        if (enumOverridesToString) {
+        if (enumOverridesToString || enumDefinesNamePropertyGetter || enumDefinesOrdinalPropertyGetter) {
             require(shape == InputShape.SCALAR && scalarType == InputScalarType.ENUM) {
-                "enumOverridesToString requires SCALAR ENUM expected input type"
+                "enum behavior flags require SCALAR ENUM expected input type"
             }
         }
     }

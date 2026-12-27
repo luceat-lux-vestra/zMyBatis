@@ -27,6 +27,8 @@ object JavaParameterTypeContract {
                 nullability = nullability,
                 enumConstants = enumMetadata.constantNames,
                 enumOverridesToString = enumMetadata.overridesToString,
+                enumDefinesNamePropertyGetter = enumMetadata.definesNamePropertyGetter,
+                enumDefinesOrdinalPropertyGetter = enumMetadata.definesOrdinalPropertyGetter,
             )
         }
 

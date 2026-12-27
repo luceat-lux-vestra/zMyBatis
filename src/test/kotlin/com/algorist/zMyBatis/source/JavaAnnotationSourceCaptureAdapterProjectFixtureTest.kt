@@ -507,6 +507,19 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
             }
             """.trimIndent(),
         )
+        myFixture.addClass(
+            """
+            package fixture;
+
+            public enum CustomGetterStatus {
+                OPEN {
+                    public String getName() { return "Active"; }
+                },
+                CLOSED;
+                public int getOrdinal() { return 99; }
+            }
+            """.trimIndent(),
+        )
         IndexingTestUtil.waitUntilIndexesAreReady(project)
 
         val mapperFile = myFixture.configureByText(
@@ -520,12 +533,13 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
             import org.apache.ibatis.mapping.SqlCommandType;
 
             interface EnumMapper {
-                @Select("SELECT * FROM orders WHERE status = #{status} AND custom = #{custom} AND dow = #{dow} AND cmd = #{cmd}")
+                @Select("SELECT * FROM orders WHERE status = #{status} AND custom = #{custom} AND dow = #{dow} AND cmd = #{cmd} AND getter = #{getter}")
                 Object findByStatus(
                     @Param("status") OrderStatus status,
                     @Param("custom") CustomToStringStatus custom,
                     @Param("dow") DayOfWeek dow,
-                    @Param("cmd") SqlCommandType cmd
+                    @Param("cmd") SqlCommandType cmd,
+                    @Param("getter") CustomGetterStatus getter
                 );
             }
             """.trimIndent(),
@@ -537,6 +551,7 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         val second = capture.parameters[1]
         val third = capture.parameters[2]
         val fourth = capture.parameters[3]
+        val fifth = capture.parameters[4]
         assertEquals("fixture.OrderStatus", first.typeIdentity.value)
         assertEquals(JavaEnumMetadata(listOf("OPEN", "PENDING", "CLOSED"), overridesToString = false), first.enumMetadata)
         assertEquals("fixture.CustomToStringStatus", second.typeIdentity.value)
@@ -552,7 +567,17 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         assertEquals("org.apache.ibatis.mapping.SqlCommandType", fourth.typeIdentity.value)
         assertTrue(fourth.enumMetadata?.constantNames?.contains("SELECT") == true)
         assertEquals(false, fourth.enumMetadata?.overridesToString)
-        assertEquals(2, capture.additionalAuthoritySnapshots.size)
+        assertEquals("fixture.CustomGetterStatus", fifth.typeIdentity.value)
+        assertEquals(
+            JavaEnumMetadata(
+                listOf("OPEN", "CLOSED"),
+                overridesToString = false,
+                definesNamePropertyGetter = true,
+                definesOrdinalPropertyGetter = true,
+            ),
+            fifth.enumMetadata,
+        )
+        assertEquals(3, capture.additionalAuthoritySnapshots.size)
 
         // Freshness check: editing OrderStatus.java invalidates the captured enum authority snapshot
         assertEquals(

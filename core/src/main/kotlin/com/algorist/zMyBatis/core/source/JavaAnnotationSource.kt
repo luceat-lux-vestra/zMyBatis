@@ -3,6 +3,8 @@ package com.algorist.zMyBatis.core.source
 data class JavaEnumMetadata(
     val constantNames: List<String>,
     val overridesToString: Boolean = false,
+    val definesNamePropertyGetter: Boolean = false,
+    val definesOrdinalPropertyGetter: Boolean = false,
 ) {
     init {
         require(constantNames.all { it.isNotBlank() }) { "Java enum constant names must not be blank" }

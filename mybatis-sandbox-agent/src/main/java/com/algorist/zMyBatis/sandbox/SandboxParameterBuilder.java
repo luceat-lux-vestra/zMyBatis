@@ -113,23 +113,32 @@ final class SandboxParameterBuilder {
             Object original,
             Object payload,
             IdentityHashMap<Object, Object> memo) {
-        if (!(payload instanceof List<?> fields) || fields.size() != 4) {
+        if (!(payload instanceof List<?> fields) || fields.size() != 6) {
             throw new IllegalArgumentException("mybatis-sandbox-enum-envelope-invalid");
         }
-        if (!(fields.get(0) instanceof String enumType)
-                || !(fields.get(1) instanceof String constantName)
-                || !(fields.get(2) instanceof Boolean overridesToString)
-                || !(fields.get(3) instanceof Integer ordinal)) {
-            throw new IllegalArgumentException("mybatis-sandbox-enum-envelope-invalid");
-        }
+        String enumType = requireEnumEnvelopeField(fields.get(0), String.class);
+        String constantName = requireEnumEnvelopeField(fields.get(1), String.class);
+        boolean overridesToString = requireEnumEnvelopeField(fields.get(2), Boolean.class);
+        int ordinal = requireEnumEnvelopeField(fields.get(3), Integer.class);
+        boolean definesNameGetter = requireEnumEnvelopeField(fields.get(4), Boolean.class);
+        boolean definesOrdinalGetter = requireEnumEnvelopeField(fields.get(5), Boolean.class);
         SandboxEnumValue enumValue = new SandboxEnumValue(
             enumType,
             constantName,
             overridesToString,
-            ordinal
+            ordinal,
+            definesNameGetter,
+            definesOrdinalGetter
         );
         memo.put(original, enumValue);
         return enumValue;
+    }
+
+    private static <T> T requireEnumEnvelopeField(Object value, Class<T> expectedType) {
+        if (!expectedType.isInstance(value)) {
+            throw new IllegalArgumentException("mybatis-sandbox-enum-envelope-invalid");
+        }
+        return expectedType.cast(value);
     }
 
     private static Object materializeDtoEnvelope(

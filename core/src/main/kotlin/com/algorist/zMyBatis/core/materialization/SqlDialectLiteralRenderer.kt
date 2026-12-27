@@ -22,62 +22,79 @@ internal object SqlDialectLiteralRenderer {
     private const val ORACLE_MAX_RAW_BYTES = ORACLE_MAX_VARCHAR2_BYTES / 2
     private const val HEX_DIGITS = "0123456789abcdef"
 
+    private const val SQL_SMALLINT_LOWER = "smallint"
+    private const val SQL_BIGINT_LOWER = "bigint"
+    private const val SQL_NUMERIC_LOWER = "numeric"
+    private const val SQL_REAL_LOWER = "real"
+    private const val SQL_DATE_LOWER = "date"
+    private const val SQL_TIME_LOWER = "time"
+    private const val SQL_TIMESTAMPTZ_LOWER = "timestamptz"
+    private const val SQL_UUID_LOWER = "uuid"
+    private const val SQL_NUMBER_UPPER = "NUMBER"
+    private const val SQL_ORACLE_VARCHAR2 = "VARCHAR2(4000)"
+    private const val SQL_DATE_UPPER = "DATE"
+    private const val SQL_TIMESTAMP_UPPER = "TIMESTAMP"
+    private const val SQL_TIMESTAMP_WITH_TIME_ZONE = "TIMESTAMP WITH TIME ZONE"
+    private const val SQL_NUMERIC_UPPER = "NUMERIC"
+    private const val SQL_MSSQL_DECIMAL = "decimal(38, 10)"
+    private const val SQL_MSSQL_DATETIMEOFFSET = "datetimeoffset"
+
     private val POSTGRES_NULL_TYPES = mapOf(
-        SqlLiteralSemanticType.BYTE to "smallint",
-        SqlLiteralSemanticType.SHORT to "smallint",
+        SqlLiteralSemanticType.BYTE to SQL_SMALLINT_LOWER,
+        SqlLiteralSemanticType.SHORT to SQL_SMALLINT_LOWER,
         SqlLiteralSemanticType.INTEGER to "integer",
-        SqlLiteralSemanticType.LONG to "bigint",
-        SqlLiteralSemanticType.BIG_INTEGER to "numeric",
-        SqlLiteralSemanticType.BIG_DECIMAL to "numeric",
-        SqlLiteralSemanticType.FLOAT to "real",
+        SqlLiteralSemanticType.LONG to SQL_BIGINT_LOWER,
+        SqlLiteralSemanticType.BIG_INTEGER to SQL_NUMERIC_LOWER,
+        SqlLiteralSemanticType.BIG_DECIMAL to SQL_NUMERIC_LOWER,
+        SqlLiteralSemanticType.FLOAT to SQL_REAL_LOWER,
         SqlLiteralSemanticType.DOUBLE to "double precision",
         SqlLiteralSemanticType.BOOLEAN to "boolean",
         SqlLiteralSemanticType.STRING to "varchar",
         SqlLiteralSemanticType.BINARY to "bytea",
-        SqlLiteralSemanticType.LOCAL_DATE to "date",
-        SqlLiteralSemanticType.LOCAL_TIME to "time",
+        SqlLiteralSemanticType.LOCAL_DATE to SQL_DATE_LOWER,
+        SqlLiteralSemanticType.LOCAL_TIME to SQL_TIME_LOWER,
         SqlLiteralSemanticType.LOCAL_DATE_TIME to "timestamp",
-        SqlLiteralSemanticType.INSTANT to "timestamptz",
-        SqlLiteralSemanticType.OFFSET_DATE_TIME to "timestamptz",
-        SqlLiteralSemanticType.UUID to "uuid",
+        SqlLiteralSemanticType.INSTANT to SQL_TIMESTAMPTZ_LOWER,
+        SqlLiteralSemanticType.OFFSET_DATE_TIME to SQL_TIMESTAMPTZ_LOWER,
+        SqlLiteralSemanticType.UUID to SQL_UUID_LOWER,
     )
 
     private val ORACLE_NULL_TYPES = mapOf(
-        SqlLiteralSemanticType.BYTE to "NUMBER",
-        SqlLiteralSemanticType.SHORT to "NUMBER",
-        SqlLiteralSemanticType.INTEGER to "NUMBER",
-        SqlLiteralSemanticType.LONG to "NUMBER",
-        SqlLiteralSemanticType.BIG_INTEGER to "NUMBER",
-        SqlLiteralSemanticType.BIG_DECIMAL to "NUMBER",
-        SqlLiteralSemanticType.BOOLEAN to "NUMBER",
+        SqlLiteralSemanticType.BYTE to SQL_NUMBER_UPPER,
+        SqlLiteralSemanticType.SHORT to SQL_NUMBER_UPPER,
+        SqlLiteralSemanticType.INTEGER to SQL_NUMBER_UPPER,
+        SqlLiteralSemanticType.LONG to SQL_NUMBER_UPPER,
+        SqlLiteralSemanticType.BIG_INTEGER to SQL_NUMBER_UPPER,
+        SqlLiteralSemanticType.BIG_DECIMAL to SQL_NUMBER_UPPER,
+        SqlLiteralSemanticType.BOOLEAN to SQL_NUMBER_UPPER,
         SqlLiteralSemanticType.FLOAT to "BINARY_FLOAT",
         SqlLiteralSemanticType.DOUBLE to "BINARY_DOUBLE",
-        SqlLiteralSemanticType.STRING to "VARCHAR2(4000)",
-        SqlLiteralSemanticType.UUID to "VARCHAR2(4000)",
+        SqlLiteralSemanticType.STRING to SQL_ORACLE_VARCHAR2,
+        SqlLiteralSemanticType.UUID to SQL_ORACLE_VARCHAR2,
         SqlLiteralSemanticType.BINARY to "RAW(2000)",
-        SqlLiteralSemanticType.LOCAL_DATE to "DATE",
-        SqlLiteralSemanticType.LOCAL_DATE_TIME to "TIMESTAMP",
-        SqlLiteralSemanticType.INSTANT to "TIMESTAMP WITH TIME ZONE",
-        SqlLiteralSemanticType.OFFSET_DATE_TIME to "TIMESTAMP WITH TIME ZONE",
+        SqlLiteralSemanticType.LOCAL_DATE to SQL_DATE_UPPER,
+        SqlLiteralSemanticType.LOCAL_DATE_TIME to SQL_TIMESTAMP_UPPER,
+        SqlLiteralSemanticType.INSTANT to SQL_TIMESTAMP_WITH_TIME_ZONE,
+        SqlLiteralSemanticType.OFFSET_DATE_TIME to SQL_TIMESTAMP_WITH_TIME_ZONE,
     )
 
     private val MSSQL_NULL_TYPES = mapOf(
-        SqlLiteralSemanticType.BYTE to "smallint",
-        SqlLiteralSemanticType.SHORT to "smallint",
+        SqlLiteralSemanticType.BYTE to SQL_SMALLINT_LOWER,
+        SqlLiteralSemanticType.SHORT to SQL_SMALLINT_LOWER,
         SqlLiteralSemanticType.INTEGER to "int",
-        SqlLiteralSemanticType.LONG to "bigint",
-        SqlLiteralSemanticType.BIG_INTEGER to "decimal(38, 10)",
-        SqlLiteralSemanticType.BIG_DECIMAL to "decimal(38, 10)",
-        SqlLiteralSemanticType.FLOAT to "real",
+        SqlLiteralSemanticType.LONG to SQL_BIGINT_LOWER,
+        SqlLiteralSemanticType.BIG_INTEGER to SQL_MSSQL_DECIMAL,
+        SqlLiteralSemanticType.BIG_DECIMAL to SQL_MSSQL_DECIMAL,
+        SqlLiteralSemanticType.FLOAT to SQL_REAL_LOWER,
         SqlLiteralSemanticType.DOUBLE to "float",
         SqlLiteralSemanticType.BOOLEAN to "bit",
         SqlLiteralSemanticType.STRING to "nvarchar(max)",
         SqlLiteralSemanticType.BINARY to "varbinary(max)",
-        SqlLiteralSemanticType.LOCAL_DATE to "date",
-        SqlLiteralSemanticType.LOCAL_TIME to "time",
+        SqlLiteralSemanticType.LOCAL_DATE to SQL_DATE_LOWER,
+        SqlLiteralSemanticType.LOCAL_TIME to SQL_TIME_LOWER,
         SqlLiteralSemanticType.LOCAL_DATE_TIME to "datetime2",
-        SqlLiteralSemanticType.INSTANT to "datetimeoffset",
-        SqlLiteralSemanticType.OFFSET_DATE_TIME to "datetimeoffset",
+        SqlLiteralSemanticType.INSTANT to SQL_MSSQL_DATETIMEOFFSET,
+        SqlLiteralSemanticType.OFFSET_DATE_TIME to SQL_MSSQL_DATETIMEOFFSET,
         SqlLiteralSemanticType.UUID to "uniqueidentifier",
     )
 
@@ -86,18 +103,18 @@ internal object SqlDialectLiteralRenderer {
         SqlLiteralSemanticType.SHORT to "SMALLINT",
         SqlLiteralSemanticType.INTEGER to "INTEGER",
         SqlLiteralSemanticType.LONG to "BIGINT",
-        SqlLiteralSemanticType.BIG_INTEGER to "NUMERIC",
-        SqlLiteralSemanticType.BIG_DECIMAL to "NUMERIC",
+        SqlLiteralSemanticType.BIG_INTEGER to SQL_NUMERIC_UPPER,
+        SqlLiteralSemanticType.BIG_DECIMAL to SQL_NUMERIC_UPPER,
         SqlLiteralSemanticType.FLOAT to "REAL",
         SqlLiteralSemanticType.DOUBLE to "DOUBLE PRECISION",
         SqlLiteralSemanticType.BOOLEAN to "BOOLEAN",
         SqlLiteralSemanticType.STRING to "VARCHAR",
         SqlLiteralSemanticType.BINARY to "VARBINARY",
-        SqlLiteralSemanticType.LOCAL_DATE to "DATE",
+        SqlLiteralSemanticType.LOCAL_DATE to SQL_DATE_UPPER,
         SqlLiteralSemanticType.LOCAL_TIME to "TIME",
-        SqlLiteralSemanticType.LOCAL_DATE_TIME to "TIMESTAMP",
-        SqlLiteralSemanticType.INSTANT to "TIMESTAMP WITH TIME ZONE",
-        SqlLiteralSemanticType.OFFSET_DATE_TIME to "TIMESTAMP WITH TIME ZONE",
+        SqlLiteralSemanticType.LOCAL_DATE_TIME to SQL_TIMESTAMP_UPPER,
+        SqlLiteralSemanticType.INSTANT to SQL_TIMESTAMP_WITH_TIME_ZONE,
+        SqlLiteralSemanticType.OFFSET_DATE_TIME to SQL_TIMESTAMP_WITH_TIME_ZONE,
         SqlLiteralSemanticType.UUID to "UUID",
     )
 

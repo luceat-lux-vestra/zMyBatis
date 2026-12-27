@@ -85,6 +85,8 @@ internal object MyBatisValueConversion {
                             value.value,
                             expectedType.enumOverridesToString,
                             ordinal,
+                            expectedType.enumDefinesNamePropertyGetter,
+                            expectedType.enumDefinesOrdinalPropertyGetter,
                         )
                         RuntimeValueResult.Ready(
                             AbstractMap.SimpleImmutableEntry(SANDBOX_ENUM_ENVELOPE_MARKER, fields),
