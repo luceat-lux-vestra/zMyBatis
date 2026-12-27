@@ -827,6 +827,57 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun mssqlRejectsDatesOutsideSupportedYearRangeAcrossAllTemporalTypes() {
+        val maxDate = binding(0, InputValue.DateValue(LocalDate.of(9999, 12, 31)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler")
+        val minDate = binding(0, InputValue.DateValue(LocalDate.of(1, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler")
+        assertEquals(
+            "SELECT CAST('9999-12-31' AS date)",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxDate), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+        )
+        assertEquals(
+            "SELECT CAST('0001-01-01' AS date)",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(minDate), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+        )
+
+        val maxDateTime = binding(0, InputValue.DateTimeValue(LocalDateTime.of(9999, 12, 31, 23, 59, 59)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler")
+        assertEquals(
+            "SELECT CAST('9999-12-31T23:59:59' AS datetime2)",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxDateTime), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+        )
+
+        val maxInstant = binding(0, InputValue.InstantValue(Instant.parse("9999-12-31T23:59:59Z")), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler")
+        assertEquals(
+            "SELECT CAST('9999-12-31T23:59:59+00:00' AS datetimeoffset)",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxInstant), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+        )
+
+        val maxOffset = binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:59:59+00:00")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler")
+        assertEquals(
+            "SELECT CAST('9999-12-31T23:59:59+00:00' AS datetimeoffset)",
+            ready(NativeExecutionPlanMaterializer.materialize(plan("SELECT ?", listOf(maxOffset), "Microsoft SQL Server", SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+        )
+
+        listOf(
+            binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
+            binding(0, InputValue.DateValue(LocalDate.of(0, 12, 31)), "java.time.LocalDate", null, "org.apache.ibatis.type.LocalDateTypeHandler"),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(10000, 1, 1, 0, 0, 0)), "java.time.LocalDateTime", null, "org.apache.ibatis.type.LocalDateTimeTypeHandler"),
+            binding(0, InputValue.InstantValue(Instant.parse("+10000-01-01T00:00:00Z")), "java.time.Instant", null, "org.apache.ibatis.type.InstantTypeHandler"),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("+10000-01-01T00:00:00Z")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:00:00-02:00")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("0001-01-01T00:00:00+02:00")), "java.time.OffsetDateTime", null, "org.apache.ibatis.type.OffsetDateTimeTypeHandler"),
+        ).forEach { outOfRange ->
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan("SELECT ?", listOf(outOfRange), "Microsoft SQL Server", SqlDialect.MSSQL),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                "prepared-plan-sql-binding-value-unsupported",
+            )
+        }
+    }
+
+    @Test
     fun outOfRangeInstantsFailClosedWithoutDateTimeException() {
         val extremeInstants = listOf(Instant.MAX, Instant.MIN)
         listOf(

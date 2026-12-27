@@ -582,7 +582,10 @@ internal object DynamicOgnlSafetyAdmission {
         }
         return when (element.tagName) {
             "bind" -> {
-                val name = element.getAttribute("name").trim()
+                val name = applyIncludeProperties(element.getAttribute("name"), includeProps).trim()
+                if (name in reservedBindNames) {
+                    return WalkOutcome.Failed(unsupported("Bind[reserved-context]"))
+                }
                 val rawValue = element.getAttribute("value")
                 if (rawValue.isNullOrEmpty()) {
                     WalkOutcome.Ok(state)
@@ -688,8 +691,8 @@ internal object DynamicOgnlSafetyAdmission {
                         return WalkOutcome.Failed(it)
                     }
                 }
-                val indexName = element.getAttribute("index").trim()
-                val itemName = element.getAttribute("item").trim()
+                val indexName = applyIncludeProperties(element.getAttribute("index"), includeProps).trim()
+                val itemName = applyIncludeProperties(element.getAttribute("item"), includeProps).trim()
                 val iterState = state.withForeach(collection, indexName, itemName)
                 when (
                     val inner = walkChildren(
@@ -716,7 +719,7 @@ internal object DynamicOgnlSafetyAdmission {
                     for (i in 0 until children.length) {
                         val prop = children.item(i) as? Element ?: continue
                         if (prop.tagName == "property") {
-                            val propName = prop.getAttribute("name").trim()
+                            val propName = applyIncludeProperties(prop.getAttribute("name"), includeProps).trim()
                             if (propName.isNotEmpty()) {
                                 setProperty(propName, applyIncludeProperties(prop.getAttribute("value"), includeProps))
                             }

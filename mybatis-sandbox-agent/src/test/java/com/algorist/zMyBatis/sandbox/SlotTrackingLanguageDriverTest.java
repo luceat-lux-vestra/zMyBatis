@@ -463,8 +463,15 @@ public class SlotTrackingLanguageDriverTest {
                 null
             );
         } catch (java.lang.reflect.InvocationTargetException e) {
-            multiThrewBinding = e.getCause() != null
-                && "org.apache.ibatis.binding.BindingException".equals(e.getCause().getClass().getName());
+            Throwable cause = e.getCause();
+            if (cause != null) {
+                Class<?> bindingExceptionClass = Class.forName(
+                    "org.apache.ibatis.binding.BindingException",
+                    false,
+                    cause.getClass().getClassLoader()
+                );
+                multiThrewBinding = bindingExceptionClass.isInstance(cause);
+            }
         }
         assertTrue("Expected MULTI ParamMap lookup of trimmed-away bind 'col' to throw BindingException", multiThrewBinding);
 
@@ -489,6 +496,36 @@ public class SlotTrackingLanguageDriverTest {
         List<List<String>> origins = (List<List<String>>) sandbox2.get("observedRawOrigins");
         assertEquals(1, origins.size());
         assertTrue(origins.get(0).isEmpty());
+    }
+
+    @Test
+    public void syntheticScalarValueReassignmentIsTrackedBeforeRawOriginCapture() throws Exception {
+        String mapperXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+            <mapper namespace="demo.ValueOverwriteMapper">
+              <select id="q">
+                <bind name="value" value="'safe'"/>
+                SELECT ${value}
+              </select>
+            </mapper>
+            """;
+        Map<String, Object> sandbox = invokeSandboxXml(
+            List.of("demo/ValueOverwriteMapper.xml"),
+            List.of(mapperXml),
+            "demo/ValueOverwriteMapper.xml",
+            "demo.ValueOverwriteMapper.q",
+            "SELECT",
+            "SINGLE",
+            "CALLER_COL",
+            "java.lang.String"
+        );
+        assertEquals("READY", sandbox.get("status"));
+        assertEquals("SELECT CALLER_COL", ((String) sandbox.get("sql")).trim());
+        @SuppressWarnings("unchecked")
+        List<List<String>> origins = (List<List<String>>) sandbox.get("observedRawOrigins");
+        assertEquals(1, origins.size());
+        assertEquals(List.of("value", "'safe'", "value", "_parameter"), origins.get(0));
     }
 
     private static BoundSql stockXmlBoundSql(String mapperXml, String statementId, Object param) {

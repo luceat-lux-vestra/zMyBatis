@@ -2,10 +2,12 @@ package com.algorist.zMyBatis.sandbox;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -264,6 +266,44 @@ final class SlotTrackingSession {
 
         static ExtractionResult failed(String failureCode) {
             return new ExtractionResult(false, null, null, null, null, failureCode);
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof ExtractionResult other)) {
+                return false;
+            }
+            return success == other.success
+                && Objects.equals(sql, other.sql)
+                && Arrays.equals(bindMarkerOffsets, other.bindMarkerOffsets)
+                && Objects.equals(observedRawExpressions, other.observedRawExpressions)
+                && Objects.equals(observedRawOrigins, other.observedRawOrigins)
+                && Objects.equals(failureCode, other.failureCode);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = Objects.hash(
+                success,
+                sql,
+                observedRawExpressions,
+                observedRawOrigins,
+                failureCode
+            );
+            return 31 * result + Arrays.hashCode(bindMarkerOffsets);
+        }
+
+        @Override
+        public String toString() {
+            return "ExtractionResult[success=" + success
+                + ", sql=" + sql
+                + ", bindMarkerOffsets=" + Arrays.toString(bindMarkerOffsets)
+                + ", observedRawExpressions=" + observedRawExpressions
+                + ", observedRawOrigins=" + observedRawOrigins
+                + ", failureCode=" + failureCode + "]";
         }
     }
 }

@@ -4,7 +4,6 @@ import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
 import com.algorist.zMyBatis.core.input.InputEvidence
 import com.algorist.zMyBatis.core.input.InputKind
 import com.algorist.zMyBatis.core.input.InputProvenance
-import com.algorist.zMyBatis.core.input.InputRequirement
 import com.algorist.zMyBatis.core.input.InputRequirementId
 import com.algorist.zMyBatis.core.input.SourceEvidence
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
@@ -50,7 +49,6 @@ internal object RuntimeRawInterpolationRecorder {
         missingRawInputCode: String,
         unapprovedRawCode: String,
     ): Result {
-        val requirementsById = request.parameterContract.requirements.associateBy { it.id }
         val rawById = LinkedHashMap<InputRequirementId, PreparedRawInterpolation>()
         for (requirement in request.parameterContract.requirements.filter { it.usesRawInterpolation }) {
             val provided = request.inputEnvironment.value(requirement.id)
@@ -87,7 +85,10 @@ internal object RuntimeRawInterpolationRecorder {
             .map { it.expression.trim() }
             .toMutableSet()
 
-        val allRequirementIds = requirementsById.keys
+        val allRequirementIds = request.parameterContract.requirements.mapTo(HashSet()) { it.id }
+        val initialCustomEnumState = DynamicOgnlSafetyAdmission.EnumRelationalContext
+            .fromRequest(request)
+            .initialCustomToStringTrackingState()
 
         for ((index, rawExpression) in observedRawExpressions.withIndex()) {
             val trimmed = rawExpression.trim()
@@ -119,7 +120,7 @@ internal object RuntimeRawInterpolationRecorder {
                     ),
                 )
             }
-            if (hasUnsupportedEnumToString(referencedIds, requirementsById)) {
+            if (hasUnsupportedEnumToString(trimmed, activeLocals, initialCustomEnumState)) {
                 return Result.Failed(
                     PreparationFailure(
                         PreparationFailureKind.UNSUPPORTED_SEMANTIC,
@@ -213,10 +214,18 @@ internal object RuntimeRawInterpolationRecorder {
     }
 
     private fun hasUnsupportedEnumToString(
-        referencedIds: Set<InputRequirementId>,
-        requirementsById: Map<InputRequirementId, InputRequirement>,
-    ): Boolean = referencedIds.any { id ->
-        requirementsById[id]?.expectedType?.enumOverridesToString == true
+        expression: String,
+        activeLocals: List<Pair<String, String>>,
+        initialCustomEnumState: IsolatedOgnlAstAdmission.EnumTrackingState,
+    ): Boolean {
+        if (!initialCustomEnumState.hasEnums) return false
+        var state = initialCustomEnumState
+        for ((localName, localOriginExpr) in activeLocals) {
+            val localClass = IsolatedOgnlAstAdmission.classifyEnumExpression(localOriginExpr, state)
+            state = state.withBinding(localName, localClass)
+        }
+        return IsolatedOgnlAstAdmission.classifyEnumExpression(expression, state)
+            .hasAnyEnumTaint(state)
     }
 
     private fun uniqueRuntimeRawId(

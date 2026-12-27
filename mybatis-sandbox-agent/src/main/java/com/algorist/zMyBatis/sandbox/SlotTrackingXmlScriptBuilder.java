@@ -324,13 +324,15 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
 
         @Override
         public String handleToken(String content) {
-            tracker.recordRawExpression(content);
             Object parameter = context.getBindings().get(DynamicContext.PARAMETER_OBJECT_KEY);
             if (parameter == null) {
                 context.getBindings().put("value", null);
+                tracker.recordLocal("value", DynamicContext.PARAMETER_OBJECT_KEY);
             } else if (SimpleTypeRegistry.isSimpleType(parameter.getClass())) {
                 context.getBindings().put("value", parameter);
+                tracker.recordLocal("value", DynamicContext.PARAMETER_OBJECT_KEY);
             }
+            tracker.recordRawExpression(content);
             SlotTrackingSession.enterDtoToStringDeny();
             try {
                 Object value = OgnlCache.getValue(content, context.getBindings());

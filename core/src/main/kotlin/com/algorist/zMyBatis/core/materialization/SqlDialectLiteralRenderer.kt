@@ -689,7 +689,10 @@ internal object SqlDialectLiteralRenderer {
         return when (dialect) {
             SqlDialect.POSTGRESQL, SqlDialect.MYSQL, SqlDialect.ORACLE, SqlDialect.H2 ->
                 RenderResult.Ready("DATE '$formatted'")
-            SqlDialect.MSSQL -> RenderResult.Ready("CAST('$formatted' AS date)")
+            SqlDialect.MSSQL -> {
+                if (!isSupportedMssqlYear(value.year)) return RenderResult.ValueUnsupported
+                RenderResult.Ready("CAST('$formatted' AS date)")
+            }
             SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
@@ -712,7 +715,9 @@ internal object SqlDialectLiteralRenderer {
             SqlDialect.POSTGRESQL, SqlDialect.MYSQL, SqlDialect.ORACLE, SqlDialect.H2 ->
                 RenderResult.Ready("TIMESTAMP '$datePart ${formatLocalTime(value.toLocalTime())}'")
             SqlDialect.MSSQL -> {
-                if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
+                if (!isSupportedMssqlYear(value.year) || value.nano % MSSQL_MIN_NANO_STEP != 0) {
+                    return RenderResult.ValueUnsupported
+                }
                 val mssqlTime = formatLocalTime(value.toLocalTime(), maxFractionDigits = 7)
                 RenderResult.Ready("CAST('${datePart}T$mssqlTime' AS datetime2)")
             }
@@ -753,7 +758,9 @@ internal object SqlDialectLiteralRenderer {
                 RenderResult.Ready("TIMESTAMP '$datePart $timePart +00:00'")
             }
             SqlDialect.MSSQL -> {
-                if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
+                if (!isSupportedMssqlYear(utc.year) || value.nano % MSSQL_MIN_NANO_STEP != 0) {
+                    return RenderResult.ValueUnsupported
+                }
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
                 val timePart = formatLocalTime(utc.toLocalTime(), maxFractionDigits = 7)
                 RenderResult.Ready("CAST('${datePart}T$timePart+00:00' AS datetimeoffset)")
@@ -787,6 +794,14 @@ internal object SqlDialectLiteralRenderer {
             SqlDialect.MSSQL -> {
                 if (value.nano % MSSQL_MIN_NANO_STEP != 0) return RenderResult.ValueUnsupported
                 if (kotlin.math.abs(value.offset.totalSeconds) > MSSQL_MAX_OFFSET_SECONDS) {
+                    return RenderResult.ValueUnsupported
+                }
+                val utcYear = try {
+                    value.withOffsetSameInstant(ZoneOffset.UTC).year
+                } catch (_: DateTimeException) {
+                    return RenderResult.ValueUnsupported
+                }
+                if (!isSupportedMssqlYear(value.year) || !isSupportedMssqlYear(utcYear)) {
                     return RenderResult.ValueUnsupported
                 }
                 val offsetText = formatNumericOffset(value.offset, allowSeconds = false)
@@ -1031,6 +1046,9 @@ internal object SqlDialectLiteralRenderer {
         return sb.toString()
     }
 
+    private fun isSupportedMssqlYear(year: Int): Boolean =
+        year in MSSQL_MIN_YEAR..MSSQL_MAX_YEAR
+
     private fun isWellFormedUtf16(value: String): Boolean {
         var index = 0
         while (index < value.length) {
@@ -1059,6 +1077,8 @@ internal object SqlDialectLiteralRenderer {
     private const val POSTGRESQL_MAX_NUMERIC_INTEGER_DIGITS = 131_072
     private const val POSTGRESQL_MAX_NUMERIC_SCALE = 16_383
     private const val MSSQL_MAX_DECIMAL_PRECISION = 38
+    private const val MSSQL_MIN_YEAR = 1
+    private const val MSSQL_MAX_YEAR = 9999
     private const val MSSQL_MAX_OFFSET_SECONDS = 14 * 3600
     private const val MSSQL_MIN_NANO_STEP = 100
     private const val H2_MAX_NUMERIC_PRECISION = 100_000

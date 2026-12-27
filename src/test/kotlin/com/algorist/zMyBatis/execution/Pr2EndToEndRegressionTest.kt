@@ -635,6 +635,46 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue(rawRes is PreparationResult.Failed)
         assertEquals("mybatis-enum-raw-to-string-unsupported", (rawRes as PreparationResult.Failed).failure.code)
 
+        // Boolean raw expression referencing a single unannotated custom-toString() enum does NOT stringify
+        // the enum and must remain supported (still requiring explicit raw interpolation approval)
+        val unannotatedCustomEnum = JavaMethodParameterMetadata(
+            index = 0,
+            sourceName = "status",
+            typeIdentity = JavaTypeIdentity("com.acme.CustomStatus"),
+            myBatisParamAlias = null,
+            enumMetadata = JavaEnumMetadata(listOf("OPEN", "CLOSED"), overridesToString = true),
+        )
+        val boolRawSource = xmlSource(
+            body = """<select id="find">SELECT ${raw("_parameter != null")}</select>""",
+            parameters = listOf(unannotatedCustomEnum),
+        )
+        val boolRawContract = MyBatisInvocationContractFactory.build(boolRawSource)
+        val boolRawEnv = environment(
+            boolRawContract,
+            listOf(boolRawContract.requirements.single().id to InputValue.Text("OPEN")),
+        )
+        val boolRawPrepared = prepareXml(boolRawSource, boolRawContract, boolRawEnv, pgTarget.effectiveDatabaseId)
+        assertEquals("SELECT true", normalize(boolRawPrepared.sqlWithPlaceholders))
+        assertTrue(boolRawPrepared.rawInterpolations.isNotEmpty())
+
+        // Direct ${_parameter} on the same unannotated custom-toString() enum still fails closed
+        val directRawSource = xmlSource(
+            body = """<select id="find">SELECT ${raw("_parameter")}</select>""",
+            parameters = listOf(unannotatedCustomEnum),
+        )
+        val directRawContract = MyBatisInvocationContractFactory.build(directRawSource)
+        val directRawEnv = environment(
+            directRawContract,
+            listOf(directRawContract.requirements.single().id to InputValue.Text("OPEN")),
+        )
+        val directRawReq = (
+            MyBatisPreparationRequest.create(directRawSource, directRawContract, directRawEnv, pgTarget.effectiveDatabaseId)
+                as PreparationRequestResult.Ready
+            ).request
+        val directRawRes = XmlMapperPreparationEngine.prepare(directRawReq)
+        assertTrue(directRawRes is PreparationResult.Failed)
+        assertEquals("mybatis-enum-raw-to-string-unsupported", (directRawRes as PreparationResult.Failed).failure.code)
+
         // Non-raw OGNL string coercion ('prefix_' + status / collection / map / _parameter) on a
         // custom-toString() enum must fail closed because enum-name transport diverges from toString()
         listOf(
@@ -712,6 +752,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                <select id="find"><bind name="a" value="left"/><bind name="b" value="right"/>SELECT 1 <include refid="cmp"/></select>""",
             """<sql id="bindA"><bind name="a" value="left"/></sql>
                <select id="find"><include refid="bindA"/>SELECT 1 <if test="a > right">WHERE 1 = 1</if></select>""",
+            """<sql id="bindProp"><bind name="${raw("a")}" value="left"/><bind name="${raw("b")}" value="right"/></sql>
+               <select id="find"><include refid="bindProp"><property name="a" value="x"/><property name="b" value="y"/></include>SELECT 1 <if test="x &gt; y">WHERE 1 = 1</if></select>""",
+            """<sql id="foreachProp"><foreach collection="{left}" item="${raw("itemVar")}"><if test="x &gt; right">AND 1 = 1</if></foreach></sql>
+               <select id="find">SELECT 1 <include refid="foreachProp"><property name="itemVar" value="x"/></include></select>""",
             """<select id="find">SELECT 1 <if test="left > 'ALPHA'">WHERE 1 = 1</if><bind name="left" value="'ZEBRA'"/></select>""",
             """<select id="find"><if test="limit > 5"><bind name="left" value="'ZEBRA'"/></if>SELECT 1 <if test="left > 'ALPHA'">WHERE 1 = 1</if></select>""",
             """<select id="find"><trim><bind name="left" value="'ZEBRA'"/></trim>SELECT 1 <if test="left > 'ALPHA'">WHERE 1 = 1</if></select>""",
@@ -925,6 +969,34 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue("Expected unapproved caller raw interpolation after </trim> to fail closed, got $trimScopeRes", trimScopeRes is PreparationResult.Failed)
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (trimScopeRes as PreparationResult.Failed).failure.kind)
         assertEquals("xml-preparation-raw-input-unsupported", trimScopeRes.failure.code)
+
+        // 3b. Single unannotated scalar parameter: TextSqlNode overwrites `value` with `_parameter`
+        //     even after `<bind name="value" value="'safe'"/>`, so unapproved caller `${value}` must
+        //     fail closed instead of being masked by the shadowed constant bind origin.
+        val syntheticValueOverwriteSrc = xmlSource(
+            body = """<select id="find"><bind name="value" value="'safe'"/>SELECT ${raw("value")}</select>""",
+            parameters = listOf(parameter(0, "rawCol", "java.lang.String", null)),
+        )
+        val syntheticValueContract = MyBatisInvocationContractFactory.build(syntheticValueOverwriteSrc)
+        val syntheticValueEnv = environment(
+            syntheticValueContract,
+            listOf(syntheticValueContract.requirements.single().id to InputValue.Text("caller_col")),
+        )
+        val syntheticValueReq = (
+            MyBatisPreparationRequest.create(
+                syntheticValueOverwriteSrc,
+                syntheticValueContract,
+                syntheticValueEnv,
+                pgTarget.effectiveDatabaseId,
+            ) as PreparationRequestResult.Ready
+            ).request
+        val syntheticValueRes = XmlMapperPreparationEngine.prepare(syntheticValueReq)
+        assertTrue(
+            "Expected synthetic scalar `value` overwrite after <bind name=\"value\"> to fail closed, got $syntheticValueRes",
+            syntheticValueRes is PreparationResult.Failed,
+        )
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (syntheticValueRes as PreparationResult.Failed).failure.kind)
+        assertEquals("xml-preparation-raw-input-unsupported", syntheticValueRes.failure.code)
 
         // 4. Unproven equality/inequality and hashing (DTO map keys) fail closed, while same-reference
         //    alias, null comparisons, and DTOs as map values remain admitted

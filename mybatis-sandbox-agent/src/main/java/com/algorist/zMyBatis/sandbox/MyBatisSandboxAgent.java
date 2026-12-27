@@ -26,6 +26,7 @@ import org.apache.ibatis.type.JdbcType;
 import org.apache.ibatis.type.ObjectTypeHandler;
 import org.apache.ibatis.type.TypeHandler;
 import org.apache.ibatis.type.TypeHandlerRegistry;
+import org.apache.ibatis.type.UnknownTypeHandler;
 
 /**
  * Single reflection entry point executed exclusively inside the isolated child
@@ -430,8 +431,7 @@ public final class MyBatisSandboxAgent {
             if (effectiveHandler == null && effectiveJdbcType != null) {
                 effectiveHandler = registry.getTypeHandler(effectiveJdbcType);
             }
-            if ((effectiveHandler == null
-                            || "org.apache.ibatis.type.UnknownTypeHandler".equals(effectiveHandler.getClass().getName()))
+            if ((effectiveHandler == null || effectiveHandler instanceof UnknownTypeHandler)
                     && runtimeValue instanceof java.util.UUID) {
                 // Mirror stock UnknownTypeHandler.resolveTypeHandler fallback for java.util.UUID
                 // while keeping unsupported structured types (List/Map/non-byte[]) fail-closed.
