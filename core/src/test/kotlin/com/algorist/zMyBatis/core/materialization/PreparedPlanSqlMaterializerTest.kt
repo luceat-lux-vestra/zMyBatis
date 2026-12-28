@@ -962,6 +962,16 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun postgresUnspecifiedNullStillRequiresSupportedHandlerMetadata() {
+        val unsupported = binding(0, InputValue.NullValue, JAVA_INTEGER, null, "example.CustomHandler", java.sql.JDBCType.OTHER.name)
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(unsupported)), acceptAllValidator),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
+            CODE_BINDING_METADATA_UNSUPPORTED,
+        )
+    }
+
+    @Test
     fun postgresIntegerDigitLimitExcludesSign() {
         val limit = BigInteger.TEN.pow(131_072)
         for (sign in listOf(BigInteger.ONE, BigInteger.ONE.negate())) {

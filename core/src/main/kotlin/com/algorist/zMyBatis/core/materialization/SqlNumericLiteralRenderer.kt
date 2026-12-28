@@ -1,6 +1,7 @@
 package com.algorist.zMyBatis.core.materialization
 
 import com.algorist.zMyBatis.core.execution.SqlDialect
+import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.materialization.SqlDialectLiteralRenderer.RenderResult
 import com.algorist.zMyBatis.core.preparation.PreparedBinding
 import java.math.BigDecimal
@@ -293,6 +294,34 @@ internal object SqlNumericLiteralRenderer {
         }
         SqlLiteralSemanticType.BIG_DECIMAL -> renderMysqlExact(value)
         else -> RenderResult.MetadataUnsupported
+    }
+
+    // Prepared LIMIT markers accept values, but native SQL requires unsigned integer
+    // tokens. Avoid rounding, narrowing and expansion of unbounded decimal exponents.
+    fun renderMysqlLimit(semanticType: SqlLiteralSemanticType, binding: PreparedBinding): RenderResult {
+        val integer = when (val input = binding.value) {
+            is InputValue.IntegerValue -> {
+                validateIntegerRange(semanticType, binding.metadata.jdbcTypeIdentity, input.value)?.let { return it }
+                input.value
+            }
+            is InputValue.DecimalValue -> {
+                if (semanticType != SqlLiteralSemanticType.BIG_DECIMAL) return RenderResult.ValueUnsupported
+                mysqlLimitInteger(input.value) ?: return RenderResult.ValueUnsupported
+            }
+            else -> return RenderResult.ValueUnsupported
+        }
+        if (integer.signum() < 0 || integer.bitLength() > Long.SIZE_BITS) return RenderResult.ValueUnsupported
+        return RenderResult.Ready(integer.toString())
+    }
+
+    private fun mysqlLimitInteger(value: BigDecimal): BigInteger? {
+        val (formatted) = boundedDecimalFormat(value, MYSQL_MAX_DECIMAL_PRECISION, MYSQL_MAX_DECIMAL_SCALE)
+            ?: return null
+        return try {
+            BigDecimal(formatted).toBigIntegerExact()
+        } catch (_: ArithmeticException) {
+            null
+        }
     }
 
     private fun renderMysqlExact(value: BigDecimal): RenderResult {

@@ -542,7 +542,7 @@ public class SlotTrackingLanguageDriverTest {
         for (int i = 0; i < 1025; i++) {
             tracker.recordRawExpression("x");
         }
-        org.junit.Assert.assertThrows(SlotTrackingSession.OriginBudgetExceeded.class, () -> tracker.recordRawExpression("x"));
+        org.junit.Assert.assertThrows(SlotTrackingSession.OriginBudgetExceededException.class, () -> tracker.recordRawExpression("x"));
         assertEquals(1026, tracker.observedRawExpressions().size());
         assertEquals(1026, tracker.observedRawOriginsCopy().size());
         tracker.reset();

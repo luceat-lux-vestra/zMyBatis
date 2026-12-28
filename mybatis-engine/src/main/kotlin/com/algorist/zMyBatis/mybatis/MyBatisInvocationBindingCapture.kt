@@ -12,6 +12,7 @@ import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparedBinding
 import com.algorist.zMyBatis.core.preparation.PreparedBindingMetadata
 import com.algorist.zMyBatis.core.preparation.PreparedBindingOrigin
+import org.apache.ibatis.reflection.property.PropertyTokenizer
 import java.math.BigInteger
 
 /**
@@ -72,7 +73,8 @@ internal object MyBatisInvocationBindingCapture {
                     )
             }
 
-            val rootProperty = property.substringBefore('.')
+            val rootProperty = PropertyTokenizer(property).name.takeIf(String::isNotBlank)
+                ?: return failed(PreparationFailureKind.BINDING_RESOLUTION, ALIAS_UNRESOLVED, property)
             // MyBatis 3.6 captures runtime values in ParameterMapping for ordinary caller
             // parameters as well. BoundSql additional parameters, however, are reserved for
             // dynamic-context values such as <bind> and foreach locals.

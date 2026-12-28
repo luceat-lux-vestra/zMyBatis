@@ -13,6 +13,7 @@ import com.algorist.zMyBatis.core.input.InputEnvironment
 import com.algorist.zMyBatis.core.input.InputEnvironmentResult
 import com.algorist.zMyBatis.core.input.InputUsageKind
 import com.algorist.zMyBatis.core.input.InputValue
+import com.algorist.zMyBatis.core.input.InternalBindingKind
 import com.algorist.zMyBatis.core.input.ParameterContract
 import com.algorist.zMyBatis.core.input.ProvidedInput
 import com.algorist.zMyBatis.core.materialization.NativeExecutionPlanMaterializer
@@ -22,6 +23,7 @@ import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationRequestResult
 import com.algorist.zMyBatis.core.preparation.PreparationResult
+import com.algorist.zMyBatis.core.preparation.PreparedBindingOrigin
 import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
 import com.algorist.zMyBatis.core.source.CapturedStatement
 import com.algorist.zMyBatis.core.source.ConventionalMyBatisDatabaseIds
@@ -37,9 +39,14 @@ import com.algorist.zMyBatis.core.source.StatementKind
 import com.algorist.zMyBatis.core.source.StatementSourceGraph
 import com.algorist.zMyBatis.core.source.XmlMapperMethodCapture
 import com.algorist.zMyBatis.core.source.XmlStatementId
+import com.algorist.zMyBatis.input.ContractInputAdapter
+import com.algorist.zMyBatis.input.ContractInputAdapterResult
+import com.algorist.zMyBatis.input.ContractInputTextEntry
+import com.algorist.zMyBatis.input.ContractInputTextOrigin
 import com.algorist.zMyBatis.mybatis.MyBatisInvocationContractFactory
 import com.algorist.zMyBatis.mybatis.XmlMapperPreparationEngine
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import java.math.BigDecimal
 import java.math.BigInteger
 import java.time.Instant
 import java.time.LocalDate
@@ -394,6 +401,114 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val result = XmlMapperPreparationEngine.prepare(request.request) as PreparationResult.Failed
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, result.failure.kind)
         assertEquals("mybatis-raw-origin-budget-exceeded", result.failure.code)
+    }
+
+    fun testNestedMapAndListInputsFromJsonUseDeclaredValueTypes() {
+        val inner = "java.util.HashMap<java.lang.String, java.lang.Integer>"
+        val cases = listOf(
+            Triple("java.util.LinkedHashMap<java.lang.String, $inner>", """{"g":{"count":7}}""", "filters.g"),
+            Triple("java.util.List<$inner>", """[{"count":7}]""", "filters[0]"),
+        )
+        for ((type, json, path) in cases) {
+            val result = prepareJsonMap(type, json, path)
+            if (result is PreparationResult.Failed) error("$type failed with ${result.failure.code}")
+            check(result is PreparationResult.Success)
+            assertEquals("SELECT ? WHERE 1 = 1", normalize(result.execution.sqlWithPlaceholders))
+            val binding = result.execution.orderedBindings.single()
+            assertTrue(binding.origin is PreparedBindingOrigin.CallerInput)
+            assertEquals("$path.count", binding.property)
+            assertEquals(InputValue.IntegerValue(BigInteger.valueOf(7)), binding.value)
+        }
+    }
+
+    fun testJsonNestedMapRefusesWrongKeyShapeAndOutOfRangeInteger() {
+        val map = "java.util.HashMap"
+        val outer = "$map<java.lang.String, "
+        val inner = "$map<java.lang.String, java.lang.Integer>"
+        val invalid = listOf(
+            "$outer$inner>" to """{"g":[7]}""",
+            "$outer$inner>" to """{"g":{"count":2147483648}}""",
+            "$outer$map<java.lang.Integer, java.lang.Integer>>" to """{"g":{"count":7}}""",
+        )
+        for ((type, json) in invalid) {
+            val result = prepareJsonMap(type, json, "filters.g") as PreparationResult.Failed
+            assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, result.failure.kind)
+        }
+    }
+
+    fun testIndexedForeachMapKeepsLocalBindingOrigin() {
+        val type = "java.util.List<java.util.List<java.util.Map<java.lang.String, java.lang.Integer>>>"
+        val body = """SELECT <foreach collection="filters" item="row">#{row[0].count}</foreach>"""
+        val result = prepareJsonInput(type, """[[{"count":7}]]""", body) as PreparationResult.Success
+        val binding = result.execution.orderedBindings.single()
+        val local = (binding.origin as PreparedBindingOrigin.MyBatisAdditional).internalBinding
+        assertEquals(InternalBindingKind.FOREACH_ITEM, local.kind)
+        assertEquals("row", local.name)
+        assertEquals(InputValue.IntegerValue(BigInteger.valueOf(7)), binding.value)
+    }
+
+    private fun prepareJsonMap(type: String, json: String, path: String): PreparationResult =
+        prepareJsonInput(type, json, """SELECT #{$path.count} <if test="$path.size == 1">WHERE 1 = 1</if>""")
+
+    private fun prepareJsonInput(type: String, json: String, body: String): PreparationResult {
+        val source = xmlSource(
+            body = """<select id="find">$body</select>""",
+            parameters = listOf(parameter(0, PARAM_FILTERS, type, PARAM_FILTERS)),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val entry = ContractInputTextEntry(contract.requirements.single().id, json, ContractInputTextOrigin.USER_ENTERED)
+        val submitted = ContractInputAdapter.prepare(contract, listOf(entry)) as ContractInputAdapterResult.Success
+        val request = MyBatisPreparationRequest.create(source, contract, submitted.environment, null)
+        return XmlMapperPreparationEngine.prepare((request as PreparationRequestResult.Ready).request)
+    }
+
+    fun testMysqlLimitMarkersUseIntegersAndKeepExactArithmeticInTheSameStatement() {
+        val cases = listOf(
+            "LIMIT #{n}" to "LIMIT 10",
+            "LiMiT /* page */ #{n} OFFSET #{n}" to "LiMiT /* page */ 10 OFFSET 10",
+            "LIMIT #{n}, #{n}" to "LIMIT 10, 10",
+            "LIMIT 0, /* rows */ #{n}" to "LIMIT 0, /* rows */ 10",
+            "LIMIT 5 OFFSET #{n}" to "LIMIT 5 OFFSET 10",
+        )
+        val inputs = listOf(InputValue.IntegerValue(BigInteger.TEN), InputValue.DecimalValue(BigDecimal("10.00")))
+        for (value in inputs) {
+            val exact = if (value is InputValue.IntegerValue) {
+                "CAST('10' AS DECIMAL(2, 0))"
+            } else {
+                "CAST('10.00' AS DECIMAL(4, 2))"
+            }
+            for ((clause, expected) in cases) {
+                val result = mysqlPage(value, clause) as PreparedPlanSqlMaterializationResult.Ready
+                assertEquals("SELECT 'LIMIT', /* LIMIT */ $exact + 1 FROM t $expected", normalize(result.artifact.executionSql))
+            }
+        }
+    }
+
+    fun testMysqlPaginationRejectsNegativeFractionalAndOversizeValues() {
+        for (input in listOf(
+            InputValue.IntegerValue(BigInteger.ONE.negate()),
+            InputValue.IntegerValue(BigInteger.ONE.shiftLeft(64)),
+            InputValue.DecimalValue(BigDecimal("1.25")),
+        )) {
+            val result = mysqlPage(input, "LIMIT #{n}") as PreparedPlanSqlMaterializationResult.Failed
+            assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, result.failure.kind)
+        }
+    }
+
+    private fun mysqlPage(value: InputValue, clause: String): PreparedPlanSqlMaterializationResult {
+        val mysql = target(ConventionalMyBatisDatabaseIds.MYSQL, SqlDialect.MYSQL)
+        val type = if (value is InputValue.IntegerValue) BigInteger::class.java.name else BigDecimal::class.java.name
+        val source = xmlSource(
+            body = """<select id="find">SELECT 'LIMIT', /* LIMIT */ #{n} + 1 FROM t $clause</select>""",
+            parameters = listOf(parameter(0, "n", type, "n")),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val env = environment(contract, listOf(contract.requirements.single().id to value))
+        val prepared = prepareXml(source, contract, env, mysql.effectiveDatabaseId)
+        return NativeExecutionPlanMaterializer.materialize(
+            freeze(prepared, mysql),
+            DatabaseToolsSqlLexicalContextValidator(project),
+        )
     }
 
     fun testConcreteMapSizeUsesEntryCountEvenWhenSizeIsAKey() {

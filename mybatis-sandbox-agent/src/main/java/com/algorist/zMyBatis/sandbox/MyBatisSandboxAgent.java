@@ -21,6 +21,7 @@ import org.apache.ibatis.mapping.SqlCommandType;
 import org.apache.ibatis.mapping.SqlSource;
 import org.apache.ibatis.reflection.MetaObject;
 import org.apache.ibatis.reflection.ReflectionException;
+import org.apache.ibatis.reflection.property.PropertyTokenizer;
 import org.apache.ibatis.scripting.LanguageDriver;
 import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver;
 import org.apache.ibatis.session.Configuration;
@@ -244,7 +245,7 @@ public final class MyBatisSandboxAgent {
     }
 
     private static Map<String, Object> mapTypedSandboxFailure(Throwable failure) {
-        if (hasCauseOfType(failure, SlotTrackingSession.OriginBudgetExceeded.class)) {
+        if (hasCauseOfType(failure, SlotTrackingSession.OriginBudgetExceededException.class)) {
             return failure("RAW_ORIGIN_BUDGET_EXCEEDED", null);
         }
         if (hasDtoRawInterpolationFailure(failure)) {
@@ -348,8 +349,7 @@ public final class MyBatisSandboxAgent {
         String foreachLocalRoot = null;
         String foreachLocalKind = null;
         if (capturedValue && property != null && foreachLocalKinds != null && !foreachLocalKinds.isEmpty()) {
-            int dot = property.indexOf('.');
-            String root = dot >= 0 ? property.substring(0, dot) : property;
+            String root = new PropertyTokenizer(property).getName();
             String kind = foreachLocalKinds.get(root);
             if (kind != null) {
                 foreachLocalRoot = root;

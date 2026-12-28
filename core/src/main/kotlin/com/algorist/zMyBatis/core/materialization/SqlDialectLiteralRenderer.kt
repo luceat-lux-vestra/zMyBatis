@@ -118,7 +118,7 @@ internal object SqlDialectLiteralRenderer {
         SqlLiteralSemanticType.UUID to "UUID",
     )
 
-    fun render(dialect: SqlDialect, binding: PreparedBinding): RenderResult {
+    fun render(dialect: SqlDialect, binding: PreparedBinding, mysqlLimit: Boolean = false): RenderResult {
         val metadata = binding.metadata
         if (metadata.parameterMode != "IN" || metadata.numericScale != null) {
             return RenderResult.MetadataUnsupported
@@ -127,6 +127,7 @@ internal object SqlDialectLiteralRenderer {
         val semanticType = SqlSemanticTypeResolver.resolve(dialect, binding)
             ?: return RenderResult.MetadataUnsupported
 
+        if (mysqlLimit) return SqlNumericLiteralRenderer.renderMysqlLimit(semanticType, binding)
         if (binding.value == InputValue.NullValue) {
             return renderNull(dialect, semanticType)
         }

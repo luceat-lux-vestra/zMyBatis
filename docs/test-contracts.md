@@ -189,6 +189,10 @@ A separate nullable Integer control compares stock default JDBC OTHER and the ma
 plain NULL inside COALESCE with a text alternative. Explicit JDBC null types retain their casts.
 The PostgreSQL timestamp and numeric bounds, Oracle offset limits and MySQL exact decimal casts
 are renderer tests. They do not establish cross-database runtime equivalence.
+`Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
+Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions
+retain exact decimal casts. The same suite checks JSON input through preparation for nested
+string-keyed maps, including indexed caller and foreach bindings.
 The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
 confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
 numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving

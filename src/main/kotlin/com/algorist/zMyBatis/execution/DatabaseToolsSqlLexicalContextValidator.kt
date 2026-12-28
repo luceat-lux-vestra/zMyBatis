@@ -7,6 +7,7 @@ import com.intellij.database.Dbms
 import com.intellij.lang.LanguageParserDefinitions
 import com.intellij.openapi.project.Project
 import com.intellij.psi.TokenType
+import com.intellij.psi.tree.IElementType
 import com.intellij.sql.dialects.SqlLanguageDialect
 import com.intellij.sql.psi.SqlCommonTokens
 import com.intellij.sql.psi.SqlTokens
@@ -37,6 +38,7 @@ internal class DatabaseToolsSqlLexicalContextValidator(
         val expectedOffsets = validatedMarkerOffsetSet(sql, bindMarkerOffsets)
             ?: return SqlLexicalContextValidationResult.REJECTED
 
+        val pagination = if (dialect == SqlDialect.MYSQL) MysqlPagination() else null
         var matchedOffsets = 0
         lexer.start(sql)
         while (true) {
@@ -46,16 +48,47 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             if (isUnsafeToken(sql, dialect, tokenType, start, end)) {
                 return SqlLexicalContextValidationResult.REJECTED
             }
-            if (tokenType == SqlCommonTokens.SQL_QUESTION_MARK && end == start + 1 && start in expectedOffsets) {
-                matchedOffsets++
-            }
+            val isMarker = tokenType == SqlCommonTokens.SQL_QUESTION_MARK && end == start + 1 && start in expectedOffsets
+            if (isMarker) matchedOffsets++
+            pagination?.observe(lexer, tokenType, isMarker)
             lexer.advance()
         }
-        return if (matchedOffsets == expectedOffsets.size) {
-            SqlLexicalContextValidationResult.VALID
-        } else {
-            SqlLexicalContextValidationResult.REJECTED
+        if (matchedOffsets != expectedOffsets.size) return SqlLexicalContextValidationResult.REJECTED
+        return SqlLexicalContextValidationResult.validWithMysqlLimits(pagination?.offsets.orEmpty())
+    }
+
+    /** Match LIMIT count, LIMIT offset, count and LIMIT count OFFSET offset on executable tokens. */
+    private class MysqlPagination {
+        val offsets = mutableSetOf<Int>()
+        private enum class Position { OUTSIDE, FIRST, SEPARATOR, SECOND }
+        private var position = Position.OUTSIDE
+
+        fun observe(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
+            if (token in SqlTokens.WS_OR_COMMENTS) return
+            if (lexer.matchesKeyword("LIMIT")) {
+                position = Position.FIRST
+                return
+            }
+            position = when (position) {
+                Position.OUTSIDE -> Position.OUTSIDE
+                Position.FIRST, Position.SECOND -> {
+                    if (isMarker) offsets.add(lexer.tokenStart)
+                    if (position == Position.FIRST && (isMarker || token == SqlTokens.SQL_INTEGER_TOKEN)) {
+                        Position.SEPARATOR
+                    } else {
+                        Position.OUTSIDE
+                    }
+                }
+                Position.SEPARATOR -> if (token == SqlCommonTokens.SQL_COMMA || lexer.matchesKeyword("OFFSET")) {
+                    Position.SECOND
+                } else {
+                    Position.OUTSIDE
+                }
+            }
         }
+
+        private fun com.intellij.lexer.Lexer.matchesKeyword(keyword: String): Boolean =
+            tokenEnd - tokenStart == keyword.length && tokenSequence.contentEquals(keyword, ignoreCase = true)
     }
 
     private fun createSqlLexer(dialect: SqlDialect): com.intellij.lexer.Lexer? {
@@ -78,7 +111,7 @@ internal class DatabaseToolsSqlLexicalContextValidator(
     private fun isUnsafeToken(
         sql: String,
         dialect: SqlDialect,
-        tokenType: com.intellij.psi.tree.IElementType,
+        tokenType: IElementType,
         start: Int,
         end: Int,
     ): Boolean = when {
@@ -90,7 +123,7 @@ internal class DatabaseToolsSqlLexicalContextValidator(
 
     private fun isUnsafeMySqlToken(
         sql: String,
-        tokenType: com.intellij.psi.tree.IElementType,
+        tokenType: IElementType,
         start: Int,
         end: Int,
     ): Boolean = when {

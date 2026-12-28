@@ -173,7 +173,7 @@ final class SlotTrackingSession {
         return value;
     }
 
-    static final class OriginBudgetExceeded extends RuntimeException {
+    static final class OriginBudgetExceededException extends RuntimeException {
         private static final long serialVersionUID = 1L;
     }
 
@@ -248,7 +248,7 @@ final class SlotTrackingSession {
                 return;
             }
             if (size > MAX_ORIGIN_ENTRIES - 2) {
-                throw new OriginBudgetExceeded();
+                throw new OriginBudgetExceededException();
             }
             activeOrigins.add(name);
             activeOrigins.add(normalized);
@@ -266,7 +266,7 @@ final class SlotTrackingSession {
         void recordRawExpression(String expression) {
             int cost = activeOrigins.size() + 1;
             if (cost > remainingOriginEntries) {
-                throw new OriginBudgetExceeded();
+                throw new OriginBudgetExceededException();
             }
             remainingOriginEntries -= cost;
             observedRawExpressions.add(expression == null ? "" : expression);

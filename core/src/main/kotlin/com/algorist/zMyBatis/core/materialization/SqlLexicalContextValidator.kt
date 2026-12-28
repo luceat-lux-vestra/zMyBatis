@@ -2,9 +2,20 @@ package com.algorist.zMyBatis.core.materialization
 
 import com.algorist.zMyBatis.core.execution.SqlDialect
 
-enum class SqlLexicalContextValidationResult {
-    VALID,
-    REJECTED,
+/** Marker roles come from the same lexer pass that proved the offsets executable. */
+class SqlLexicalContextValidationResult private constructor(
+    val isValid: Boolean,
+    private val mysqlLimitOffsets: Set<Int>,
+) {
+    fun isMysqlLimit(offset: Int): Boolean = offset in mysqlLimitOffsets
+
+    companion object {
+        val VALID = SqlLexicalContextValidationResult(true, emptySet())
+        val REJECTED = SqlLexicalContextValidationResult(false, emptySet())
+
+        fun validWithMysqlLimits(offsets: Set<Int>): SqlLexicalContextValidationResult =
+            if (offsets.isEmpty()) VALID else SqlLexicalContextValidationResult(true, offsets.toSet())
+    }
 }
 
 /**

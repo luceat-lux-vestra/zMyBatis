@@ -143,7 +143,7 @@ internal object MyBatisValueConversion {
             expectedType.shape in setOf(InputShape.LIST, InputShape.MAP, InputShape.ARRAY) &&
             expectedType.javaTypeIdentity != null
         ) {
-            toTypedStructuredRuntimeValue(value, expectedType.javaTypeIdentity, tagDtoForThisParam)
+            toTypedStructuredRuntimeValue(value, expectedType.javaTypeIdentity)
         } else {
             toRuntimeValue(value, expectedType.javaTypeIdentity, tagDtoForThisParam)
         }
@@ -403,94 +403,91 @@ internal object MyBatisValueConversion {
     private fun toTypedStructuredRuntimeValue(
         value: InputValue,
         declaredType: JavaTypeIdentity?,
-        tagDtoObjects: Boolean,
     ): RuntimeValueResult {
         if (value is InputValue.NullValue) return RuntimeValueResult.Ready(null)
         val descriptor = declaredType
             ?.takeIf { it.value.length <= MAX_DECLARED_TYPE_LENGTH }
             ?.let { parseDeclaredType(it.value, depth = 0) }
             ?: return unsupportedValue()
-        return toTypedRuntimeValue(value, descriptor, tagDtoObjects)
+        return toTypedRuntimeValue(value, descriptor)
     }
 
-    private fun toTypedRuntimeValue(
-        value: InputValue,
-        descriptor: DeclaredType,
-        tagDtoObjects: Boolean,
-    ): RuntimeValueResult {
+    private fun toTypedRuntimeValue(value: InputValue, descriptor: DeclaredType): RuntimeValueResult {
         if (value is InputValue.NullValue) return RuntimeValueResult.Ready(null)
         return when (descriptor) {
-            is DeclaredType.Simple -> {
-                if (descriptor.name in setOf("java.lang.Object", "Object")) {
-                    RuntimeValueResult.Ready(toUntypedRuntimeValue(value, tagDtoObjects))
-                } else {
-                    val canonicalType = JavaTypeIdentity(descriptor.name)
-                    if (
-                        descriptor.name in setOf(JAVA_UTIL_LIST, JAVA_UTIL_COLLECTION) ||
-                        JavaParameterTypeContract.isSupportedMap(descriptor.name) ||
-                        resolveSafeJavaType(canonicalType) == null
-                    ) {
-                        unsupportedValue()
-                    } else {
-                        toRuntimeValue(value, canonicalType, tagDtoObjects)
-                    }
-                }
-            }
+            is DeclaredType.Simple -> typedScalar(value, descriptor.name)
+            is DeclaredType.ArrayType -> typedArray(value, descriptor.component)
             is DeclaredType.Parameterized -> when {
-                descriptor.rawType == JAVA_UTIL_LIST || descriptor.rawType == JAVA_UTIL_COLLECTION -> {
-                    if (descriptor.arguments.size != 1 || value !is InputValue.ListValue) {
-                        typeMismatch()
-                    } else {
-                        val converted = ArrayList<Any?>(value.elements.size)
-                        for (element in value.elements) {
-                            when (val item = toTypedRuntimeValue(element, descriptor.arguments.single(), tagDtoObjects)) {
-                                is RuntimeValueResult.Ready -> converted += item.value
-                                is RuntimeValueResult.Failed -> return item
-                            }
-                        }
-                        RuntimeValueResult.Ready(converted)
-                    }
-                }
-                JavaParameterTypeContract.isSupportedMap(descriptor.rawType) -> {
-                    if (
-                        descriptor.arguments.size != 2 ||
-                        descriptor.arguments.first() !is DeclaredType.Simple ||
-                        (descriptor.arguments.first() as DeclaredType.Simple).name !in
-                        setOf(JAVA_LANG_STRING, SHORT_STRING) ||
-                        value !is InputValue.MapValue
-                    ) {
-                        typeMismatch()
-                    } else {
-                        val valueType = descriptor.arguments[1]
-                        val converted = linkedMapOf<String, Any?>()
-                        for ((key, entryValue) in value.entries) {
-                            when (val item = toTypedRuntimeValue(entryValue, valueType, tagDtoObjects)) {
-                                is RuntimeValueResult.Ready -> converted[key] = item.value
-                                is RuntimeValueResult.Failed -> return item
-                            }
-                        }
-                        RuntimeValueResult.Ready(converted)
-                    }
-                }
+                descriptor.rawType == JAVA_UTIL_LIST || descriptor.rawType == JAVA_UTIL_COLLECTION ->
+                    typedList(value, descriptor.arguments)
+                JavaParameterTypeContract.isSupportedMap(descriptor.rawType) -> typedMap(value, descriptor.arguments)
                 else -> unsupportedValue()
             }
-            is DeclaredType.ArrayType -> {
-                if (value !is InputValue.ArrayValue) return typeMismatch()
-                val componentClass = runtimeClass(descriptor.component) ?: return unsupportedValue()
-                val target = ReflectArray.newInstance(componentClass, value.elements.size)
-                for ((index, element) in value.elements.withIndex()) {
-                    when (val converted = toTypedRuntimeValue(element, descriptor.component, tagDtoObjects)) {
-                        is RuntimeValueResult.Ready -> try {
-                            ReflectArray.set(target, index, converted.value)
-                        } catch (_: IllegalArgumentException) {
-                            return typeMismatch()
-                        }
-                        is RuntimeValueResult.Failed -> return converted
-                    }
-                }
-                RuntimeValueResult.Ready(target)
+        }
+    }
+
+    private fun typedScalar(value: InputValue, name: String): RuntimeValueResult {
+        if (name == "java.lang.Object" || name == "Object") {
+            return RuntimeValueResult.Ready(toUntypedRuntimeValue(value))
+        }
+        if (name == JAVA_UTIL_LIST || name == JAVA_UTIL_COLLECTION || JavaParameterTypeContract.isSupportedMap(name)) {
+            return unsupportedValue()
+        }
+        val type = JavaTypeIdentity(name)
+        if (resolveSafeJavaType(type) == null) return unsupportedValue()
+        return toRuntimeValue(value, type)
+    }
+
+    private fun typedList(value: InputValue, arguments: List<DeclaredType>): RuntimeValueResult {
+        val elementType = arguments.singleOrNull() ?: return typeMismatch()
+        if (value !is InputValue.ListValue) return typeMismatch()
+        val elements = value.elements
+        val converted = ArrayList<Any?>(elements.size)
+        for (element in elements) {
+            when (val item = toTypedRuntimeValue(element, elementType)) {
+                is RuntimeValueResult.Ready -> converted += item.value
+                is RuntimeValueResult.Failed -> return item
             }
         }
+        return RuntimeValueResult.Ready(converted)
+    }
+
+    private fun typedMap(value: InputValue, arguments: List<DeclaredType>): RuntimeValueResult {
+        val key = arguments.firstOrNull() as? DeclaredType.Simple ?: return typeMismatch()
+        if (arguments.size != 2 || key.name !in setOf(JAVA_LANG_STRING, SHORT_STRING)) return typeMismatch()
+        // The JSON codec adapts only the root. Interpret nested objects as maps only
+        // where the declared generic signature proves a supported string-keyed map.
+        val entries = when (value) {
+            is InputValue.MapValue -> value.entries
+            is InputValue.ObjectValue -> value.entries
+            else -> return typeMismatch()
+        }
+        val converted = linkedMapOf<String, Any?>()
+        for ((name, entry) in entries) {
+            when (val item = toTypedRuntimeValue(entry, arguments[1])) {
+                is RuntimeValueResult.Ready -> converted[name] = item.value
+                is RuntimeValueResult.Failed -> return item
+            }
+        }
+        return RuntimeValueResult.Ready(converted)
+    }
+
+    private fun typedArray(value: InputValue, component: DeclaredType): RuntimeValueResult {
+        if (value !is InputValue.ArrayValue) return typeMismatch()
+        val componentClass = runtimeClass(component) ?: return unsupportedValue()
+        val elements = value.elements
+        val target = ReflectArray.newInstance(componentClass, elements.size)
+        for ((index, element) in elements.withIndex()) {
+            when (val converted = toTypedRuntimeValue(element, component)) {
+                is RuntimeValueResult.Ready -> try {
+                    ReflectArray.set(target, index, converted.value)
+                } catch (_: IllegalArgumentException) {
+                    return typeMismatch()
+                }
+                is RuntimeValueResult.Failed -> return converted
+            }
+        }
+        return RuntimeValueResult.Ready(target)
     }
 
     private fun runtimeClass(descriptor: DeclaredType): Class<*>? = when (descriptor) {

@@ -82,10 +82,8 @@ object NativeExecutionPlanMaterializer {
             )
         }
 
-        if (
-            lexicalValidator.validateBindMarkerOffsets(plan.sqlWithPlaceholders, dialect, markers) !=
-            SqlLexicalContextValidationResult.VALID
-        ) {
+        val validation = lexicalValidator.validateBindMarkerOffsets(plan.sqlWithPlaceholders, dialect, markers)
+        if (!validation.isValid) {
             return failed(
                 PreparedPlanSqlMaterializationFailureKind.PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
                 PLACEHOLDER_TOPOLOGY_UNSUPPORTED,
@@ -93,8 +91,9 @@ object NativeExecutionPlanMaterializer {
         }
 
         val literals = ArrayList<String>(plan.orderedBindings.size)
-        for (binding in plan.orderedBindings) {
-            when (val rendered = SqlDialectLiteralRenderer.render(dialect, binding)) {
+        for ((index, binding) in plan.orderedBindings.withIndex()) {
+            val mysqlLimit = dialect == SqlDialect.MYSQL && validation.isMysqlLimit(markers[index])
+            when (val rendered = SqlDialectLiteralRenderer.render(dialect, binding, mysqlLimit)) {
                 is SqlDialectLiteralRenderer.RenderResult.Ready -> literals += rendered.literal
                 SqlDialectLiteralRenderer.RenderResult.MetadataUnsupported ->
                     return failed(
