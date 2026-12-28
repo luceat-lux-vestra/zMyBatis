@@ -187,8 +187,9 @@ corpus. PostgreSQL `pg_typeof` and text values are compared; independent untyped
 establish the discrimination. A mismatch fails the test, and each case reports its observed types.
 A separate nullable Integer control compares stock default JDBC OTHER and the materialized
 plain NULL inside COALESCE with a text alternative. Explicit JDBC null types retain their casts.
-The PostgreSQL timestamp and numeric bounds, Oracle offset limits and MySQL exact decimal casts
-are renderer tests. They do not establish cross-database runtime equivalence.
+PostgreSQL date, timestamp and numeric bounds, Oracle offset limits and MySQL exact decimal casts
+have renderer tests. SQLite renderer tests distinguish BigInteger text from integer literals and
+preserve the widened Float value. These tests do not establish cross-database runtime equivalence.
 `Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
 Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions
 retain exact decimal casts. The same suite checks JSON input through preparation for nested
@@ -196,8 +197,9 @@ string-keyed maps, including indexed caller and foreach bindings.
 The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
 confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
 numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving
-casts use the existing stock binding specification and retain E-string escaping. The unchanged
-20-case oracle is the acceptance authority for the corrected candidate, not the rendering unit test.
+casts use the existing stock binding specification and retain E-string escaping. The runtime
+oracle retains the 20 original cases and adds a non-null Long bound via bare `#{value}`.
+All 21 cases must match stock MyBatis, including PostgreSQL type inference for small Long values.
 
 The multi-binding native result additionally requires a fresh grid, exact indexed row/column shape
 and values, and one evaluation of the scenario-specific database sequence predicate. Independent

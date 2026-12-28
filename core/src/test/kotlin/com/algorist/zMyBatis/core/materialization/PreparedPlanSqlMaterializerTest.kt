@@ -520,6 +520,49 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun sqliteKeepsJdbcStorageClassesAndWidenedFloatValues() {
+        val bindings = listOf(
+            binding(0, InputValue.IntegerValue(BigInteger.ONE), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER),
+            binding(1, InputValue.IntegerValue(BigInteger.ONE), JAVA_INTEGER, null, HANDLER_INTEGER),
+            binding(2, InputValue.DecimalValue(BigDecimal("0.1")), JAVA_FLOAT, null, HANDLER_FLOAT),
+            binding(3, InputValue.DecimalValue(BigDecimal("-0.1")), JAVA_FLOAT, null, HANDLER_FLOAT),
+            binding(4, InputValue.DecimalValue(BigDecimal("0.1")), JAVA_DOUBLE, null, HANDLER_DOUBLE),
+        )
+        val plan = plan("SELECT ?, ?, ?, ?, ?", bindings, DB_SQLITE, SqlDialect.SQLITE)
+        val sql = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator)).executionSql
+        assertEquals("SELECT '1', 1, 0.10000000149011612, (-0.10000000149011612), 0.1", sql)
+    }
+
+    @Test
+    fun postgresDateUsesEraAndDateSpecificBounds() {
+        val first = LocalDate.of(-4713, 11, 24)
+        val last = LocalDate.of(5874897, 12, 31)
+        val zero = LocalDate.of(0, 1, 1)
+        for ((date, expected) in listOf(
+            first to "4714-11-24 BC",
+            zero to "0001-01-01 BC",
+            LocalDate.of(10000, 1, 1) to "10000-01-01",
+            last to "5874897-12-31",
+        )) {
+            val input = binding(0, InputValue.DateValue(date), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE)
+            assertEquals(
+                SqlDialectLiteralRenderer.RenderResult.Ready("DATE '$expected'"),
+                SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, input),
+            )
+        }
+        for (date in listOf(first.minusDays(1), last.plusDays(1))) {
+            assertEquals(
+                SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+                SqlTemporalLiteralRenderer.renderDate(SqlDialect.POSTGRESQL, date),
+            )
+        }
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("DATE '0000-01-01'"),
+            SqlTemporalLiteralRenderer.renderDate(SqlDialect.H2, zero),
+        )
+    }
+
+    @Test
     fun sqliteRejectsBigIntegerOutsideSigned64BitAndRendersLongMinSafely() {
         val overflow = binding(
             0,

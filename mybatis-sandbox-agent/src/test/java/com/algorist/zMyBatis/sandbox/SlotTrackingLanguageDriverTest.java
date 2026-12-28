@@ -378,6 +378,21 @@ public class SlotTrackingLanguageDriverTest {
     }
 
     @Test
+    public void callerMapAndDtoNeverCompareStructurallyInEitherOrder() throws Exception {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("label", "one");
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("dto", new AbstractMap.SimpleImmutableEntry<>(SandboxParameterBuilder.DTO_ENVELOPE_MARKER, fields));
+        params.put("ordinary", new LinkedHashMap<>(fields));
+        for (String comparison : List.of("ordinary == dto", "dto != ordinary")) {
+            String script = "<script>SELECT 1 <if test=\"" + comparison + "\">WHERE 1 = 1</if></script>";
+            Map<String, Object> result = invokeSandboxScript(script, "MULTI", params, null);
+            assertEquals("FAILED", result.get("status"));
+            assertEquals("DTO_EQUALITY_UNSUPPORTED", result.get("failureStage"));
+        }
+    }
+
+    @Test
     public void foreachOverSandboxDtoMapFailsClosedWhileGenuineMapIterates() throws Exception {
         Map<String, Object> dtoPayload = new LinkedHashMap<>();
         dtoPayload.put("a", 1);

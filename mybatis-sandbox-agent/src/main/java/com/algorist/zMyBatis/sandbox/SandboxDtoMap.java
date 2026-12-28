@@ -41,6 +41,15 @@ final class SandboxDtoMap extends LinkedHashMap<String, Object> {
     }
 
     @Override
+    public int size() {
+        // This adapter supports named field lookup, not structural Map operations. Both
+        // OGNL map literals and decoded caller maps use AbstractMap.equals, which asks
+        // its right operand for its size before comparing entries. Refuse that operation
+        // even for empty DTOs. The DTO property accessor reads a field named size via get.
+        throw new DtoEqualityUnsupportedException();
+    }
+
+    @Override
     public boolean equals(Object other) {
         if (other == this) {
             return true;

@@ -16,6 +16,7 @@ internal object SqlTemporalLiteralRenderer {
     // PostgreSQL uses Julian day zero through the last microsecond of 294276 AD.
     private val postgresStart = LocalDateTime.of(-4713, 11, 24, 0, 0)
     private val postgresEnd = LocalDateTime.of(294277, 1, 1, 0, 0)
+    private val postgresLastDate = LocalDate.of(5874897, 12, 31)
     private val postgresDate = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
     private val oracleOffsets = ZoneOffset.of("-12:59").totalSeconds..ZoneOffset.ofHours(14).totalSeconds
     private const val MSSQL_MIN_YEAR = 1
@@ -37,7 +38,8 @@ internal object SqlTemporalLiteralRenderer {
     fun renderDate(dialect: SqlDialect, value: LocalDate): RenderResult {
         val formatted = DateTimeFormatter.ISO_LOCAL_DATE.format(value)
         return when (dialect) {
-            SqlDialect.POSTGRESQL, SqlDialect.H2 -> dateLiteral(formatted)
+            SqlDialect.POSTGRESQL -> renderPostgresDate(value)
+            SqlDialect.H2 -> dateLiteral(formatted)
             SqlDialect.MYSQL ->
                 if (!isSupportedMysqlYear(value.year)) RenderResult.ValueUnsupported else dateLiteral(formatted)
             SqlDialect.ORACLE ->
@@ -173,12 +175,19 @@ internal object SqlTemporalLiteralRenderer {
         return RenderResult.Ready("TIMESTAMPTZ '${date}T$time$offset'")
     }
 
+    private fun renderPostgresDate(value: LocalDate): RenderResult {
+        if (value < postgresStart.toLocalDate() || value > postgresLastDate) return RenderResult.ValueUnsupported
+        return dateLiteral(postgresDate.format(value).removePrefix("+") + postgresEra(value.year))
+    }
+
+    private fun postgresEra(year: Int): String = if (year <= 0) " BC" else ""
+
     private fun renderPostgresTimestamp(value: LocalDateTime, zoned: Boolean): RenderResult {
         if (value < postgresStart || value >= postgresEnd || value.nano % NANOS_PER_MICROSECOND != 0) {
             return RenderResult.ValueUnsupported
         }
         val date = postgresDate.format(value).removePrefix("+")
-        val era = if (value.year <= 0) " BC" else ""
+        val era = postgresEra(value.year)
         if (zoned) {
             val time = DateTimeFormatter.ISO_INSTANT.format(value.toInstant(ZoneOffset.UTC)).substringAfter('T')
             return RenderResult.Ready("TIMESTAMPTZ '${date}T$time$era'")

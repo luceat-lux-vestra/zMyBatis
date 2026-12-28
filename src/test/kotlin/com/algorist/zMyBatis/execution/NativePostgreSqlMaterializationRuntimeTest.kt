@@ -294,7 +294,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
     private data class ScalarDifferentialCase(
         val name: String,
         val javaType: String,
-        val jdbcType: String,
+        val jdbcType: String?,
         val stockValue: Any?,
         val callerValue: InputValue,
         val expectedPostgreSqlType: String,
@@ -316,6 +316,8 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 InputValue.IntegerValue(BigInteger.valueOf(Int.MIN_VALUE.toLong())), "integer"),
             ScalarDifferentialCase("integer-max", "java.lang.Integer", "INTEGER", Int.MAX_VALUE,
                 InputValue.IntegerValue(BigInteger.valueOf(Int.MAX_VALUE.toLong())), "integer"),
+            ScalarDifferentialCase("long-untyped", Long::class.javaObjectType.name, null, 42L,
+                InputValue.IntegerValue(BigInteger.valueOf(42)), "bigint"),
             ScalarDifferentialCase("long-min", "java.lang.Long", "BIGINT", Long.MIN_VALUE,
                 InputValue.IntegerValue(BigInteger.valueOf(Long.MIN_VALUE)), "bigint"),
             ScalarDifferentialCase("long-max", "java.lang.Long", "BIGINT", Long.MAX_VALUE,
@@ -363,7 +365,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 }
 
                 cases.forEach { case ->
-                    val binding = "#{value,javaType=${case.javaType},jdbcType=${case.jdbcType}}"
+                    val binding = case.jdbcType?.let { "#{value,javaType=${case.javaType},jdbcType=$it}" } ?: "#{value}"
                     val script = "<script>SELECT pg_typeof($binding)::text, ($binding)::text</script>"
                     var reference: ScalarObservation? = null
                     var candidate: ScalarObservation? = null

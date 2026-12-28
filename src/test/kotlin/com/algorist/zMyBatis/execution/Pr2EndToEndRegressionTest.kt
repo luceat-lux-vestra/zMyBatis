@@ -11,6 +11,8 @@ import com.algorist.zMyBatis.core.execution.StableDataSourceId
 import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
 import com.algorist.zMyBatis.core.input.InputEnvironment
 import com.algorist.zMyBatis.core.input.InputEnvironmentResult
+import com.algorist.zMyBatis.core.input.InputEvidence
+import com.algorist.zMyBatis.core.input.InputKind
 import com.algorist.zMyBatis.core.input.InputUsageKind
 import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.input.InternalBindingKind
@@ -180,7 +182,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             Triple(ConventionalMyBatisDatabaseIds.H2, SqlDialect.H2,
                 "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-CAST('-5' AS NUMERIC(1, 0)) AND owner_id = CAST('$ownerId' AS uuid)"),
             Triple(ConventionalMyBatisDatabaseIds.SQLITE, SqlDialect.SQLITE,
-                "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-(-5) AND owner_id = '$ownerId'"),
+                "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-'-5' AND owner_id = '$ownerId'"),
         )
 
         expectations.forEach { (dbId, dialect, expectedSql) ->
@@ -1325,6 +1327,9 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // 4. Unproven equality/inequality and hashing (DTO map keys) fail closed, while same-reference
         //    alias, null comparisons, and DTOs as map values remain admitted
         listOf(
+            """<select id="find">SELECT 1 <if test="#{'id': 1} == left">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="left == #{'id': 1}">WHERE 1 = 1</if></select>""",
+            """<select id="find"><bind name="m" value="#{'id': 1}"/>SELECT 1 <if test="m != left">WHERE 1 = 1</if></select>""",
             """<select id="find">SELECT 1 <if test="left != right">WHERE id = #{left.id}</if></select>""",
             """<select id="find">SELECT 1 <if test="left == right">WHERE id = #{left.id}</if></select>""",
             """<select id="find"><bind name="items" value="#{left: 1, right: 2}"/>SELECT 1 <if test="items.size == 2">WHERE id = #{left.id}</if></select>""",
@@ -1520,21 +1525,29 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         )
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (paddedEnumRes as PreparationResult.Failed).failure.kind)
         assertEquals(CODE_ENUM_RELATIONAL, paddedEnumRes.failure.code)
+    }
 
-        // 3. Include <property> substitution must happen verbatim before classifying raw caller input.
-        val paddedPropRawSrc = xmlSource(
+    fun testIncludePropertyResolvesRawEvidenceOnlyForItsCaller() {
+        val target = "rawTarget"
+        val source = xmlSource(
             body = """
-                <sql id="dynCol">${raw("${raw("colExpr")}")}</sql>
-                <select id="find">SELECT <include refid="dynCol"><property name="colExpr" value="rawTarget"/></include></select>
+                <sql id="dynCol">${raw("colExpr")}</sql>
+                <select id="find">SELECT <include refid="dynCol"><property name="colExpr" value="${raw(target)}"/></include></select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "rawTarget", JAVA_STRING, "rawTarget")),
+            parameters = listOf(
+                parameter(0, target, JAVA_STRING, target),
+                parameter(1, "other", JAVA_STRING, "other"),
+            ),
         )
-        val paddedPropContract = MyBatisInvocationContractFactory.build(paddedPropRawSrc)
-        val propReq = paddedPropContract.requirements.single()
-        assertTrue(
-            "Include <property> substitution must mark resolved raw target as usesRawInterpolation",
-            propReq.usesRawInterpolation,
-        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertEquals(2, contract.requirements.size)
+        val (column, unrelated) = contract.requirements
+        assertTrue(column.usesRawInterpolation)
+        assertFalse(unrelated.usesRawInterpolation)
+        val evidence = column.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().single()
+        assertEquals(InputKind.RAW_INTERPOLATION, evidence.kind)
+        assertEquals(target, evidence.expression)
     }
 
     private fun xmlSource(
