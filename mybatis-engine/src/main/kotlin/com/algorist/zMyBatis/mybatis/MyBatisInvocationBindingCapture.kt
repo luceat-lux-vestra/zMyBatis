@@ -55,7 +55,7 @@ internal object MyBatisInvocationBindingCapture {
         return Result.Ready(bindings)
     }
 
-    private class BindingSource(
+    private data class BindingSource(
         val origin: PreparedBindingOrigin,
         val caller: InputRequirement?,
         val alias: InputAlias?,
