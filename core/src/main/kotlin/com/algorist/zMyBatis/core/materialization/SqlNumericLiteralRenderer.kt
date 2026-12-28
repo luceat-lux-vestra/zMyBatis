@@ -299,7 +299,7 @@ internal object SqlNumericLiteralRenderer {
     // Prepared LIMIT markers accept values, but native SQL requires unsigned integer
     // tokens. Avoid rounding, narrowing and expansion of unbounded decimal exponents.
     fun renderMysqlLimit(semanticType: SqlLiteralSemanticType, binding: PreparedBinding): RenderResult {
-        val integer = when (val input = binding.value) {
+        val integer: BigInteger = when (val input = binding.value) {
             is InputValue.IntegerValue -> {
                 validateIntegerRange(semanticType, binding.metadata.jdbcTypeIdentity, input.value)?.let { return it }
                 input.value
@@ -311,7 +311,7 @@ internal object SqlNumericLiteralRenderer {
             else -> return RenderResult.ValueUnsupported
         }
         if (integer.signum() < 0 || integer.bitLength() > Long.SIZE_BITS) return RenderResult.ValueUnsupported
-        return RenderResult.Ready(integer.toString())
+        return RenderResult.Ready(integer.toString(10))
     }
 
     private fun mysqlLimitInteger(value: BigDecimal): BigInteger? {

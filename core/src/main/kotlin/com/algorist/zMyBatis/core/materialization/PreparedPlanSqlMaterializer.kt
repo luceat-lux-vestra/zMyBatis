@@ -94,7 +94,11 @@ object NativeExecutionPlanMaterializer {
         for ((index, binding) in plan.orderedBindings.withIndex()) {
             val mysqlLimit = dialect == SqlDialect.MYSQL && validation.isMysqlLimit(markers[index])
             when (val rendered = SqlDialectLiteralRenderer.render(dialect, binding, mysqlLimit)) {
-                is SqlDialectLiteralRenderer.RenderResult.Ready -> literals += rendered.literal
+                is SqlDialectLiteralRenderer.RenderResult.Ready -> literals += if (mysqlLimit) {
+                    separateMysqlLimit(plan.sqlWithPlaceholders, markers[index], rendered.literal)
+                } else {
+                    rendered.literal
+                }
                 SqlDialectLiteralRenderer.RenderResult.MetadataUnsupported ->
                     return failed(
                         PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
@@ -118,6 +122,13 @@ object NativeExecutionPlanMaterializer {
             append(plan.sqlWithPlaceholders, cursor, plan.sqlWithPlaceholders.length)
         }
         return ready(plan, sql)
+    }
+
+    // A marker delimits keywords on both sides. Digits alone could turn LIMIT? into a table alias.
+    private fun separateMysqlLimit(sql: String, marker: Int, digits: String): String = buildString {
+        if (sql.getOrNull(marker - 1)?.isLetterOrDigit() == true) append(' ')
+        append(digits)
+        if (sql.getOrNull(marker + 1)?.isLetterOrDigit() == true) append(' ')
     }
 
     internal fun ready(

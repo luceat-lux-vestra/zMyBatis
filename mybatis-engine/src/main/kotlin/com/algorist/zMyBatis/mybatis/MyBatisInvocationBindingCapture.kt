@@ -60,17 +60,7 @@ internal object MyBatisInvocationBindingCapture {
 
             val runtimeValue = when (val value = mapping.runtimeValue) {
                 is MyBatisRuntimeValueSnapshot.Ready -> value.value
-                is MyBatisRuntimeValueSnapshot.Failed ->
-                    return failed(
-                        if (value.bindingFailure) {
-                            PreparationFailureKind.BINDING_RESOLUTION
-                        } else {
-                            PreparationFailureKind.PREPARATION_INVARIANT
-                        },
-                        if (value.bindingFailure) ALIAS_UNRESOLVED else INVARIANT_FAILURE,
-                        property,
-                        value.diagnosticType,
-                    )
+                is MyBatisRuntimeValueSnapshot.Failed -> return runtimeFailure(value, property)
             }
 
             val rootProperty = PropertyTokenizer(property).name.takeIf(String::isNotBlank)
@@ -92,39 +82,11 @@ internal object MyBatisInvocationBindingCapture {
                 request.parameterContract.requirement(requirementId) ?: return invariant(property)
             }
 
-            val origin = if (generated) {
-                val internalBinding = mapping.foreachLocal?.let { foreachLocal ->
-                    val role = when (foreachLocal.kind) {
-                        InternalBindingKind.FOREACH_ITEM -> ForeachLocalRole.ITEM
-                        InternalBindingKind.FOREACH_INDEX -> ForeachLocalRole.INDEX
-                        else -> return invariant(property)
-                    }
-                    InternalBinding(
-                        name = foreachLocal.sourceLocalName,
-                        kind = foreachLocal.kind,
-                        provenance = InputProvenance(
-                            listOf(
-                                InputEvidence.ForeachLocal(
-                                    foreachLocal.sourceLocalName,
-                                    role,
-                                    rootSource,
-                                ),
-                            ),
-                        ),
-                    )
-                } ?: InternalBinding(
-                    name = rootProperty,
-                    kind = InternalBindingKind.ADDITIONAL_PARAMETER,
-                    provenance = InputProvenance(
-                        listOf(InputEvidence.RuntimeGeneratedBinding(property, rootSource)),
-                    ),
-                )
-                PreparedBindingOrigin.MyBatisAdditional(internalBinding)
+            val origin = if (callerRequirement != null) {
+                PreparedBindingOrigin.CallerInput(callerRequirement.id, callerRequirement.provenance)
             } else {
-                PreparedBindingOrigin.CallerInput(
-                    requireNotNull(callerRequirement).id,
-                    callerRequirement.provenance,
-                )
+                additionalOrigin(mapping.foreachLocal, rootProperty, property, rootSource)
+                    ?: return invariant(property)
             }
 
             val typeHandlerName = mapping.typeHandlerIdentity
@@ -192,6 +154,40 @@ internal object MyBatisInvocationBindingCapture {
         }
 
         return Result.Ready(bindings)
+    }
+
+    private fun runtimeFailure(value: MyBatisRuntimeValueSnapshot.Failed, property: String): Result.Failed =
+        if (value.bindingFailure) {
+            failed(PreparationFailureKind.BINDING_RESOLUTION, ALIAS_UNRESOLVED, property, value.diagnosticType)
+        } else {
+            failed(PreparationFailureKind.PREPARATION_INVARIANT, INVARIANT_FAILURE, property, value.diagnosticType)
+        }
+
+    private fun additionalOrigin(
+        local: MyBatisForeachLocalSnapshot?,
+        rootProperty: String,
+        property: String,
+        source: SourceEvidence,
+    ): PreparedBindingOrigin.MyBatisAdditional? {
+        val binding = if (local == null) {
+            InternalBinding(
+                name = rootProperty,
+                kind = InternalBindingKind.ADDITIONAL_PARAMETER,
+                provenance = InputProvenance(listOf(InputEvidence.RuntimeGeneratedBinding(property, source))),
+            )
+        } else {
+            val role = when (local.kind) {
+                InternalBindingKind.FOREACH_ITEM -> ForeachLocalRole.ITEM
+                InternalBindingKind.FOREACH_INDEX -> ForeachLocalRole.INDEX
+                else -> return null
+            }
+            InternalBinding(
+                name = local.sourceLocalName,
+                kind = local.kind,
+                provenance = InputProvenance(listOf(InputEvidence.ForeachLocal(local.sourceLocalName, role, source))),
+            )
+        }
+        return PreparedBindingOrigin.MyBatisAdditional(binding)
     }
 
     private fun invariant(property: String? = null): Result.Failed =

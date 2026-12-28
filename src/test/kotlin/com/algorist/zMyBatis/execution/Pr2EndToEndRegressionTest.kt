@@ -469,6 +469,11 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             "LIMIT #{n}, #{n}" to "LIMIT 10, 10",
             "LIMIT 0, /* rows */ #{n}" to "LIMIT 0, /* rows */ 10",
             "LIMIT 5 OFFSET #{n}" to "LIMIT 5 OFFSET 10",
+            "LIMIT#{n}" to "LIMIT 10",
+            "LIMIT#{n},#{n}" to "LIMIT 10,10",
+            "LIMIT 5 OFFSET#{n}" to "LIMIT 5 OFFSET 10",
+            "LiMiT#{n}oFfSeT#{n} FOR UPDATE" to "LiMiT 10 oFfSeT 10 FOR UPDATE",
+            "LIMIT/* page */#{n}/* rows */" to "LIMIT/* page */10/* rows */",
         )
         val inputs = listOf(InputValue.IntegerValue(BigInteger.TEN), InputValue.DecimalValue(BigDecimal("10.00")))
         for (value in inputs) {
