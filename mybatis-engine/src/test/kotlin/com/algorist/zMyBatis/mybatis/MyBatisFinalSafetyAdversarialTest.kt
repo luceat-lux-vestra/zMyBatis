@@ -86,6 +86,39 @@ class MyBatisFinalSafetyAdversarialTest {
         assertEquals("ratio", result.failure.bindingProperty)
     }
 
+    @Test
+    fun bindingCapturePreservesFailureOrderAndHandlerDiagnostics() {
+        val request = request("SELECT 1")
+        val payload = (MyBatisInvocationParameterObjectFactory.create(request)
+            as MyBatisInvocationParameterObjectFactory.Result.Success).payload
+        val mapping = MyBatisParameterMappingSnapshot(
+            property = "amount",
+            additionalParameter = true,
+            foreachLocal = null,
+            runtimeValue = MyBatisRuntimeValueSnapshot.Ready(1L),
+            mappingJavaTypeIdentity = "java.lang.Long",
+            jdbcTypeIdentity = "BIGINT",
+            typeHandlerIdentity = "example.CustomHandler",
+            parameterMode = "IN",
+            numericScale = null,
+        )
+        fun failureOf(snapshot: MyBatisParameterMappingSnapshot) =
+            (MyBatisInvocationBindingCapture.capture(listOf(snapshot), request, payload)
+                as MyBatisInvocationBindingCapture.Result.Failed).failure
+
+        val runtime = mapping.copy(runtimeValue = MyBatisRuntimeValueSnapshot.Failed(true, "fixture.Missing"))
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failureOf(runtime.copy(parameterMode = "OUT")).kind)
+        assertEquals("fixture.Missing", failureOf(runtime).diagnosticType)
+        val unresolved = failureOf(mapping.copy(additionalParameter = false))
+        assertEquals(PreparationFailureKind.BINDING_RESOLUTION, unresolved.kind)
+        assertEquals("mybatis-parameter-mapping-unresolved", unresolved.code)
+        val custom = failureOf(mapping)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_TYPE_HANDLER, custom.kind)
+        assertEquals("example.CustomHandler", custom.diagnosticType)
+        val missing = failureOf(mapping.copy(typeHandlerIdentity = null))
+        assertEquals(custom.copy(diagnosticType = null), missing)
+    }
+
     private fun request(script: String): MyBatisPreparationRequest {
         val fileId = SourceFileId("fixture/FinalSafetyMapper.java")
         val revision = SourceRevision("final-safety-revision")

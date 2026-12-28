@@ -1,10 +1,13 @@
 package com.algorist.zMyBatis.mybatis
 
 import com.algorist.zMyBatis.core.input.ForeachLocalRole
+import com.algorist.zMyBatis.core.input.InputAlias
 import com.algorist.zMyBatis.core.input.InputEvidence
 import com.algorist.zMyBatis.core.input.InputProvenance
+import com.algorist.zMyBatis.core.input.InputRequirement
 import com.algorist.zMyBatis.core.input.InternalBinding
 import com.algorist.zMyBatis.core.input.InternalBindingKind
+import com.algorist.zMyBatis.core.input.ParameterContract
 import com.algorist.zMyBatis.core.input.SourceEvidence
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
@@ -44,117 +47,110 @@ internal object MyBatisInvocationBindingCapture {
             revision,
             rootStatement.sourceRange,
         )
-        val bindings = mutableListOf<PreparedBinding>()
-
+        val context = CaptureContext(request.parameterContract, payload, rootSource)
+        val bindings = ArrayList<PreparedBinding>(snapshots.size)
         for ((index, mapping) in snapshots.withIndex()) {
+            bindings += context.captureBinding(index, mapping) { return it }
+        }
+        return Result.Ready(bindings)
+    }
+
+    private class BindingSource(
+        val origin: PreparedBindingOrigin,
+        val caller: InputRequirement?,
+        val alias: InputAlias?,
+    )
+
+    private class CaptureContext(
+        private val contract: ParameterContract,
+        private val payload: MyBatisInvocationParameterObjectFactory.Ready,
+        private val rootSource: SourceEvidence,
+    ) {
+        inline fun captureBinding(
+            index: Int,
+            mapping: MyBatisParameterMappingSnapshot,
+            onFailure: (Result.Failed) -> Nothing,
+        ): PreparedBinding {
             val property = mapping.property?.takeIf(String::isNotBlank)
-                ?: return failed(PreparationFailureKind.PARAMETER_MAPPING_MISMATCH, PROPERTY_MISSING)
-
+                ?: onFailure(failed(PreparationFailureKind.PARAMETER_MAPPING_MISMATCH, PROPERTY_MISSING))
             if (mapping.parameterMode != "IN") {
-                return failed(
-                    PreparationFailureKind.UNSUPPORTED_SEMANTIC,
-                    PARAMETER_MODE_UNSUPPORTED,
-                    property,
-                )
+                onFailure(failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, PARAMETER_MODE_UNSUPPORTED, property))
             }
-
             val runtimeValue = when (val value = mapping.runtimeValue) {
                 is MyBatisRuntimeValueSnapshot.Ready -> value.value
-                is MyBatisRuntimeValueSnapshot.Failed -> return runtimeFailure(value, property)
+                is MyBatisRuntimeValueSnapshot.Failed -> onFailure(runtimeFailure(value, property))
             }
-
-            val rootProperty = PropertyTokenizer(property).name.takeIf(String::isNotBlank)
-                ?: return failed(PreparationFailureKind.BINDING_RESOLUTION, ALIAS_UNRESOLVED, property)
-            // MyBatis 3.6 captures runtime values in ParameterMapping for ordinary caller
-            // parameters as well. BoundSql additional parameters, however, are reserved for
-            // dynamic-context values such as <bind> and foreach locals.
-            val generated = mapping.additionalParameter || mapping.foreachLocal != null
-            val callerRequirement = if (generated) {
-                null
-            } else {
-                val requirementId = payload.aliasToRequirementId[rootProperty]
-                    ?: payload.directRequirementId
-                    ?: return failed(
-                        PreparationFailureKind.BINDING_RESOLUTION,
-                        ALIAS_UNRESOLVED,
-                        property,
-                    )
-                request.parameterContract.requirement(requirementId) ?: return invariant(property)
-            }
-
-            val origin = if (callerRequirement != null) {
-                PreparedBindingOrigin.CallerInput(callerRequirement.id, callerRequirement.provenance)
-            } else {
-                additionalOrigin(mapping.foreachLocal, rootProperty, property, rootSource)
-                    ?: return invariant(property)
-            }
-
-            val typeHandlerName = mapping.typeHandlerIdentity
-                ?: return failed(
-                    PreparationFailureKind.UNSUPPORTED_TYPE_HANDLER,
-                    TYPE_HANDLER_UNSUPPORTED,
-                    property,
-                )
-            if (!typeHandlerName.startsWith("org.apache.ibatis.type.")) {
-                return failed(
-                    PreparationFailureKind.UNSUPPORTED_TYPE_HANDLER,
-                    TYPE_HANDLER_UNSUPPORTED,
-                    property,
-                    typeHandlerName,
-                )
-            }
-
-            // The stock handler accepts only BigInteger for non-null values. Check the
-            // BIGINT bridge before core conversion erases the runtime value's original type.
-            if (
-                runtimeValue != null && runtimeValue !is BigInteger && mapping.jdbcTypeIdentity == "BIGINT" &&
-                mapping.mappingJavaTypeIdentity == "java.math.BigInteger" &&
-                typeHandlerName == "org.apache.ibatis.type.BigIntegerTypeHandler"
-            ) {
-                return failed(
-                    PreparationFailureKind.UNSUPPORTED_BINDING_VALUE,
-                    VALUE_UNSUPPORTED,
-                    property,
-                    runtimeValue.javaClass.name,
-                )
-            }
-
-            val alias = payload.aliasToRequirementId[rootProperty]?.let { requirementId ->
-                request.parameterContract.aliases.singleOrNull {
-                    it.name == rootProperty && it.requirementId == requirementId
-                }
-            }
-            val coreValue = MyBatisValueConversion.toCoreValue(
-                runtimeValue,
-                callerRequirement,
-                property,
-                alias,
-            ) ?: return failed(
-                PreparationFailureKind.UNSUPPORTED_BINDING_VALUE,
-                VALUE_UNSUPPORTED,
-                property,
-                runtimeValue?.javaClass?.name,
-            )
-
-            bindings += PreparedBinding(
+            val source = resolveSource(mapping, property, onFailure)
+            val handler = validatedHandler(mapping, runtimeValue, property, onFailure)
+            val value = MyBatisValueConversion.toCoreValue(runtimeValue, source.caller, property, source.alias)
+                ?: onFailure(unsupportedValue(property, runtimeValue))
+            return PreparedBinding(
                 index = index,
                 property = property,
-                value = coreValue,
-                origin = origin,
+                value = value,
+                origin = source.origin,
                 metadata = PreparedBindingMetadata(
-                    declaredJavaTypeIdentity = callerRequirement?.expectedType?.javaTypeIdentity,
+                    declaredJavaTypeIdentity = source.caller?.expectedType?.javaTypeIdentity,
                     mappingJavaTypeIdentity = mapping.mappingJavaTypeIdentity,
                     jdbcTypeIdentity = mapping.jdbcTypeIdentity,
                     effectiveJdbcTypeIdentity = mapping.effectiveJdbcTypeIdentity,
-                    typeHandlerIdentity = typeHandlerName,
+                    typeHandlerIdentity = handler,
                     parameterMode = mapping.parameterMode,
                     numericScale = mapping.numericScale,
                 ),
             )
         }
 
-        return Result.Ready(bindings)
+        private inline fun resolveSource(
+            mapping: MyBatisParameterMappingSnapshot,
+            property: String,
+            onFailure: (Result.Failed) -> Nothing,
+        ): BindingSource {
+            val root = PropertyTokenizer(property).name.takeIf(String::isNotBlank)
+                ?: onFailure(unresolved(property))
+            val aliasId = payload.aliasToRequirementId[root]
+            val alias = aliasId?.let { id ->
+                contract.aliases.singleOrNull { it.name == root && it.requirementId == id }
+            }
+            // MyBatis 3.6 captures ordinary caller values too. Only additional parameters
+            // and foreach locals provide evidence of a generated binding.
+            if (mapping.additionalParameter || mapping.foreachLocal != null) {
+                val origin = additionalOrigin(mapping.foreachLocal, root, property, rootSource)
+                    ?: onFailure(invariant(property))
+                return BindingSource(origin, null, alias)
+            }
+            val id = aliasId ?: payload.directRequirementId ?: onFailure(unresolved(property))
+            val caller = contract.requirement(id) ?: onFailure(invariant(property))
+            return BindingSource(PreparedBindingOrigin.CallerInput(caller.id, caller.provenance), caller, alias)
+        }
     }
+
+    private inline fun validatedHandler(
+        mapping: MyBatisParameterMappingSnapshot,
+        value: Any?,
+        property: String,
+        onFailure: (Result.Failed) -> Nothing,
+    ): String {
+        val handler = mapping.typeHandlerIdentity
+        if (handler == null || !handler.startsWith("org.apache.ibatis.type.")) {
+            onFailure(failed(PreparationFailureKind.UNSUPPORTED_TYPE_HANDLER, TYPE_HANDLER_UNSUPPORTED, property, handler))
+        }
+        // Check the stock BIGINT bridge before core conversion erases the original runtime type.
+        if (
+            value != null && value !is BigInteger && mapping.jdbcTypeIdentity == "BIGINT" &&
+            mapping.mappingJavaTypeIdentity == "java.math.BigInteger" &&
+            handler == "org.apache.ibatis.type.BigIntegerTypeHandler"
+        ) {
+            onFailure(unsupportedValue(property, value))
+        }
+        return handler
+    }
+
+    private fun unresolved(property: String): Result.Failed =
+        failed(PreparationFailureKind.BINDING_RESOLUTION, ALIAS_UNRESOLVED, property)
+
+    private fun unsupportedValue(property: String, value: Any?): Result.Failed =
+        failed(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, VALUE_UNSUPPORTED, property, value?.javaClass?.name)
 
     private fun runtimeFailure(value: MyBatisRuntimeValueSnapshot.Failed, property: String): Result.Failed =
         if (value.bindingFailure) {
