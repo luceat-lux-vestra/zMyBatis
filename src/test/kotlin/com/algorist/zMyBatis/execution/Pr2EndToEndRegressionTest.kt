@@ -490,13 +490,14 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
     fun testGeneratedForeachIndexesStillRequireRuntimeRawApproval() {
         val pg = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
         val ids = InputValue.ListValue(listOf(InputValue.IntegerValue(BigInteger.ONE), InputValue.IntegerValue(BigInteger.TEN)))
-        val index = raw("idx")
-        for ((fragment, expected) in listOf(
-            index to "SELECT 0 , 1",
-            "#{id,jdbcType=BIGINT} AS c$index" to "SELECT ? AS c0 , ? AS c1",
+        val positions = "SELECT 0 , 1"
+        for ((indexName, fragment, expected) in listOf(
+            Triple("idx", raw("idx"), positions),
+            Triple("ids", raw("ids"), positions),
+            Triple("idx", "#{id,jdbcType=BIGINT} AS c${raw("idx")}", "SELECT ? AS c0 , ? AS c1"),
         )) {
             val source = xmlSource(
-                body = """<select id="find">SELECT <foreach collection="ids" item="id" index="idx" separator=",">$fragment</foreach></select>""",
+                body = """<select id="find">SELECT <foreach collection="ids" item="id" index="$indexName" separator=",">$fragment</foreach></select>""",
                 parameters = listOf(parameter(0, "ids", "java.util.List<java.lang.Long>", "ids")),
             )
             val contract = MyBatisInvocationContractFactory.build(source)
@@ -513,15 +514,36 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         }
     }
 
+    fun testForeachShadowingPreservesCallerApprovalForItems() {
+        val input = InputValue.ListValue(listOf(InputValue.Text("firstColumn")))
+        val item = raw("col")
+        val loops = listOf(
+            """<foreach collection="ids" index="ids" item="col">$item</foreach>""",
+            """<foreach collection="ids" index="col" item="col">$item</foreach>""",
+            """<bind name="items" value="ids"/><foreach collection="items" index="items" item="col">$item</foreach>""",
+        )
+        for (loop in loops) {
+            val source = xmlSource(
+                body = """<select id="find">SELECT $loop</select>""",
+                parameters = listOf(parameter(0, "ids", "java.util.List<java.lang.String>", "ids")),
+            )
+            assertUnapprovedForeachRawRejected(source, input)
+        }
+    }
+
     fun testRawForeachMapKeyCannotBypassCallerApproval() {
         val source = xmlSource(
             body = """<select id="find">SELECT <foreach collection="filters" item="v" index="idx" separator=",">${raw("idx")}</foreach></select>""",
             parameters = listOf(parameter(0, PARAM_FILTERS, "java.util.Map<java.lang.String, java.lang.Long>", PARAM_FILTERS)),
         )
+        val values = InputValue.MapValue(mapOf("columnName" to InputValue.IntegerValue(BigInteger.ONE)))
+        assertUnapprovedForeachRawRejected(source, values)
+    }
+
+    private fun assertUnapprovedForeachRawRejected(source: XmlMapperPreparationSource, values: InputValue) {
         val contract = MyBatisInvocationContractFactory.build(source)
         val requirement = contract.requirements.single()
         assertFalse(requirement.usesRawInterpolation)
-        val values = InputValue.MapValue(mapOf("columnName" to InputValue.IntegerValue(BigInteger.ONE)))
         val env = environment(contract, listOf(requirement.id to values))
         val request = MyBatisPreparationRequest.create(source, contract, env, null) as PreparationRequestResult.Ready
         val result = XmlMapperPreparationEngine.prepare(request.request) as PreparationResult.Failed

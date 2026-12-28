@@ -9,6 +9,7 @@ import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.RandomAccess;
 import java.util.Set;
 import org.apache.ibatis.builder.ParameterMappingTokenHandler;
 import org.apache.ibatis.parsing.GenericTokenParser;
@@ -310,7 +311,9 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         // Only a proven positional index has a constant origin. Inspect the already
         // evaluated collection without re-running OGNL or consuming another iterator.
         private String indexOrigin(int ordinal) {
-            if (collection instanceof List<?> list && !(list.get(ordinal) instanceof Map.Entry<?, ?>)) {
+            // Sequential lists retain collection provenance without a second traversal.
+            if (collection instanceof List<?> list && list instanceof RandomAccess
+                    && !(list.get(ordinal) instanceof Map.Entry<?, ?>)) {
                 return Integer.toString(ordinal);
             }
             if (collection.getClass().isArray() && !(Array.get(collection, ordinal) instanceof Map.Entry<?, ?>)) {
@@ -323,12 +326,13 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         public boolean apply(DynamicContext context) {
             tracker.pushScope();
             try {
-                if (index != null && !index.isEmpty()) {
+                // The collection was evaluated outside this iteration. Origins are resolved
+                // backwards, so record the item before a generated index can shadow its root.
+                // Stock MyBatis binds the item last, so it wins if both names coincide.
+                tracker.recordLocal(item, collectionExpression);
+                if (index != null && !index.isEmpty() && !index.equals(item)) {
                     tracker.recordLocal(index, indexOrigin(position));
                     position++;
-                }
-                if (item != null && !item.isEmpty()) {
-                    tracker.recordLocal(item, collectionExpression);
                 }
                 return contents.apply(context);
             } finally {

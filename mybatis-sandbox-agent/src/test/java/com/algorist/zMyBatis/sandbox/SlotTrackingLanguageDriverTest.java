@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
@@ -515,6 +516,30 @@ public class SlotTrackingLanguageDriverTest {
     }
 
     @Test
+    public void sequentialForeachUsesStockIterationWithoutIndexedReads() {
+        List<Integer> rows = new LinkedList<>(List.of(10, 20)) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public Integer get(int index) {
+                throw new AssertionError("Sequential lists must not be indexed during foreach");
+            }
+        };
+        String script = """
+            <script>SELECT <foreach collection="rows" index="idx" separator=",">${idx}</foreach></script>
+            """.strip();
+        Map<String, Object> params = Map.of("rows", rows);
+        // Exercise the driver directly since inbound sandbox lists are copied into ArrayList.
+        SlotTrackingSession session = new SlotTrackingSession(SlotSentinelAllocator.allocate(List.of(script), null));
+        SqlSource source = new SlotTrackingLanguageDriver(session).createSqlSource(new Configuration(), script, Map.class);
+        BoundSql sql = source.getBoundSql(params);
+        SlotTrackingSession.ExtractionResult result = session.extract(sql.getSql(), sql.getParameterMappings().size());
+        assertTrue(result.success());
+        assertEquals(stockScriptBoundSql(script, params).getSql(), result.sql());
+        assertEquals(List.of(List.of("idx", "rows"), List.of("idx", "rows")), result.observedRawOrigins());
+    }
+
+    @Test
     public void positionalOriginsNeverReplaceNumericMapKeysOrEntryKeys() throws Exception {
         assertIndexOrigin(new int[] {7}, "0");
         assertIndexOrigin(List.of(7), "0");
@@ -531,7 +556,7 @@ public class SlotTrackingLanguageDriverTest {
         assertEquals("READY", result.get("status"));
         assertEquals(stockScriptBoundSql(script, params).getSql(), result.get("sql"));
         assertEquals(List.of("idx"), result.get("observedRawExpressions"));
-        assertEquals(List.of(List.of("idx", expectedOrigin, "v", "rows")), result.get("observedRawOrigins"));
+        assertEquals(List.of(List.of("v", "rows", "idx", expectedOrigin)), result.get("observedRawOrigins"));
     }
 
     @Test
