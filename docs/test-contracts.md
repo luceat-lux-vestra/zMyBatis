@@ -185,7 +185,10 @@ The dedicated PostgreSQL runtime test also compares independent stock MyBatis JD
 with the exact materialized artifact for a bounded uncast numeric, boolean, VARCHAR and typed-null
 corpus. PostgreSQL `pg_typeof` and text values are compared; independent untyped literal controls
 establish the discrimination. A mismatch fails the test, and each case reports its observed types.
-No temporal/binary or all-context equivalence is implied by this corpus.
+A separate nullable Integer control compares stock default JDBC OTHER and the materialized
+plain NULL inside COALESCE with a text alternative. Explicit JDBC null types retain their casts.
+The PostgreSQL timestamp and numeric bounds, Oracle offset limits and MySQL exact decimal casts
+are renderer tests. They do not establish cross-database runtime equivalence.
 The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
 confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
 numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving
@@ -298,6 +301,12 @@ requirement may be consumed by both `#{...}` and `${...}`. `PreparedExecution.ra
 preserves the affected requirement identity/origin so approval and non-retention policy remain
 enforceable. Raw text must not synthesize, delete, escape or mutate authoritative `#{...}`
 topology.
+
+The sandbox charges one entry per raw observation plus two per active assignment in its
+ordered origin snapshot. A preparation may retain at most 1,048,576 such entries. Exceeding
+the budget fails before copying the next snapshot with `mybatis-raw-origin-budget-exceeded`.
+`SlotTrackingLanguageDriverTest` covers the exact boundary, reset and scope rollback.
+`P2OgnlSafetyAdmissionTest` counts enum classifications across growing and diverging histories.
 
 The registered path still fails closed for capability boundaries that P2 does not own: arbitrary
 application TypeHandlers/LanguageDrivers, executable class/static OGNL outside the maintained

@@ -944,6 +944,97 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun postgresDefaultOtherKeepsNullableIntegerUnspecified() {
+        val sql = "SELECT COALESCE(?, 'fallback')"
+        val untyped = binding(0, InputValue.NullValue, JAVA_INTEGER, null, HANDLER_INTEGER, "OTHER")
+        assertEquals(
+            "SELECT COALESCE(NULL, 'fallback')",
+            ready(NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(untyped)), acceptAllValidator)).executionSql,
+        )
+        val jdbcInteger = java.sql.JDBCType.INTEGER.name
+        for (declared in listOf(null, jdbcInteger)) {
+            val typed = binding(0, InputValue.NullValue, JAVA_INTEGER, declared, HANDLER_INTEGER, jdbcInteger)
+            assertEquals(
+                "SELECT CAST(NULL AS integer)",
+                ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(typed)), acceptAllValidator)).executionSql,
+            )
+        }
+    }
+
+    @Test
+    fun postgresIntegerDigitLimitExcludesSign() {
+        val limit = BigInteger.TEN.pow(131_072)
+        for (sign in listOf(BigInteger.ONE, BigInteger.ONE.negate())) {
+            val largest = (limit - BigInteger.ONE) * sign
+            val exact = binding(0, InputValue.IntegerValue(largest), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)
+            assertEquals(
+                SqlDialectLiteralRenderer.RenderResult.Ready("CAST('$largest' AS numeric)"),
+                SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, exact),
+            )
+            val excess = binding(0, InputValue.IntegerValue(limit * sign), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)
+            assertEquals(
+                SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+                SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, excess),
+            )
+        }
+    }
+
+    @Test
+    fun mysqlExactNumbersPreserveDecimalArithmetic() {
+        val bindings = listOf(
+            binding(0, InputValue.IntegerValue(BigInteger.ONE), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER),
+            binding(1, InputValue.DecimalValue(BigDecimal.ONE), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL),
+            binding(2, InputValue.DecimalValue(BigDecimal("-1E+3")), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL),
+        )
+        val sql = "SELECT ? + 9223372036854775807, ?, ?"
+        assertEquals(
+            "SELECT CAST('1' AS DECIMAL(1, 0)) + 9223372036854775807, CAST('1' AS DECIMAL(1, 0)), CAST('-1000' AS DECIMAL(4, 0))",
+            ready(NativeExecutionPlanMaterializer.materialize(plan(sql, bindings, DB_MYSQL, SqlDialect.MYSQL), acceptAllValidator)).executionSql,
+        )
+    }
+
+    @Test
+    fun postgresTimestampBoundsUseTheRepresentedInstant() {
+        val first = LocalDateTime.of(-4713, 11, 24, 0, 0)
+        val end = LocalDateTime.of(294277, 1, 1, 0, 0)
+        val pg = SqlDialect.POSTGRESQL
+        val unsupported = SqlDialectLiteralRenderer.RenderResult.ValueUnsupported
+        for (invalid in listOf(first.minusNanos(1000), end)) {
+            assertEquals(unsupported, SqlTemporalLiteralRenderer.renderDateTime(pg, invalid))
+            assertEquals(unsupported, SqlTemporalLiteralRenderer.renderInstant(pg, invalid.toInstant(ZoneOffset.UTC)))
+        }
+        for (valid in listOf(first, end.minusNanos(1000))) {
+            assertTrue(SqlTemporalLiteralRenderer.renderDateTime(pg, valid) is SqlDialectLiteralRenderer.RenderResult.Ready)
+            assertTrue(SqlTemporalLiteralRenderer.renderInstant(pg, valid.toInstant(ZoneOffset.UTC)) is SqlDialectLiteralRenderer.RenderResult.Ready)
+        }
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("TIMESTAMP '4714-11-24 00:00:00 BC'"),
+            SqlTemporalLiteralRenderer.renderDateTime(pg, first),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("TIMESTAMPTZ '294276-12-31T23:00:00Z'"),
+            SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, end.atOffset(ZoneOffset.ofHours(1))),
+        )
+        assertEquals(unsupported, SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, first.atOffset(ZoneOffset.ofHours(1))))
+        assertEquals(unsupported, SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, end.minusHours(1).atOffset(ZoneOffset.ofHours(-1))))
+    }
+
+    @Test
+    fun oracleTimezoneDisplacementBoundsAreAsymmetric() {
+        val local = LocalDateTime.of(2026, 1, 1, 0, 0)
+        for (offset in listOf("-12:59", "+14:00", "+05:45")) {
+            val rendered = SqlTemporalLiteralRenderer.renderOffsetDateTime(SqlDialect.ORACLE, local.atOffset(ZoneOffset.of(offset)))
+            assertTrue(rendered is SqlDialectLiteralRenderer.RenderResult.Ready)
+        }
+        for (offset in listOf("-13:00", "+14:01", "+15:00", "+01:00:01")) {
+            assertEquals(
+                SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+                SqlTemporalLiteralRenderer.renderOffsetDateTime(SqlDialect.ORACLE, local.atOffset(ZoneOffset.of(offset))),
+            )
+        }
+    }
+
+    @Test
     fun postgresRejectsSubMicrosecondValuesInsteadOfRoundingThem() {
         val time = LocalTime.of(12, 34, 56, 123_456_789)
         val dateTime = LocalDate.of(2026, 11, 18).atTime(time)
@@ -1008,7 +1099,7 @@ class PreparedPlanSqlMaterializerTest {
             HANDLER_BIG_INTEGER,
         )
         assertEquals(
-            "SELECT ${"9".repeat(65)}",
+            "SELECT CAST('${"9".repeat(65)}' AS DECIMAL(65, 0))",
             ready(
                 NativeExecutionPlanMaterializer.materialize(
                     plan(SQL_SELECT_ONE_Q, listOf(exact65Int), DB_MYSQL, SqlDialect.MYSQL),
@@ -1041,7 +1132,7 @@ class PreparedPlanSqlMaterializerTest {
             HANDLER_BIG_DECIMAL,
         )
         assertEquals(
-            "SELECT ${"1".repeat(35)}.${"2".repeat(30)}",
+            "SELECT CAST('${"1".repeat(35)}.${"2".repeat(30)}' AS DECIMAL(65, 30))",
             ready(
                 NativeExecutionPlanMaterializer.materialize(
                     plan(SQL_SELECT_ONE_Q, listOf(exact65Scale30), DB_MYSQL, SqlDialect.MYSQL),

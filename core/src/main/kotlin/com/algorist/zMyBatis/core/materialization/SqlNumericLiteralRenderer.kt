@@ -62,7 +62,7 @@ internal object SqlNumericLiteralRenderer {
             SqlDialect.ORACLE -> renderOracleDecimal(semanticType, value, isNegative)
             SqlDialect.MSSQL -> renderMssqlDecimal(semanticType, value)
             SqlDialect.H2 -> renderH2Decimal(semanticType, value)
-            SqlDialect.MYSQL -> renderMysqlDecimal(semanticType, value, isNegative)
+            SqlDialect.MYSQL -> renderMysqlDecimal(semanticType, value)
             SqlDialect.SQLITE -> renderSqliteDecimal(semanticType, value)
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
@@ -106,7 +106,11 @@ internal object SqlNumericLiteralRenderer {
             if (isNegative) "CAST('$text' AS integer)" else text,
         )
         SqlLiteralSemanticType.LONG -> RenderResult.Ready("CAST('$text' AS bigint)")
-        SqlLiteralSemanticType.BIG_INTEGER -> RenderResult.Ready("CAST('$text' AS numeric)")
+        SqlLiteralSemanticType.BIG_INTEGER -> {
+            val digits = if (isNegative) text.length - 1 else text.length
+            if (digits > POSTGRESQL_MAX_NUMERIC_INTEGER_DIGITS) RenderResult.ValueUnsupported
+            else RenderResult.Ready("CAST('$text' AS numeric)")
+        }
         else -> RenderResult.MetadataUnsupported
     }
 
@@ -167,10 +171,8 @@ internal object SqlNumericLiteralRenderer {
         text: String,
         isNegative: Boolean,
     ): RenderResult =
-        if (semanticType == SqlLiteralSemanticType.BIG_INTEGER &&
-            value.abs().toString().length > MYSQL_MAX_DECIMAL_PRECISION
-        ) {
-            RenderResult.ValueUnsupported
+        if (semanticType == SqlLiteralSemanticType.BIG_INTEGER) {
+            renderMysqlExact(BigDecimal(value))
         } else {
             RenderResult.Ready(safeNumericToken(text, isNegative))
         }
@@ -280,7 +282,6 @@ internal object SqlNumericLiteralRenderer {
     private fun renderMysqlDecimal(
         semanticType: SqlLiteralSemanticType,
         value: BigDecimal,
-        isNegative: Boolean,
     ): RenderResult = when (semanticType) {
         SqlLiteralSemanticType.FLOAT -> {
             val token = approximateNumericToken(value.toFloat().toString())
@@ -290,15 +291,17 @@ internal object SqlNumericLiteralRenderer {
             val token = approximateNumericToken(value.toDouble().toString())
             RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
         }
-        SqlLiteralSemanticType.BIG_DECIMAL -> {
-            val (formatted) = boundedDecimalFormat(
-                value,
-                maxPrecision = MYSQL_MAX_DECIMAL_PRECISION,
-                maxScale = MYSQL_MAX_DECIMAL_SCALE,
-            ) ?: return RenderResult.ValueUnsupported
-            RenderResult.Ready(safeNumericToken(formatted, isNegative))
-        }
+        SqlLiteralSemanticType.BIG_DECIMAL -> renderMysqlExact(value)
         else -> RenderResult.MetadataUnsupported
+    }
+
+    private fun renderMysqlExact(value: BigDecimal): RenderResult {
+        val (formatted, precision, scale) = boundedDecimalFormat(
+            value,
+            maxPrecision = MYSQL_MAX_DECIMAL_PRECISION,
+            maxScale = MYSQL_MAX_DECIMAL_SCALE,
+        ) ?: return RenderResult.ValueUnsupported
+        return RenderResult.Ready("CAST('$formatted' AS DECIMAL($precision, $scale))")
     }
 
     private fun approximateNumericToken(text: String): String =

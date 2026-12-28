@@ -501,10 +501,13 @@ internal object IsolatedOgnlAstAdmission {
         indexed: Boolean,
         state: EnumTrackingState,
     ): EnumExpressionClassification = when {
-        propName != null && propName in state.paramMapEnumProperties ->
-            EnumExpressionClassification(mayEvaluateToEnum = true)
+        // OGNL dot access resolves Map metadata before keys. Indexed access always reads a key.
+        !indexed && (propName in collectionMetadataProperties || propName in mapKeyViewProperties) ->
+            EnumExpressionClassification.NONE
         !indexed && propName == "values" && state.paramMapEnumProperties.isNotEmpty() ->
             EnumExpressionClassification(mayBeEnumContainer = true)
+        propName != null && propName in state.paramMapEnumProperties ->
+            EnumExpressionClassification(mayEvaluateToEnum = true)
         else -> EnumExpressionClassification.NONE
     }
 

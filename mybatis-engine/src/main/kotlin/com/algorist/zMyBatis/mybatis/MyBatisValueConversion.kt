@@ -5,6 +5,7 @@ import com.algorist.zMyBatis.core.input.InputRequirement
 import com.algorist.zMyBatis.core.input.InputScalarType
 import com.algorist.zMyBatis.core.input.InputShape
 import com.algorist.zMyBatis.core.input.InputValue
+import com.algorist.zMyBatis.core.input.JavaParameterTypeContract
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
@@ -39,7 +40,6 @@ internal object MyBatisValueConversion {
     private const val SHORT_STRING = "String"
     private const val JAVA_UTIL_LIST = "java.util.List"
     private const val JAVA_UTIL_COLLECTION = "java.util.Collection"
-    private const val JAVA_UTIL_MAP = "java.util.Map"
 
     private val SAFE_JAVA_TYPES: Map<String, Class<*>> = mapOf(
         "boolean" to Boolean::class.javaPrimitiveType!!,
@@ -73,7 +73,6 @@ internal object MyBatisValueConversion {
         "java.util.Date" to UtilDate::class.java,
         JAVA_UTIL_LIST to List::class.java,
         JAVA_UTIL_COLLECTION to Collection::class.java,
-        JAVA_UTIL_MAP to Map::class.java,
     )
 
     fun resolveParameterType(parameterTypes: List<JavaTypeIdentity>): MyBatisParameterType? {
@@ -272,7 +271,8 @@ internal object MyBatisValueConversion {
             val component = resolveSafeJavaType(JavaTypeIdentity(canonical.removeSuffix("[]"))) ?: return null
             return ReflectArray.newInstance(component, 0).javaClass
         }
-        return SAFE_JAVA_TYPES[canonical.substringBefore('<').trim()]
+        val rawType = canonical.substringBefore('<').trim()
+        return if (JavaParameterTypeContract.isSupportedMap(rawType)) Map::class.java else SAFE_JAVA_TYPES[rawType]
     }
 
     internal fun toRuntimeValue(
@@ -426,7 +426,8 @@ internal object MyBatisValueConversion {
                 } else {
                     val canonicalType = JavaTypeIdentity(descriptor.name)
                     if (
-                        descriptor.name in setOf(JAVA_UTIL_LIST, JAVA_UTIL_COLLECTION, JAVA_UTIL_MAP) ||
+                        descriptor.name in setOf(JAVA_UTIL_LIST, JAVA_UTIL_COLLECTION) ||
+                        JavaParameterTypeContract.isSupportedMap(descriptor.name) ||
                         resolveSafeJavaType(canonicalType) == null
                     ) {
                         unsupportedValue()
@@ -435,8 +436,8 @@ internal object MyBatisValueConversion {
                     }
                 }
             }
-            is DeclaredType.Parameterized -> when (descriptor.rawType) {
-                JAVA_UTIL_LIST, JAVA_UTIL_COLLECTION -> {
+            is DeclaredType.Parameterized -> when {
+                descriptor.rawType == JAVA_UTIL_LIST || descriptor.rawType == JAVA_UTIL_COLLECTION -> {
                     if (descriptor.arguments.size != 1 || value !is InputValue.ListValue) {
                         typeMismatch()
                     } else {
@@ -450,7 +451,7 @@ internal object MyBatisValueConversion {
                         RuntimeValueResult.Ready(converted)
                     }
                 }
-                JAVA_UTIL_MAP -> {
+                JavaParameterTypeContract.isSupportedMap(descriptor.rawType) -> {
                     if (
                         descriptor.arguments.size != 2 ||
                         descriptor.arguments.first() !is DeclaredType.Simple ||

@@ -408,6 +408,8 @@ internal object XmlMapperPreparationProjection {
 
     internal fun isNormalizableDtoParameterType(parameterType: String): Boolean {
         val trimmed = parameterType.trim()
+        // The stock JDBC cursor alias is deliberately outside the safe data aliases.
+        if (trimmed.equals("ResultSet", ignoreCase = true)) return false
         if (!isValidJavaTypeIdentifier(trimmed)) return false
         if (forbiddenNonJdkFrameworkPrefixes.any { trimmed.startsWith(it) }) return false
         if (isJdkBootOrPlatformType(trimmed)) return false

@@ -124,7 +124,7 @@ internal object SqlDialectLiteralRenderer {
             return RenderResult.MetadataUnsupported
         }
 
-        val semanticType = SqlSemanticTypeResolver.resolve(binding)
+        val semanticType = SqlSemanticTypeResolver.resolve(dialect, binding)
             ?: return RenderResult.MetadataUnsupported
 
         if (binding.value == InputValue.NullValue) {

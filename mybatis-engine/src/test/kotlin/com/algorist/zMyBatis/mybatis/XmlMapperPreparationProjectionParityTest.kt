@@ -266,6 +266,9 @@ class XmlMapperPreparationProjectionParityTest {
         assertFalse(rootContent.contains("example.Payload"))
 
         listOf(
+            "ResultSet",
+            "rEsUlTsEt",
+            "java.sql.ResultSet",
             "java.lang.Runtime",
             "java.lang.ProcessBuilder.Redirect",
             "org.w3c.dom.Document",

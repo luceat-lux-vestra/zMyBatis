@@ -10,6 +10,8 @@ import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparedRawInterpolation
+import com.algorist.zMyBatis.mybatis.IsolatedOgnlAstAdmission.EnumExpressionClassification
+import com.algorist.zMyBatis.mybatis.IsolatedOgnlAstAdmission.EnumTrackingState
 
 /**
  * Reconciles contract-approved raw inputs with every `${...}` expression observed at runtime by
@@ -89,6 +91,7 @@ internal object RuntimeRawInterpolationRecorder {
         val initialCustomEnumState = DynamicOgnlSafetyAdmission.EnumRelationalContext
             .fromRequest(request)
             .initialCustomToStringTrackingState()
+        val enumOrigins = initialCustomEnumState.takeIf { it.hasEnums }?.let { EnumOrigins(it) }
 
         for ((index, rawExpression) in observedRawExpressions.withIndex()) {
             val trimmed = rawExpression.trim()
@@ -120,7 +123,7 @@ internal object RuntimeRawInterpolationRecorder {
                     ),
                 )
             }
-            if (hasUnsupportedEnumToString(trimmed, activeLocals, initialCustomEnumState)) {
+            if (enumOrigins?.hasEnumTaint(trimmed, activeLocals) == true) {
                 return Result.Failed(
                     PreparationFailure(
                         PreparationFailureKind.UNSUPPORTED_SEMANTIC,
@@ -172,6 +175,7 @@ internal object RuntimeRawInterpolationRecorder {
         val roots = StaticOgnlAstParser.extractRootIdentifiers(expression)?.toMutableSet()
             ?: return null
         for (i in activeLocals.lastIndex downTo 0) {
+            if (roots.isEmpty()) break
             val (localName, localOriginExpr) = activeLocals[i]
             if (localName in roots) {
                 roots.remove(localName)
@@ -213,19 +217,67 @@ internal object RuntimeRawInterpolationRecorder {
         return emptySet()
     }
 
-    private fun hasUnsupportedEnumToString(
-        expression: String,
-        activeLocals: List<Pair<String, String>>,
-        initialCustomEnumState: IsolatedOgnlAstAdmission.EnumTrackingState,
-    ): Boolean {
-        if (!initialCustomEnumState.hasEnums) return false
-        var state = initialCustomEnumState
-        for ((localName, localOriginExpr) in activeLocals) {
-            val localClass = IsolatedOgnlAstAdmission.classifyEnumExpression(localOriginExpr, state)
-            state = state.withBinding(localName, localClass)
+    /**
+     * One cursor per request. Retain only the active path and undo one name per popped
+     * assignment. Never share results by expression text or retain entire sets per prefix.
+     */
+    internal class EnumOrigins(
+        initial: EnumTrackingState,
+        private val classify: (String, EnumTrackingState) -> EnumExpressionClassification =
+            IsolatedOgnlAstAdmission::classifyEnumExpression,
+    ) {
+        private val enums = initial.enumIdentifiers.toMutableSet()
+        private val collections = initial.enumCollectionAliases.toMutableSet()
+        private val maps = initial.paramMapAliases.toMutableSet()
+        private val nonEnums = initial.nonEnumBindNames.toMutableSet()
+        private val state = initial.copy(
+            enumIdentifiers = enums,
+            enumCollectionAliases = collections,
+            paramMapAliases = maps,
+            nonEnumBindNames = nonEnums,
+        )
+        private val path = ArrayList<Assignment>()
+
+        fun hasEnumTaint(expression: String, origins: List<Pair<String, String>>): Boolean {
+            var shared = 0
+            while (shared < path.size && shared < origins.size && path[shared].origin == origins[shared]) {
+                shared++
+            }
+            while (path.size > shared) {
+                val previous = path.removeAt(path.lastIndex)
+                applyBinding(previous.origin.first, previous.classification, previous.nonEnum)
+            }
+            for (index in shared until origins.size) {
+                val origin = origins[index]
+                val (name, source) = origin
+                val next = classify(source, state)
+                val previous = EnumExpressionClassification(
+                    mayEvaluateToEnum = name in enums,
+                    mayBeEnumContainer = name in collections,
+                    mayEvaluateToParamMap = name in maps,
+                )
+                path.add(Assignment(origin, previous, name in nonEnums))
+                applyBinding(name, next, !next.mayEvaluateToEnum)
+            }
+            return classify(expression, state).hasAnyEnumTaint(state)
         }
-        return IsolatedOgnlAstAdmission.classifyEnumExpression(expression, state)
-            .hasAnyEnumTaint(state)
+
+        private fun applyBinding(name: String, value: EnumExpressionClassification, nonEnum: Boolean) {
+            enums.setMembership(name, value.mayEvaluateToEnum)
+            collections.setMembership(name, value.mayBeEnumContainer)
+            maps.setMembership(name, value.mayEvaluateToParamMap)
+            nonEnums.setMembership(name, nonEnum)
+        }
+
+        private fun MutableSet<String>.setMembership(name: String, present: Boolean) {
+            if (present) add(name) else remove(name)
+        }
+
+        private data class Assignment(
+            val origin: Pair<String, String>,
+            val classification: EnumExpressionClassification,
+            val nonEnum: Boolean,
+        )
     }
 
     private fun uniqueRuntimeRawId(

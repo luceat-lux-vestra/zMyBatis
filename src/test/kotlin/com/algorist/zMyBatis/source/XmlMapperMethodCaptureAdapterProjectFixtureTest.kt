@@ -458,6 +458,24 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
     }
 
+    fun testCustomMapParameterCannotBeCapturedAsAnApplicationDto() {
+        myFixture.addFileToProject(
+            "fixture/MapMapper.java",
+            """
+            package fixture;
+            class Filters extends java.util.HashMap<String, Object> {}
+            interface MapMapper {
+                Object find(Filters filters);
+            }
+            """.trimIndent(),
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        assertFailure(
+            XmlMapperMethodCaptureAdapter.capture(project, statementId("fixture.MapMapper", "find")),
+            XmlMapperMethodCaptureFailure.UNRESOLVED_PARAMETER_TYPE,
+        )
+    }
+
     fun testNonLiteralParamAliasAndUnresolvedParameterTypeFailClosed() {
         myFixture.addFileToProject(
             "fixture/AliasMapper.java",

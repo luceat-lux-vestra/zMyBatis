@@ -353,6 +353,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
             val target = materializationTarget(resolveDbDataSource(project, fixture.dataSource))
             val divergences = mutableListOf<String>()
             withOracleConnection(checkNotNull(fixture.dataSource.url)) { connection ->
+                assertUnspecifiedIntegerNull(connection, target, databaseId)
                 // Independent controls prove that pg_typeof observes literal inference,
                 // not the type of an outer cast added for result presentation.
                 val negativeControls = mapOf("42" to "integer", "11.25" to "numeric", "'text'" to "unknown")
@@ -425,6 +426,39 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
         } finally {
             fixture.dispose()
         }
+    }
+
+    private fun assertUnspecifiedIntegerNull(
+        connection: Connection,
+        target: ResolvedExecutionTarget,
+        databaseId: MyBatisDatabaseId,
+    ) {
+        val script = "<script>SELECT COALESCE(#{v,javaType=java.lang.Integer}, 'fallback')</script>"
+        val configuration = Configuration().apply { this.databaseId = databaseId.value }
+        val statement = MappedStatement.Builder(
+            configuration,
+            "fixture.StockScalarOracle.nullableInteger",
+            XMLLanguageDriver().createSqlSource(configuration, script, Map::class.java),
+            SqlCommandType.SELECT,
+        ).build()
+        val parameters = mapOf<String, Int?>("v" to null)
+        val boundSql = statement.getBoundSql(parameters)
+        val stock = connection.prepareStatement(boundSql.sql).use {
+            configuration.newParameterHandler(statement, parameters, boundSql).setParameters(it)
+            singleTextResult(it)
+        }
+        assertEquals("fallback", stock)
+        val captured = prepareBindingExecution(
+            script,
+            listOf(Triple(Int::class.javaObjectType.name, "v", InputValue.NullValue)),
+            databaseId,
+        )
+        val plan = PreparedExecutionPlanner.freeze(captured, target) as PreparedExecutionPlanResult.Ready
+        val result = NativeExecutionPlanMaterializer.materialize(
+            plan.plan,
+            DatabaseToolsSqlLexicalContextValidator(project),
+        ) as PreparedPlanSqlMaterializationResult.Ready
+        assertEquals(stock, connection.prepareStatement(result.artifact.executionSql).use(::singleTextResult))
     }
 
     private fun scalarObservation(statement: PreparedStatement): ScalarObservation =

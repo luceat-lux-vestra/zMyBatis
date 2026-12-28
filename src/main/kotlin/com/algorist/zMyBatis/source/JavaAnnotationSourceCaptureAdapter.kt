@@ -21,7 +21,6 @@ import com.intellij.psi.JavaPsiFacade
 import com.intellij.psi.PsiAnnotation
 import com.intellij.psi.PsiAnnotationMemberValue
 import com.intellij.psi.PsiArrayInitializerMemberValue
-import com.intellij.psi.PsiArrayType
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
 import com.intellij.psi.PsiCompiledElement
@@ -38,7 +37,6 @@ import com.intellij.psi.PsiParenthesizedExpression
 import com.intellij.psi.PsiPrimitiveType
 import com.intellij.psi.PsiReferenceExpression
 import com.intellij.psi.PsiType
-import com.intellij.psi.PsiWildcardType
 import com.intellij.psi.util.PsiTreeUtil
 
 sealed interface JavaAnnotationSourceCaptureResult {
@@ -279,7 +277,7 @@ object JavaAnnotationSourceCaptureAdapter {
     private fun collectParameterTypeIdentities(method: PsiMethod): List<JavaTypeIdentity>? {
         val identities = mutableListOf<JavaTypeIdentity>()
         method.parameterList.parameters.forEach { parameter ->
-            identities += parameterTypeIdentity(parameter.type) ?: return null
+            identities += parameter.type.mapperParameterTypeIdentity() ?: return null
         }
         return identities
     }
@@ -470,13 +468,6 @@ object JavaAnnotationSourceCaptureAdapter {
         return StatementAnnotationsResolution.Ready(resolved)
     }
 
-
-    private fun parameterTypeIdentity(type: PsiType): JavaTypeIdentity? {
-        if (!isResolvableType(type)) return null
-        val canonicalText = type.canonicalText.takeIf(String::isNotBlank) ?: return null
-        return JavaTypeIdentity(canonicalText)
-    }
-
     private fun captureEnumMetadata(
         type: PsiType,
         state: CaptureState,
@@ -568,14 +559,6 @@ object JavaAnnotationSourceCaptureAdapter {
                 body.findMethodsByName(name, false).any { it.parameterList.isEmpty }
             }
         }
-    }
-
-    private fun isResolvableType(type: PsiType): Boolean = when (type) {
-        is PsiPrimitiveType -> true
-        is PsiArrayType -> isResolvableType(type.componentType)
-        is PsiWildcardType -> type.bound?.let(::isResolvableType) ?: true
-        is PsiClassType -> type.resolve() != null && type.parameters.all(::isResolvableType)
-        else -> false
     }
 
     private fun resolveAnnotationStrings(

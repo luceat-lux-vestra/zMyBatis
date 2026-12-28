@@ -244,6 +244,9 @@ public final class MyBatisSandboxAgent {
     }
 
     private static Map<String, Object> mapTypedSandboxFailure(Throwable failure) {
+        if (hasCauseOfType(failure, SlotTrackingSession.OriginBudgetExceeded.class)) {
+            return failure("RAW_ORIGIN_BUDGET_EXCEEDED", null);
+        }
         if (hasDtoRawInterpolationFailure(failure)) {
             return failure("DTO_RAW_INTERPOLATION_UNSUPPORTED", null);
         }

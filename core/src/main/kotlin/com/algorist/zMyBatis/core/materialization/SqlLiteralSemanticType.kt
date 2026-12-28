@@ -1,5 +1,6 @@
 package com.algorist.zMyBatis.core.materialization
 
+import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.preparation.PreparedBinding
 
@@ -301,7 +302,7 @@ internal object SqlSemanticTypeResolver {
         UUID_TYPE to SqlLiteralSemanticType.UUID,
     )
 
-    fun resolve(binding: PreparedBinding): SqlLiteralSemanticType? {
+    fun resolve(dialect: SqlDialect, binding: PreparedBinding): SqlLiteralSemanticType? {
         val metadata = binding.metadata
         val declaredJdbc = metadata.jdbcTypeIdentity
         val effectiveJdbc = metadata.effectiveJdbcTypeIdentity
@@ -311,12 +312,19 @@ internal object SqlSemanticTypeResolver {
         }
         if (binding.value == InputValue.NullValue) {
             val explicitJdbc = declaredJdbc ?: effectiveJdbc?.takeIf { it != JDBC_OTHER }
-            return resolveNull(
+            val semantic = resolveNull(
                 explicitJdbc = explicitJdbc,
                 mappingJavaType = metadata.mappingJavaTypeIdentity,
                 declaredJavaType = metadata.declaredJavaTypeIdentity?.value,
                 handler = metadata.typeHandlerIdentity,
-            )
+            ) ?: return null
+            // pgjdbc sends the default OTHER null with an unspecified OID. Let the SQL
+            // context infer its type, even if the mapper declares a concrete Java class.
+            return if (dialect == SqlDialect.POSTGRESQL && declaredJdbc == null && effectiveJdbc == JDBC_OTHER) {
+                SqlLiteralSemanticType.UNTYPED_NULL
+            } else {
+                semantic
+            }
         }
         // Non-null values cannot spontaneously acquire an effectiveJdbcType different from jdbcType.
         if (declaredJdbc == null && effectiveJdbc != null) {

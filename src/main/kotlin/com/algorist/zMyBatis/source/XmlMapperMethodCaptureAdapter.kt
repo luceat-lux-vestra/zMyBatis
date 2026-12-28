@@ -2,7 +2,6 @@ package com.algorist.zMyBatis.source
 
 import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
-import com.algorist.zMyBatis.core.source.JavaTypeIdentity
 import com.algorist.zMyBatis.core.source.SourceSnapshot
 import com.algorist.zMyBatis.core.source.XmlMapperMethodCapture
 import com.algorist.zMyBatis.core.source.XmlStatementId
@@ -13,7 +12,6 @@ import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.JavaPsiFacade
-import com.intellij.psi.PsiArrayType
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
 import com.intellij.psi.PsiEnumConstant
@@ -21,9 +19,7 @@ import com.intellij.psi.PsiJavaFile
 import com.intellij.psi.PsiLiteralExpression
 import com.intellij.psi.PsiMethod
 import com.intellij.psi.PsiModifier
-import com.intellij.psi.PsiPrimitiveType
 import com.intellij.psi.PsiType
-import com.intellij.psi.PsiWildcardType
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.search.GlobalSearchScope
 
@@ -388,7 +384,7 @@ object XmlMapperMethodCaptureAdapter {
             if (isSpecialParameter(parameter.type)) {
                 return CommittedParametersOutcome.Failed(XmlMapperMethodCaptureFailure.UNSUPPORTED_SPECIAL_PARAMETER)
             }
-            val typeIdentity = parameterTypeIdentity(parameter.type)
+            val typeIdentity = parameter.type.mapperParameterTypeIdentity()
                 ?: return CommittedParametersOutcome.Failed(XmlMapperMethodCaptureFailure.UNRESOLVED_PARAMETER_TYPE)
             val paramAlias = extractExplicitParamAlias(parameter) {
                 return CommittedParametersOutcome.Failed(XmlMapperMethodCaptureFailure.UNRESOLVED_PARAM_ALIAS)
@@ -465,11 +461,6 @@ object XmlMapperMethodCaptureAdapter {
         }
     }
 
-    private fun parameterTypeIdentity(type: PsiType): JavaTypeIdentity? {
-        if (!isResolvableType(type)) return null
-        return type.canonicalText.takeIf(String::isNotBlank)?.let(::JavaTypeIdentity)
-    }
-
     private fun captureEnumMetadata(
         type: PsiType,
         mapperVirtualFile: VirtualFile,
@@ -534,14 +525,6 @@ object XmlMapperMethodCaptureAdapter {
             val additionalSnapshots: List<SourceSnapshot>,
         ) : EnumCaptureResult
         data class Failed(val failure: XmlMapperMethodCaptureFailure) : EnumCaptureResult
-    }
-
-    private fun isResolvableType(type: PsiType): Boolean = when (type) {
-        is PsiPrimitiveType -> true
-        is PsiArrayType -> isResolvableType(type.componentType)
-        is PsiWildcardType -> type.bound?.let(::isResolvableType) ?: true
-        is PsiClassType -> type.resolve() != null && type.parameters.all(::isResolvableType)
-        else -> false
     }
 
     private fun failed(failure: XmlMapperMethodCaptureFailure): XmlMapperMethodCaptureResult =

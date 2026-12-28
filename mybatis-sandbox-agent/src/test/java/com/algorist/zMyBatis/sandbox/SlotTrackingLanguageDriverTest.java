@@ -530,6 +530,42 @@ public class SlotTrackingLanguageDriverTest {
     }
 
     @Test
+    public void rawOriginBudgetChecksBeforeCopyAndResetsWithTheTracker() {
+        SlotTrackingSession.SlotTracker tracker = new SlotTrackingSession(
+            SlotSentinelAllocator.allocate(List.of("SELECT 1"), null)
+        ).newTracker();
+        tracker.recordRawExpression("1");
+        for (int i = 0; i < 511; i++) {
+            tracker.recordLocal("x", "1");
+        }
+        // 1 + 1025 * 1023 = 2^20, including each observation itself.
+        for (int i = 0; i < 1025; i++) {
+            tracker.recordRawExpression("x");
+        }
+        org.junit.Assert.assertThrows(SlotTrackingSession.OriginBudgetExceeded.class, () -> tracker.recordRawExpression("x"));
+        assertEquals(1026, tracker.observedRawExpressions().size());
+        assertEquals(1026, tracker.observedRawOriginsCopy().size());
+        tracker.reset();
+        tracker.recordLocal("x", "outer");
+        tracker.pushScope();
+        tracker.recordLocal("x", "inner");
+        tracker.recordRawExpression("x");
+        tracker.popScope();
+        tracker.recordRawExpression("x");
+        assertEquals(List.of(List.of("x", "outer", "x", "inner"), List.of("x", "outer")), tracker.observedRawOriginsCopy());
+    }
+
+    @Test
+    public void growingRawOriginHistoriesFailWithATypedBudgetBeforeUnboundedCopying() throws Exception {
+        String pair = "<bind name='x' value='1'/>${1}";
+        Map<String, Object> result = invokeSandboxScript(
+            "<script>SELECT " + pair.repeat(4096) + "</script>", "MULTI", Map.of(), null
+        );
+        assertEquals("FAILED", result.get("status"));
+        assertEquals("RAW_ORIGIN_BUDGET_EXCEEDED", result.get("failureStage"));
+    }
+
+    @Test
     public void repeatedScalarValueInterpolationDoesNotAccumulateDuplicateOriginsAndForeachEvaluatesCollectionOnce() throws Exception {
         // 1. Repeated ${value} on a single scalar parameter must keep O(1) origin entries instead of O(n^2) copies
         String repeatedRawXml = """

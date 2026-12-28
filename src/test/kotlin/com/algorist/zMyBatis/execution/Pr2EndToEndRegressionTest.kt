@@ -165,7 +165,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             Triple(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL,
                 "SELECT id FROM orders WHERE status = CAST(E'OPEN' AS varchar) AND balance = balance-CAST('-5' AS numeric) AND owner_id = CAST('$ownerId' AS uuid)"),
             Triple(ConventionalMyBatisDatabaseIds.MYSQL, SqlDialect.MYSQL,
-                "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-(-5) AND owner_id = '$ownerId'"),
+                "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-CAST('-5' AS DECIMAL(1, 0)) AND owner_id = '$ownerId'"),
             Triple(ConventionalMyBatisDatabaseIds.ORACLE, SqlDialect.ORACLE,
                 "SELECT id FROM orders WHERE status = CAST('OPEN' AS VARCHAR2(4000)) AND balance = balance-(-5) AND owner_id = '$ownerId'"),
             Triple(ConventionalMyBatisDatabaseIds.MSSQL, SqlDialect.MSSQL,
@@ -191,6 +191,25 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 normalize((materialized as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql),
             )
         }
+    }
+
+    fun testDefaultOtherNullPreservesPostgresCoalesceContext() {
+        val pg = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val source = xmlSource(
+            body = """<select id="find">SELECT COALESCE(#{v,javaType=java.lang.Integer}, 'fallback')</select>""",
+            parameters = listOf(parameter(0, "v", Int::class.javaObjectType.name, "v")),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val env = environment(contract, listOf(contract.requirements.single().id to InputValue.NullValue))
+        val prepared = prepareXml(source, contract, env, pg.effectiveDatabaseId)
+        val metadata = prepared.orderedBindings.single().metadata
+        assertNull(metadata.jdbcTypeIdentity)
+        assertEquals("OTHER", metadata.effectiveJdbcTypeIdentity)
+        val result = NativeExecutionPlanMaterializer.materialize(
+            freeze(prepared, pg),
+            DatabaseToolsSqlLexicalContextValidator(project),
+        ) as PreparedPlanSqlMaterializationResult.Ready
+        assertEquals("SELECT COALESCE(NULL, 'fallback')", normalize(result.artifact.executionSql))
     }
 
     fun testPostgreSql630RegressionsAndNonExecutableBindRejectionEndToEnd() {
@@ -343,7 +362,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         )
         val indexedEnv = environment(indexedContract, listOf(indexedContract.requirements.single().id to indexedInput))
         val indexedPrepared = prepareXml(indexedNestedSource, indexedContract, indexedEnv, pgTarget.effectiveDatabaseId)
-        assertEquals("SELECT 1 WHERE 1 = 1 AND 2 = 2", normalize(indexedPrepared.sqlWithPlaceholders))
+        assertEquals(BOTH_MAP_PREDICATES, normalize(indexedPrepared.sqlWithPlaceholders))
 
         // Genuine java.util.Map retains standard OGNL MapPropertyAccessor pseudo-properties
         val mapSource = xmlSource(
@@ -360,7 +379,66 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val mapInput = InputValue.MapValue(mapOf("a" to InputValue.IntegerValue(BigInteger.ONE)))
         val mapEnv = environment(mapContract, listOf(mapContract.requirements.single().id to mapInput))
         val mapPrepared = prepareXml(mapSource, mapContract, mapEnv, pgTarget.effectiveDatabaseId)
-        assertEquals("SELECT 1 WHERE 1 = 1 AND 2 = 2", normalize(mapPrepared.sqlWithPlaceholders))
+        assertEquals(BOTH_MAP_PREDICATES, normalize(mapPrepared.sqlWithPlaceholders))
+    }
+
+    fun testGrowingRawOriginsFailAsUnsupportedBeforeMaterialization() {
+        val pair = """<bind name="x" value="1"/>${raw("1")}"""
+        val source = xmlSource(
+            body = """<select id="find">SELECT ${pair.repeat(1100)}</select>""",
+            parameters = emptyList(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val env = environment(contract, emptyList())
+        val request = MyBatisPreparationRequest.create(source, contract, env, null) as PreparationRequestResult.Ready
+        val result = XmlMapperPreparationEngine.prepare(request.request) as PreparationResult.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, result.failure.kind)
+        assertEquals("mybatis-raw-origin-budget-exceeded", result.failure.code)
+    }
+
+    fun testConcreteMapSizeUsesEntryCountEvenWhenSizeIsAKey() {
+        val pg = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        for (mapType in listOf("HashMap", "LinkedHashMap")) {
+            val source = xmlSource(
+                body = """
+                    <select id="find">
+                        SELECT 1
+                        <if test="filters.size > 0">WHERE 1 = 1</if>
+                        <if test="filters['size'] == 0">AND 2 = 2</if>
+                    </select>
+                """.trimIndent(),
+                parameters = listOf(parameter(0, PARAM_FILTERS, "java.util.$mapType<java.lang.String, java.lang.Object>", PARAM_FILTERS)),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val input = InputValue.MapValue(mapOf("size" to InputValue.IntegerValue(BigInteger.ZERO)))
+            val env = environment(contract, listOf(contract.requirements.single().id to input))
+            val result = prepareXml(source, contract, env, pg.effectiveDatabaseId)
+            assertEquals(BOTH_MAP_PREDICATES, normalize(result.sqlWithPlaceholders))
+        }
+    }
+
+    fun testParamMapSizeIsNumericButIndexedSizeStillTracksEnum() {
+        val parameter = JavaMethodParameterMetadata(
+            index = 0,
+            sourceName = "size",
+            typeIdentity = JavaTypeIdentity(TYPE_STATUS_ENUM),
+            myBatisParamAlias = "size",
+            enumMetadata = JavaEnumMetadata(listOf(ENUM_ZEBRA, ENUM_ALPHA), overridesToString = false),
+        )
+        fun prepare(test: String): PreparationResult {
+            val source = xmlSource(
+                body = """<select id="find">SELECT 1 <if test="$test">WHERE 1 = 1</if></select>""",
+                parameters = listOf(parameter),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val env = environment(contract, listOf(contract.requirements.single().id to InputValue.Text(ENUM_ALPHA)))
+            val request = MyBatisPreparationRequest.create(source, contract, env, null) as PreparationRequestResult.Ready
+            return XmlMapperPreparationEngine.prepare(request.request)
+        }
+        val count = prepare("_parameter.size > 0") as PreparationResult.Success
+        assertEquals("SELECT 1 WHERE 1 = 1", normalize(count.execution.sqlWithPlaceholders))
+        val indexed = prepare("_parameter['size'] > 0") as PreparationResult.Failed
+        assertEquals(CODE_ENUM_RELATIONAL, indexed.failure.code)
     }
 
     fun testDtoRawInterpolationFailsClosedWhileScalarDtoFieldAndGenuineMapRawRemainSupported() {
@@ -1424,6 +1502,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         private const val PARAM_QUERY = "query"
         private const val PARAM_STATUS = "status"
         private const val PARAM_LIMIT = "limit"
+        private const val BOTH_MAP_PREDICATES = "SELECT 1 WHERE 1 = 1 AND 2 = 2"
         private const val PARAM_FILTERS = "filters"
         private const val PARAM_RIGHT = "right"
         private const val PARAM_COLUMN = "column"

@@ -309,6 +309,8 @@ internal object IsolatedMyBatisSandbox {
         "ROOT_RESOURCE_MISMATCH" to (PreparationFailureKind.PREPARATION_INVARIANT to ROOT_RESOURCE_MISMATCH),
         "STATEMENT_KIND_MISMATCH" to (PreparationFailureKind.PREPARATION_INVARIANT to STATEMENT_KIND_MISMATCH),
         "EMPTY_SQL" to (PreparationFailureKind.PREPARATION_INVARIANT to EMPTY_SQL),
+        "RAW_ORIGIN_BUDGET_EXCEEDED" to
+            (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-raw-origin-budget-exceeded"),
         "DTO_RAW_INTERPOLATION_UNSUPPORTED" to
             (PreparationFailureKind.UNSUPPORTED_SEMANTIC to DTO_RAW_INTERPOLATION_UNSUPPORTED),
         "DTO_FOREACH_ITERATION_UNSUPPORTED" to

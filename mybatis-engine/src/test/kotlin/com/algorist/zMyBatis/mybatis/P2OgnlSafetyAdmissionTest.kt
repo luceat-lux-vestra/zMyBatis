@@ -8,6 +8,33 @@ import org.junit.Test
 
 class P2OgnlSafetyAdmissionTest {
     @Test
+    fun rawEnumTrackingReusesPrefixesAndRestoresShadowedAliases() {
+        val enumName = "status"
+        val sibling = "other"
+        val initial = IsolatedOgnlAstAdmission.EnumTrackingState(enumIdentifiers = setOf(enumName))
+        var calls = 0
+        val tracker = RuntimeRawInterpolationRecorder.EnumOrigins(initial) { expression, state ->
+            calls++
+            IsolatedOgnlAstAdmission.classifyEnumExpression(expression, state)
+        }
+        val assignments = mutableListOf<Pair<String, String>>()
+        val count = 512
+        repeat(count) {
+            assignments += "x" to "'a'"
+            assertTrue(!tracker.hasEnumTaint("1", assignments.toList()))
+        }
+        assertEquals(2 * count, calls)
+        val active = assignments + ("x" to enumName)
+        assertTrue(tracker.hasEnumTaint("x", active))
+        assertTrue(!tracker.hasEnumTaint("x", active + ("x" to "'a'")))
+        assertTrue(tracker.hasEnumTaint("x", active))
+        assertTrue(!tracker.hasEnumTaint("x", assignments))
+        assertTrue(tracker.hasEnumTaint("x", assignments + (sibling to enumName) + ("x" to sibling)))
+        assertTrue(!tracker.hasEnumTaint("x", assignments + (sibling to "'a'") + ("x" to sibling)))
+        assertEquals(setOf(enumName), initial.enumIdentifiers)
+    }
+
+    @Test
     fun standardPropertyExpressionsRemainStockOwned() {
         val script = """
             <script>

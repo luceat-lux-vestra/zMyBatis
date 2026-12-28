@@ -13,6 +13,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal object SqlTemporalLiteralRenderer {
+    // PostgreSQL uses Julian day zero through the last microsecond of 294276 AD.
+    private val postgresStart = LocalDateTime.of(-4713, 11, 24, 0, 0)
+    private val postgresEnd = LocalDateTime.of(294277, 1, 1, 0, 0)
+    private val postgresDate = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
+    private val oracleOffsets = ZoneOffset.of("-12:59").totalSeconds..ZoneOffset.ofHours(14).totalSeconds
     private const val MSSQL_MIN_YEAR = 1
     private const val MSSQL_MAX_YEAR = 9999
     private const val MYSQL_MIN_YEAR = 1000
@@ -62,10 +67,9 @@ internal object SqlTemporalLiteralRenderer {
         val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(value.toLocalDate())
         return when (dialect) {
             SqlDialect.H2 -> timestampLiteral(datePart, formatLocalTime(value.toLocalTime()))
-            SqlDialect.POSTGRESQL, SqlDialect.MYSQL -> {
-                if (value.nano % NANOS_PER_MICROSECOND != 0 ||
-                    (dialect == SqlDialect.MYSQL && !isSupportedMysqlYear(value.year))
-                ) {
+            SqlDialect.POSTGRESQL -> renderPostgresTimestamp(value, zoned = false)
+            SqlDialect.MYSQL -> {
+                if (value.nano % NANOS_PER_MICROSECOND != 0 || !isSupportedMysqlYear(value.year)) {
                     return RenderResult.ValueUnsupported
                 }
                 timestampLiteral(datePart, formatLocalTime(value.toLocalTime()))
@@ -101,10 +105,7 @@ internal object SqlTemporalLiteralRenderer {
             return RenderResult.ValueUnsupported
         }
         return when (dialect) {
-            SqlDialect.POSTGRESQL -> {
-                if (value.nano % NANOS_PER_MICROSECOND != 0) return RenderResult.ValueUnsupported
-                RenderResult.Ready("TIMESTAMPTZ '${DateTimeFormatter.ISO_INSTANT.format(value)}'")
-            }
+            SqlDialect.POSTGRESQL -> renderPostgresTimestamp(utc.toLocalDateTime(), zoned = true)
             SqlDialect.ORACLE -> {
                 if (!isSupportedOracleYear(utc.year)) return RenderResult.ValueUnsupported
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
@@ -135,19 +136,16 @@ internal object SqlTemporalLiteralRenderer {
         val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(value.toLocalDate())
         val timePart = formatLocalTime(value.toLocalTime())
         return when (dialect) {
-            SqlDialect.POSTGRESQL -> {
-                if (value.nano % NANOS_PER_MICROSECOND != 0) return RenderResult.ValueUnsupported
-                val offsetText = formatNumericOffset(value.offset, allowSeconds = true)
-                    ?: return RenderResult.ValueUnsupported
-                RenderResult.Ready("TIMESTAMPTZ '${datePart}T$timePart$offsetText'")
-            }
+            SqlDialect.POSTGRESQL -> renderPostgresOffset(value, datePart, timePart)
             SqlDialect.ORACLE -> {
                 val utcYear = try {
                     value.withOffsetSameInstant(ZoneOffset.UTC).year
                 } catch (_: DateTimeException) {
                     return RenderResult.ValueUnsupported
                 }
-                if (!isSupportedOracleYear(value.year) || !isSupportedOracleYear(utcYear)) {
+                if (value.offset.totalSeconds !in oracleOffsets ||
+                    !isSupportedOracleYear(value.year) || !isSupportedOracleYear(utcYear)
+                ) {
                     return RenderResult.ValueUnsupported
                 }
                 val offsetText = formatNumericOffset(value.offset, allowSeconds = false)
@@ -162,6 +160,30 @@ internal object SqlTemporalLiteralRenderer {
             }
             SqlDialect.MYSQL, SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
+    }
+
+    private fun renderPostgresOffset(value: OffsetDateTime, date: String, time: String): RenderResult {
+        // Normalize extended years and offsets beyond PostgreSQL's 15:59:59 displacement
+        // to UTC. A local date outside the timestamp range can still represent a valid instant.
+        if (value.year !in 1..9999 || kotlin.math.abs(value.offset.totalSeconds) >= 16 * 3600) {
+            return renderInstant(SqlDialect.POSTGRESQL, value.toInstant())
+        }
+        if (value.nano % NANOS_PER_MICROSECOND != 0) return RenderResult.ValueUnsupported
+        val offset = formatNumericOffset(value.offset, allowSeconds = true) ?: return RenderResult.ValueUnsupported
+        return RenderResult.Ready("TIMESTAMPTZ '${date}T$time$offset'")
+    }
+
+    private fun renderPostgresTimestamp(value: LocalDateTime, zoned: Boolean): RenderResult {
+        if (value < postgresStart || value >= postgresEnd || value.nano % NANOS_PER_MICROSECOND != 0) {
+            return RenderResult.ValueUnsupported
+        }
+        val date = postgresDate.format(value).removePrefix("+")
+        val era = if (value.year <= 0) " BC" else ""
+        if (zoned) {
+            val time = DateTimeFormatter.ISO_INSTANT.format(value.toInstant(ZoneOffset.UTC)).substringAfter('T')
+            return RenderResult.Ready("TIMESTAMPTZ '${date}T$time$era'")
+        }
+        return timestampLiteral(date, formatLocalTime(value.toLocalTime()) + era)
     }
 
     private fun renderMssqlOffsetDateTime(value: OffsetDateTime, datePart: String, timePart: String): RenderResult {

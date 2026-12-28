@@ -173,20 +173,28 @@ final class SlotTrackingSession {
         return value;
     }
 
+    static final class OriginBudgetExceeded extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
     static final class SlotTracker {
+        // Bound the entire preparation, including empty observations. Each assignment
+        // retains two string references and becomes one Pair in the engine.
+        static final int MAX_ORIGIN_ENTRIES = 1 << 20;
+        private int remainingOriginEntries = MAX_ORIGIN_ENTRIES;
         private final SlotSentinelAllocator.SlotSentinels sentinels;
         private int nextSlot = 0;
         private boolean sentinelCollision = false;
         private final List<String> observedRawExpressions = new ArrayList<>();
         private final List<List<String>> observedRawOrigins = new ArrayList<>();
-        private final Deque<List<String>> scopeStack = new ArrayDeque<>();
+        private final List<String> activeOrigins = new ArrayList<>();
+        private final Deque<Integer> scopeStarts = new ArrayDeque<>();
         private final Set<Object> dtoFreeContainers =
             Collections.newSetFromMap(new IdentityHashMap<>());
         private int dtoContainerWalks = 0;
 
         SlotTracker(SlotSentinelAllocator.SlotSentinels sentinels) {
             this.sentinels = sentinels;
-            this.scopeStack.push(new ArrayList<>());
         }
 
         void reset() {
@@ -194,8 +202,9 @@ final class SlotTrackingSession {
             this.sentinelCollision = false;
             this.observedRawExpressions.clear();
             this.observedRawOrigins.clear();
-            this.scopeStack.clear();
-            this.scopeStack.push(new ArrayList<>());
+            this.activeOrigins.clear();
+            this.scopeStarts.clear();
+            this.remainingOriginEntries = MAX_ORIGIN_ENTRIES;
             this.dtoFreeContainers.clear();
             this.dtoContainerWalks = 0;
         }
@@ -217,13 +226,12 @@ final class SlotTrackingSession {
         }
 
         void pushScope() {
-            List<String> current = scopeStack.peek();
-            scopeStack.push(current == null ? new ArrayList<>() : new ArrayList<>(current));
+            scopeStarts.push(activeOrigins.size());
         }
 
         void popScope() {
-            if (scopeStack.size() > 1) {
-                scopeStack.pop();
+            if (!scopeStarts.isEmpty()) {
+                activeOrigins.subList(scopeStarts.pop(), activeOrigins.size()).clear();
             }
         }
 
@@ -231,23 +239,19 @@ final class SlotTrackingSession {
             if (name == null || name.isEmpty()) {
                 return;
             }
-            List<String> current = scopeStack.peek();
-            if (current != null) {
-                String normalized = expression == null ? "" : expression;
-                // Deduplicate only invariant synthetic scalar assignments (e.g. repeated
-                // `value -> _parameter` for a single scalar parameter), where no intervening
-                // <bind> or <foreach> local can alter the resolved origin chain.
-                if ("value".equals(name) && "_parameter".equals(normalized)) {
-                    int size = current.size();
-                    if (size >= 2
-                            && "value".equals(current.get(size - 2))
-                            && "_parameter".equals(current.get(size - 1))) {
-                        return;
-                    }
-                }
-                current.add(name);
-                current.add(normalized);
+            String normalized = expression == null ? "" : expression;
+            int size = activeOrigins.size();
+            // Only consecutive invariant synthetic scalar assignments share an origin.
+            if ("value".equals(name) && "_parameter".equals(normalized) && size >= 2
+                    && "value".equals(activeOrigins.get(size - 2))
+                    && "_parameter".equals(activeOrigins.get(size - 1))) {
+                return;
             }
+            if (size > MAX_ORIGIN_ENTRIES - 2) {
+                throw new OriginBudgetExceeded();
+            }
+            activeOrigins.add(name);
+            activeOrigins.add(normalized);
         }
 
         String allocateSentinel() {
@@ -260,9 +264,13 @@ final class SlotTrackingSession {
         }
 
         void recordRawExpression(String expression) {
+            int cost = activeOrigins.size() + 1;
+            if (cost > remainingOriginEntries) {
+                throw new OriginBudgetExceeded();
+            }
+            remainingOriginEntries -= cost;
             observedRawExpressions.add(expression == null ? "" : expression);
-            List<String> current = scopeStack.peek();
-            observedRawOrigins.add(current == null ? new ArrayList<>() : new ArrayList<>(current));
+            observedRawOrigins.add(List.copyOf(activeOrigins));
         }
 
         void checkForSentinelCollision(String text) {
@@ -284,11 +292,7 @@ final class SlotTrackingSession {
         }
 
         List<List<String>> observedRawOriginsCopy() {
-            List<List<String>> copy = new ArrayList<>(observedRawOrigins.size());
-            for (List<String> entry : observedRawOrigins) {
-                copy.add(new ArrayList<>(entry));
-            }
-            return copy;
+            return List.copyOf(observedRawOrigins);
         }
     }
 
