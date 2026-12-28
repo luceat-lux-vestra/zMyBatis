@@ -200,8 +200,9 @@ markers adjacent to keywords on either side. Generated foreach indexes retain a 
 approval record even when the index shadows the collection name. The item retains its caller
 origin across that shadowing and wins when the item and index names coincide. Unapproved map
 keys remain rejected even in the index position. `SlotTrackingLanguageDriverTest` also checks
-that a sequential list passed directly to the driver retains its collection origin without
-indexed reads. Sandbox input lists are normally copied into an ArrayList.
+that sequential and random-access lists yield identical origins without indexed reads.
+A Map.Entry inside either list retains its collection origin even when its key equals its
+position. Other elements use the generated ordinal observed during MyBatis iteration.
 The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
 confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
 numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving

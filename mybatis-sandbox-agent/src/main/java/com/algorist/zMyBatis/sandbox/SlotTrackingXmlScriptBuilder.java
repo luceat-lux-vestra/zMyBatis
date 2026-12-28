@@ -7,9 +7,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.RandomAccess;
 import java.util.Set;
 import org.apache.ibatis.builder.ParameterMappingTokenHandler;
 import org.apache.ibatis.parsing.GenericTokenParser;
@@ -239,13 +239,19 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             if (collectionValue instanceof SandboxDtoMap) {
                 throw new SandboxDtoMap.DtoForEachIterationUnsupportedException();
             }
+            // MyBatis binds the item last, so only a distinct index remains visible to the body.
+            String trackedIndex = index != null && !index.isEmpty() && !index.equals(item) ? index : null;
+            // Observe only the delegate's private binding. The mapper still sees its original collection.
+            Object delegateCollection = trackedIndex != null && collectionValue instanceof Iterable<?> values
+                ? new IndexTrackingIterable(values)
+                : collectionValue;
             String syntheticKey = allocateUniqueSyntheticKey(bindings);
-            bindings.put(syntheticKey, collectionValue);
+            bindings.put(syntheticKey, delegateCollection);
             try {
                 ForEachSqlNode delegate = new ForEachSqlNode(
                     configuration,
                     new SlotTrackingForEachIterationNode(
-                        contents, collectionExpression, item, index, tracker, collectionValue
+                        contents, collectionExpression, item, trackedIndex, tracker, delegateCollection
                     ),
                     syntheticKey,
                     nullable,
@@ -257,7 +263,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                 );
                 return delegate.apply(context);
             } finally {
-                if (bindings.get(syntheticKey) == collectionValue) {
+                if (bindings.get(syntheticKey) == delegateCollection) {
                     bindings.remove(syntheticKey);
                 }
             }
@@ -280,6 +286,35 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             }
             Object parameter = bindings.get(DynamicContext.PARAMETER_OBJECT_KEY);
             return parameter instanceof Map<?, ?> parameterMap && parameterMap.containsKey(candidate);
+        }
+    }
+
+    // ForEachSqlNode inspects each element immediately before applying its body. Observe
+    // that same element, including Map.Entry values whose key happens to equal the ordinal.
+    private static final class IndexTrackingIterable implements Iterable<Object> {
+        private final Iterable<?> source;
+        private boolean positional;
+
+        IndexTrackingIterable(Iterable<?> source) {
+            this.source = source;
+        }
+
+        @Override
+        public Iterator<Object> iterator() {
+            Iterator<?> delegate = source.iterator();
+            return new Iterator<>() {
+                @Override
+                public boolean hasNext() {
+                    return delegate.hasNext();
+                }
+
+                @Override
+                public Object next() {
+                    Object element = delegate.next();
+                    positional = !(element instanceof Map.Entry<?, ?>);
+                    return element;
+                }
+            };
         }
     }
 
@@ -307,13 +342,8 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             this.collection = collection;
         }
 
-        // Stock MyBatis uses the entry key even when a Map.Entry occurs inside a list.
-        // Only a proven positional index has a constant origin. Inspect the already
-        // evaluated collection without re-running OGNL or consuming another iterator.
         private String indexOrigin(int ordinal) {
-            // Sequential lists retain collection provenance without a second traversal.
-            if (collection instanceof List<?> list && list instanceof RandomAccess
-                    && !(list.get(ordinal) instanceof Map.Entry<?, ?>)) {
+            if (collection instanceof IndexTrackingIterable observed && observed.positional) {
                 return Integer.toString(ordinal);
             }
             if (collection.getClass().isArray() && !(Array.get(collection, ordinal) instanceof Map.Entry<?, ?>)) {
@@ -328,9 +358,8 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             try {
                 // The collection was evaluated outside this iteration. Origins are resolved
                 // backwards, so record the item before a generated index can shadow its root.
-                // Stock MyBatis binds the item last, so it wins if both names coincide.
                 tracker.recordLocal(item, collectionExpression);
-                if (index != null && !index.isEmpty() && !index.equals(item)) {
+                if (index != null) {
                     tracker.recordLocal(index, indexOrigin(position));
                     position++;
                 }

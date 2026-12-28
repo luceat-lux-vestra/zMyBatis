@@ -517,14 +517,22 @@ public class SlotTrackingLanguageDriverTest {
 
     @Test
     public void sequentialForeachUsesStockIterationWithoutIndexedReads() {
-        List<Integer> rows = new LinkedList<>(List.of(10, 20)) {
+        List<Object> elements = List.of(10, Map.entry(1, 20), 30);
+        List<Object> sequential = new LinkedList<>(elements) {
             private static final long serialVersionUID = 1L;
 
             @Override
-            public Integer get(int index) {
+            public Object get(int index) {
                 throw new AssertionError("Sequential lists must not be indexed during foreach");
             }
         };
+        // The middle key equals its ordinal, so the rendered SQL alone cannot distinguish it.
+        List<List<String>> expected = List.of(List.of("idx", "0"), List.of("idx", "rows"), List.of("idx", "2"));
+        assertEquals(expected, directIndexOrigins(new ArrayList<>(elements)));
+        assertEquals(expected, directIndexOrigins(sequential));
+    }
+
+    private static List<List<String>> directIndexOrigins(List<?> rows) {
         String script = """
             <script>SELECT <foreach collection="rows" index="idx" separator=",">${idx}</foreach></script>
             """.strip();
@@ -536,7 +544,7 @@ public class SlotTrackingLanguageDriverTest {
         SlotTrackingSession.ExtractionResult result = session.extract(sql.getSql(), sql.getParameterMappings().size());
         assertTrue(result.success());
         assertEquals(stockScriptBoundSql(script, params).getSql(), result.sql());
-        assertEquals(List.of(List.of("idx", "rows"), List.of("idx", "rows")), result.observedRawOrigins());
+        return result.observedRawOrigins();
     }
 
     @Test
