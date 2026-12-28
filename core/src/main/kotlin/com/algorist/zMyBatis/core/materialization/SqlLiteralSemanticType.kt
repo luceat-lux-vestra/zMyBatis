@@ -49,14 +49,14 @@ internal object SqlSemanticTypeResolver {
     private const val JDBC_BOOLEAN = "BOOLEAN"
     private const val JDBC_BIT = "BIT"
     private const val JDBC_VARCHAR = "VARCHAR"
-    private const val JDBC_CHAR = "CHAR"
+    const val JDBC_CHAR = "CHAR"
     private const val JDBC_NVARCHAR = "NVARCHAR"
     private const val JDBC_NCHAR = "NCHAR"
     private const val JDBC_LONGVARCHAR = "LONGVARCHAR"
     private const val JDBC_VARBINARY = "VARBINARY"
     private const val JDBC_BINARY = "BINARY"
     private const val JDBC_LONGVARBINARY = "LONGVARBINARY"
-    private const val JDBC_BLOB = "BLOB"
+    const val JDBC_BLOB = "BLOB"
     private const val JDBC_DATE = "DATE"
     private const val JDBC_TIME = "TIME"
     private const val JDBC_TIMESTAMP = "TIMESTAMP"
@@ -318,10 +318,8 @@ internal object SqlSemanticTypeResolver {
                 declaredJavaType = metadata.declaredJavaTypeIdentity?.value,
                 handler = metadata.typeHandlerIdentity,
             ) ?: return null
-            // pgjdbc sends the default OTHER null with an unspecified OID. Let the SQL
-            // context infer its type, even if the mapper declares a concrete Java class.
-            return if (dialect == SqlDialect.POSTGRESQL && declaredJdbc == null && effectiveJdbc == JDBC_OTHER) {
-                SqlLiteralSemanticType.UNTYPED_NULL
+            return if (dialect == SqlDialect.POSTGRESQL) {
+                postgresNullType(declaredJdbc ?: effectiveJdbc, semantic)
             } else {
                 semantic
             }
@@ -403,6 +401,15 @@ internal object SqlSemanticTypeResolver {
         if (declaredJdbc != null && declaredJdbc !in rule.allowedJdbc) return null
         return rule.semanticType
     }
+
+    // pgjdbc rejects national character nulls and leaves these temporal types
+    // and MyBatis's default OTHER null unspecified for server-side inference.
+    private fun postgresNullType(jdbc: String?, semantic: SqlLiteralSemanticType): SqlLiteralSemanticType? =
+        when (jdbc) {
+            JDBC_NCHAR, JDBC_NVARCHAR -> null
+            JDBC_TIME, JDBC_TIMESTAMP, JDBC_TIMESTAMP_WITH_TIMEZONE, JDBC_OTHER -> SqlLiteralSemanticType.UNTYPED_NULL
+            else -> semantic
+        }
 
     private fun resolveNull(
         explicitJdbc: String?,

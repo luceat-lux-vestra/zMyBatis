@@ -515,6 +515,26 @@ public class SlotTrackingLanguageDriverTest {
     }
 
     @Test
+    public void positionalOriginsNeverReplaceNumericMapKeysOrEntryKeys() throws Exception {
+        assertIndexOrigin(new int[] {7}, "0");
+        assertIndexOrigin(List.of(7), "0");
+        assertIndexOrigin(Map.of(0, 7), "rows");
+        assertIndexOrigin(List.of(Map.entry(0, 7)), "rows");
+    }
+
+    private static void assertIndexOrigin(Object rows, String expectedOrigin) throws Exception {
+        String script = """
+            <script>SELECT <foreach collection="rows" index="idx" item="v" separator=",">${idx}</foreach></script>
+            """.strip();
+        Map<String, Object> params = Map.of("rows", rows);
+        Map<String, Object> result = invokeSandboxScript(script, "MULTI", params, null);
+        assertEquals("READY", result.get("status"));
+        assertEquals(stockScriptBoundSql(script, params).getSql(), result.get("sql"));
+        assertEquals(List.of("idx"), result.get("observedRawExpressions"));
+        assertEquals(List.of(List.of("idx", expectedOrigin, "v", "rows")), result.get("observedRawOrigins"));
+    }
+
+    @Test
     public void syntheticScalarValueReassignmentIsTrackedBeforeRawOriginCapture() throws Exception {
         String mapperXml = """
             <?xml version="1.0" encoding="UTF-8"?>

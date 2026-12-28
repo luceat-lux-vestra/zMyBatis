@@ -186,7 +186,7 @@ class PreparedPlanSqlMaterializerTest {
                         ),
                     ),
                     JAVA_BYTE_ARRAY,
-                    "VARBINARY",
+                    JDBC_VARBINARY,
                     HANDLER_BYTE_ARRAY,
                 ),
                 binding(10, InputValue.DateValue(LocalDate.of(2026, 11, 18)), JAVA_LOCAL_DATE, "DATE", HANDLER_LOCAL_DATE),
@@ -764,10 +764,22 @@ class PreparedPlanSqlMaterializerTest {
                 CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
+    }
 
-        // Oracle temporal year bounds (-4712..9999, excluding year 0)
+    @Test
+    fun oracleTemporalLiteralsRequireCommonEraYears() {
+        val first = LocalDate.of(1, 1, 1)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("DATE '0001-01-01'"),
+            SqlTemporalLiteralRenderer.renderDate(SqlDialect.ORACLE, first),
+        )
         listOf(
             binding(0, InputValue.DateValue(LocalDate.of(0, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.DateValue(LocalDate.of(-1, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(0, InputValue.DateTimeValue(LocalDateTime.of(-1, 1, 1, 0, 0)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+            binding(0, InputValue.InstantValue(Instant.parse("-0001-01-01T00:00:00Z")), JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("-0001-01-01T00:00:00Z")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
+            binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("0001-01-01T00:00:00+01:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
             binding(0, InputValue.DateValue(LocalDate.of(-4713, 12, 31)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
             binding(0, InputValue.DateValue(LocalDate.of(10000, 1, 1)), JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
             binding(0, InputValue.DateTimeValue(LocalDateTime.of(10000, 1, 1, 0, 0, 0)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
@@ -1258,6 +1270,34 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun postgresNullTypesFollowJdbcDriverBindings() {
+        val types = mapOf(
+            "CHAR" to "character",
+            JDBC_VARCHAR to "varchar",
+            "BLOB" to "oid",
+            JDBC_VARBINARY to "bytea",
+        )
+        for ((jdbc, type) in types) {
+            val expected = SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS $type)")
+            assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, typedNull(0, jdbc)))
+            val effective = binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, jdbc)
+            assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, effective))
+        }
+        for (jdbc in listOf("TIME", "TIMESTAMP", "TIMESTAMP_WITH_TIMEZONE")) {
+            assertEquals(
+                SqlDialectLiteralRenderer.RenderResult.Ready("NULL"),
+                SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, typedNull(0, jdbc)),
+            )
+        }
+        for (jdbc in listOf("NCHAR", "NVARCHAR")) {
+            assertEquals(
+                SqlDialectLiteralRenderer.RenderResult.MetadataUnsupported,
+                SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, typedNull(0, jdbc)),
+            )
+        }
+    }
+
+    @Test
     fun typedNullPreservesJdbcTypeAuthorityWithoutSqlContext() {
         val artifact = ready(
             NativeExecutionPlanMaterializer.materialize(
@@ -1326,7 +1366,7 @@ class PreparedPlanSqlMaterializerTest {
                             listOf(InputValue.IntegerValue(BigInteger.valueOf(128))),
                         ),
                         JAVA_BYTE_ARRAY,
-                        "VARBINARY",
+                        JDBC_VARBINARY,
                         HANDLER_BYTE_ARRAY,
                     ),
                 ),
@@ -1612,6 +1652,7 @@ class PreparedPlanSqlMaterializerTest {
         private const val HANDLER_STRING = "org.apache.ibatis.type.StringTypeHandler"
         private const val JAVA_OBJECT = "java.lang.Object"
         private const val HANDLER_OBJECT = "org.apache.ibatis.type.ObjectTypeHandler"
+        private const val JDBC_VARBINARY = "VARBINARY"
         private const val JDBC_VARCHAR = "VARCHAR"
         private const val JDBC_DECIMAL = "DECIMAL"
         private const val JDBC_BIGINT = "BIGINT"

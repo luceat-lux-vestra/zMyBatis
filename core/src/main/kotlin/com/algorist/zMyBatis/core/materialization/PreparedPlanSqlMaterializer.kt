@@ -94,11 +94,7 @@ object NativeExecutionPlanMaterializer {
         for ((index, binding) in plan.orderedBindings.withIndex()) {
             val mysqlLimit = dialect == SqlDialect.MYSQL && validation.isMysqlLimit(markers[index])
             when (val rendered = SqlDialectLiteralRenderer.render(dialect, binding, mysqlLimit)) {
-                is SqlDialectLiteralRenderer.RenderResult.Ready -> literals += if (mysqlLimit) {
-                    separateMysqlLimit(plan.sqlWithPlaceholders, markers[index], rendered.literal)
-                } else {
-                    rendered.literal
-                }
+                is SqlDialectLiteralRenderer.RenderResult.Ready -> literals += rendered.literal
                 SqlDialectLiteralRenderer.RenderResult.MetadataUnsupported ->
                     return failed(
                         PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
@@ -112,24 +108,27 @@ object NativeExecutionPlanMaterializer {
             }
         }
 
-        val sql = buildString(plan.sqlWithPlaceholders.length + literals.sumOf { it.length }) {
-            var cursor = 0
-            markers.forEachIndexed { index, marker ->
-                append(plan.sqlWithPlaceholders, cursor, marker)
-                append(literals[index])
-                cursor = marker + 1
-            }
-            append(plan.sqlWithPlaceholders, cursor, plan.sqlWithPlaceholders.length)
-        }
-        return ready(plan, sql)
+        return ready(plan, substitute(plan.sqlWithPlaceholders, markers, literals))
     }
 
-    // A marker delimits keywords on both sides. Digits alone could turn LIMIT? into a table alias.
-    private fun separateMysqlLimit(sql: String, marker: Int, digits: String): String = buildString {
-        if (sql.getOrNull(marker - 1)?.isLetterOrDigit() == true) append(' ')
-        append(digits)
-        if (sql.getOrNull(marker + 1)?.isLetterOrDigit() == true) append(' ')
-    }
+    private fun substitute(sql: String, markers: List<Int>, literals: List<String>): String =
+        buildString(sql.length + literals.sumOf { it.length }) {
+            var cursor = 0
+            markers.forEachIndexed { index, marker ->
+                append(sql, cursor, marker)
+                // A marker separates tokens even without whitespace, e.g. SELECT?UNION or LIMIT?.
+                if ((marker == cursor && index > 0) || needsSeparator(sql.getOrNull(marker - 1))) {
+                    append(' ')
+                }
+                append(literals[index])
+                if (needsSeparator(sql.getOrNull(marker + 1))) append(' ')
+                cursor = marker + 1
+            }
+            append(sql, cursor, sql.length)
+        }
+
+    private fun needsSeparator(neighbor: Char?): Boolean =
+        neighbor != null && (neighbor.isJavaIdentifierPart() || neighbor == '.' || neighbor == '\'')
 
     internal fun ready(
         plan: PreparedExecutionPlan,

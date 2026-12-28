@@ -23,7 +23,8 @@ internal object SqlTemporalLiteralRenderer {
     private const val MSSQL_MAX_YEAR = 9999
     private const val MYSQL_MIN_YEAR = 1000
     private const val MYSQL_MAX_YEAR = 9999
-    private const val ORACLE_MIN_YEAR = -4712
+    // Oracle has no year zero. A signed ISO proleptic year would shift the BC era.
+    private const val ORACLE_MIN_YEAR = 1
     private const val ORACLE_MAX_YEAR = 9999
     private const val MSSQL_MAX_OFFSET_SECONDS = 14 * 3600
     private const val MSSQL_MIN_NANO_STEP = 100
@@ -237,5 +238,5 @@ internal object SqlTemporalLiteralRenderer {
         year in MYSQL_MIN_YEAR..MYSQL_MAX_YEAR
 
     private fun isSupportedOracleYear(year: Int): Boolean =
-        year != 0 && year in ORACLE_MIN_YEAR..ORACLE_MAX_YEAR
+        year in ORACLE_MIN_YEAR..ORACLE_MAX_YEAR
 }

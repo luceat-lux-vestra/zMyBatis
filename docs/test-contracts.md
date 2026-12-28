@@ -186,20 +186,24 @@ with the exact materialized artifact for a bounded uncast numeric, boolean, VARC
 corpus. PostgreSQL `pg_typeof` and text values are compared; independent untyped literal controls
 establish the discrimination. A mismatch fails the test, and each case reports its observed types.
 A separate nullable Integer control compares stock default JDBC OTHER and the materialized
-plain NULL inside COALESCE with a text alternative. Explicit JDBC null types retain their casts.
-PostgreSQL date, timestamp and numeric bounds, Oracle offset limits and MySQL exact decimal casts
+plain NULL inside COALESCE with a text alternative. For PostgreSQL, CHAR and BLOB nulls use
+character and oid respectively. VARCHAR and VARBINARY continue to use varchar and bytea.
+Renderer tests also cover pgjdbc's unspecified temporal nulls and rejection of national character nulls.
+PostgreSQL date, timestamp and numeric bounds, Oracle CE year and offset limits and MySQL exact decimal casts
 have renderer tests. SQLite renderer tests distinguish BigInteger text from integer literals and
 preserve the widened Float value. These tests do not establish cross-database runtime equivalence.
 `Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
 Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions
 retain exact decimal casts. The same suite checks JSON input through preparation for nested
-string-keyed maps, including indexed caller and foreach bindings.
+string-keyed maps, including indexed caller and foreach bindings. SQLite lexer tests cover
+markers adjacent to keywords on either side. Generated foreach indexes retain a runtime raw
+approval record. Unapproved map keys remain rejected even in the index position.
 The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
 confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
 numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving
 casts use the existing stock binding specification and retain E-string escaping. The runtime
-oracle retains the 20 original cases and adds a non-null Long bound via bare `#{value}`.
-All 21 cases must match stock MyBatis, including PostgreSQL type inference for small Long values.
+oracle retains the 20 original cases and adds a non-null Long bound via bare `#{value}`
+and CHAR, BLOB and VARBINARY nulls. All 24 cases must match stock MyBatis, including PostgreSQL type inference for small Long values.
 
 The multi-binding native result additionally requires a fresh grid, exact indexed row/column shape
 and values, and one evaluation of the scenario-specific database sequence predicate. Independent

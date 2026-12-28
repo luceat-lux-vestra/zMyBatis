@@ -270,8 +270,14 @@ Under stock MyBatis 3.6.0, ordinary `#{id}` / `#{name}` placeholders leave
     mappingJavaTypeIdentity, InputValue)`.
   - `runtimeValue == null`: use explicit `jdbcTypeIdentity` / `effectiveJdbcTypeIdentity` or
     `declaredJavaTypeIdentity` for typed `CAST(NULL AS ...)` when known; emit dialect-safe `NULL`
-    when untyped.
-- **Token-Boundary Preservation for Numeric Substitution:**
+    when untyped. PostgreSQL nulls follow pgjdbc type selection. CHAR and BLOB use
+    `character` and `oid`. TIME, TIMESTAMP and TIMESTAMP_WITH_TIMEZONE leave inference to
+    the server. NCHAR and NVARCHAR nulls are unsupported.
+  - Oracle temporal literals require years 1 through 9999 CE, including the UTC year for
+    offset-aware values. Proleptic ISO years at or below zero have no direct Oracle spelling.
+- **Token-Boundary Preservation for Literal Substitution**
+  - Separate literals from adjacent keyword or identifier characters on either side of a
+    tracked marker. Preserve existing whitespace and operators, including MySQL LIMIT punctuation.
   - Never substitute a bare negative numeric literal directly adjacent to a preceding unary/binary
     `-` operator (e.g., `balance-#{amount}` with `amount = -5` would become `balance--5`, forming a
     SQL `--` line comment and silently discarding the trailing `WHERE` clause). Negative numeric

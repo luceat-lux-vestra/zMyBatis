@@ -346,6 +346,12 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 InputValue.NullValue, "double precision"),
             ScalarDifferentialCase("decimal-null", "java.math.BigDecimal", "DECIMAL", null,
                 InputValue.NullValue, "numeric"),
+            ScalarDifferentialCase("char-null", String::class.java.name, "CHAR", null,
+                InputValue.NullValue, "character"),
+            ScalarDifferentialCase("blob-null", ByteArray::class.java.name, "BLOB", null,
+                InputValue.NullValue, "oid"),
+            ScalarDifferentialCase("varbinary-null", ByteArray::class.java.name, "VARBINARY", null,
+                InputValue.NullValue, "bytea"),
             ScalarDifferentialCase("varchar-null", "java.lang.String", "VARCHAR", null,
                 InputValue.NullValue, "character varying"),
         )

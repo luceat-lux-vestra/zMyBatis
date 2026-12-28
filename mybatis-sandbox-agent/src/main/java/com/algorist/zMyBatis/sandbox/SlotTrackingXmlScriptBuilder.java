@@ -86,34 +86,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                 String expression = (String) readField(VAR_DECL_EXPR_FIELD, varNode);
                 wrapped.add(new SlotTrackingVarDeclSqlNode(varNode, name, expression, tracker));
             } else if (child instanceof ForEachSqlNode forEachNode) {
-                String collection = (String) readField(FOREACH_COLLECTION_FIELD, forEachNode);
-                Boolean nullable = (Boolean) readField(FOREACH_NULLABLE_FIELD, forEachNode);
-                SqlNode contents = (SqlNode) readField(FOREACH_CONTENTS_FIELD, forEachNode);
-                String open = (String) readField(FOREACH_OPEN_FIELD, forEachNode);
-                String close = (String) readField(FOREACH_CLOSE_FIELD, forEachNode);
-                String separator = (String) readField(FOREACH_SEPARATOR_FIELD, forEachNode);
-                String item = (String) readField(FOREACH_ITEM_FIELD, forEachNode);
-                String index = (String) readField(FOREACH_INDEX_FIELD, forEachNode);
-                SqlNode iterationBody = new SlotTrackingForEachIterationNode(
-                    contents,
-                    collection,
-                    item,
-                    index,
-                    tracker
-                );
-                wrapped.add(
-                    new SlotTrackingForEachSqlNode(
-                        configuration,
-                        iterationBody,
-                        collection,
-                        nullable,
-                        index,
-                        item,
-                        open,
-                        close,
-                        separator
-                    )
-                );
+                wrapped.add(new SlotTrackingForEachSqlNode(configuration, forEachNode, tracker));
             } else if (child instanceof TrimSqlNode trimNode) {
                 wrapped.add(new SlotTrackingScopedSqlNode(trimNode, tracker));
             } else {
@@ -240,26 +213,22 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         private final String open;
         private final String close;
         private final String separator;
+        private final SlotTrackingSession.SlotTracker tracker;
 
         SlotTrackingForEachSqlNode(
                 Configuration configuration,
-                SqlNode contents,
-                String collectionExpression,
-                Boolean nullable,
-                String index,
-                String item,
-                String open,
-                String close,
-                String separator) {
+                ForEachSqlNode template,
+                SlotTrackingSession.SlotTracker tracker) {
             this.configuration = configuration;
-            this.contents = contents;
-            this.collectionExpression = collectionExpression;
-            this.nullable = nullable;
-            this.index = index;
-            this.item = item;
-            this.open = open;
-            this.close = close;
-            this.separator = separator;
+            this.contents = (SqlNode) readField(FOREACH_CONTENTS_FIELD, template);
+            this.collectionExpression = (String) readField(FOREACH_COLLECTION_FIELD, template);
+            this.nullable = (Boolean) readField(FOREACH_NULLABLE_FIELD, template);
+            this.index = (String) readField(FOREACH_INDEX_FIELD, template);
+            this.item = (String) readField(FOREACH_ITEM_FIELD, template);
+            this.open = (String) readField(FOREACH_OPEN_FIELD, template);
+            this.close = (String) readField(FOREACH_CLOSE_FIELD, template);
+            this.separator = (String) readField(FOREACH_SEPARATOR_FIELD, template);
+            this.tracker = tracker;
         }
 
         @Override
@@ -274,7 +243,9 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             try {
                 ForEachSqlNode delegate = new ForEachSqlNode(
                     configuration,
-                    contents,
+                    new SlotTrackingForEachIterationNode(
+                        contents, collectionExpression, item, index, tracker, collectionValue
+                    ),
                     syntheticKey,
                     nullable,
                     index,
@@ -317,18 +288,35 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         private final String item;
         private final String index;
         private final SlotTrackingSession.SlotTracker tracker;
+        private final Object collection;
+        private int position;
 
         SlotTrackingForEachIterationNode(
                 SqlNode contents,
                 String collectionExpression,
                 String item,
                 String index,
-                SlotTrackingSession.SlotTracker tracker) {
+                SlotTrackingSession.SlotTracker tracker,
+                Object collection) {
             this.contents = contents;
             this.collectionExpression = collectionExpression;
             this.item = item;
             this.index = index;
             this.tracker = tracker;
+            this.collection = collection;
+        }
+
+        // Stock MyBatis uses the entry key even when a Map.Entry occurs inside a list.
+        // Only a proven positional index has a constant origin. Inspect the already
+        // evaluated collection without re-running OGNL or consuming another iterator.
+        private String indexOrigin(int ordinal) {
+            if (collection instanceof List<?> list && !(list.get(ordinal) instanceof Map.Entry<?, ?>)) {
+                return Integer.toString(ordinal);
+            }
+            if (collection.getClass().isArray() && !(Array.get(collection, ordinal) instanceof Map.Entry<?, ?>)) {
+                return Integer.toString(ordinal);
+            }
+            return collectionExpression;
         }
 
         @Override
@@ -336,7 +324,8 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             tracker.pushScope();
             try {
                 if (index != null && !index.isEmpty()) {
-                    tracker.recordLocal(index, collectionExpression);
+                    tracker.recordLocal(index, indexOrigin(position));
+                    position++;
                 }
                 if (item != null && !item.isEmpty()) {
                     tracker.recordLocal(item, collectionExpression);

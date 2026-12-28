@@ -464,6 +464,71 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         return XmlMapperPreparationEngine.prepare((request as PreparationRequestResult.Ready).request)
     }
 
+    fun testSqliteMarkersKeepBothTokenBoundaries() {
+        val sqlite = target(ConventionalMyBatisDatabaseIds.SQLITE, SqlDialect.SQLITE)
+        val cases = listOf(
+            "SELECT#{n}" to "SELECT 42",
+            "SELECT #{n}UNION SELECT 9" to "SELECT 42 UNION SELECT 9",
+            "SELECT #{n} UNION SELECT 9" to "SELECT 42 UNION SELECT 9",
+            "SELECT (#{n})+1" to "SELECT (42)+1",
+        )
+        val validator = DatabaseToolsSqlLexicalContextValidator(project)
+        for ((sql, expected) in cases) {
+            val source = xmlSource(
+                body = """<select id="find">$sql</select>""",
+                parameters = listOf(parameter(0, "n", Int::class.javaObjectType.name, "n")),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val input = InputValue.IntegerValue(BigInteger.valueOf(42))
+            val env = environment(contract, listOf(contract.requirements.single().id to input))
+            val prepared = prepareXml(source, contract, env, sqlite.effectiveDatabaseId)
+            val result = NativeExecutionPlanMaterializer.materialize(freeze(prepared, sqlite), validator)
+            assertEquals(expected, (result as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql)
+        }
+    }
+
+    fun testGeneratedForeachIndexesStillRequireRuntimeRawApproval() {
+        val pg = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val ids = InputValue.ListValue(listOf(InputValue.IntegerValue(BigInteger.ONE), InputValue.IntegerValue(BigInteger.TEN)))
+        val index = raw("idx")
+        for ((fragment, expected) in listOf(
+            index to "SELECT 0 , 1",
+            "#{id,jdbcType=BIGINT} AS c$index" to "SELECT ? AS c0 , ? AS c1",
+        )) {
+            val source = xmlSource(
+                body = """<select id="find">SELECT <foreach collection="ids" item="id" index="idx" separator=",">$fragment</foreach></select>""",
+                parameters = listOf(parameter(0, "ids", "java.util.List<java.lang.Long>", "ids")),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val requirement = contract.requirements.single()
+            assertFalse(requirement.usesRawInterpolation)
+            val env = environment(contract, listOf(requirement.id to ids))
+            val prepared = prepareXml(source, contract, env, pg.effectiveDatabaseId)
+            assertEquals(expected, normalize(prepared.sqlWithPlaceholders))
+            assertEquals(ExecutionInputOrigin.RUNTIME_OBSERVED, prepared.rawInterpolations.single().origin)
+            val plan = freeze(prepared, pg)
+            val decision = leapExecutionApprovalDecision(showSqlPreview = false, safetyFlags = plan.safetyFlags)
+            assertTrue(decision.requiresPreview)
+            assertTrue(LeapExecutionApprovalReason.RAW_INTERPOLATION in decision.reasons)
+        }
+    }
+
+    fun testRawForeachMapKeyCannotBypassCallerApproval() {
+        val source = xmlSource(
+            body = """<select id="find">SELECT <foreach collection="filters" item="v" index="idx" separator=",">${raw("idx")}</foreach></select>""",
+            parameters = listOf(parameter(0, PARAM_FILTERS, "java.util.Map<java.lang.String, java.lang.Long>", PARAM_FILTERS)),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val requirement = contract.requirements.single()
+        assertFalse(requirement.usesRawInterpolation)
+        val values = InputValue.MapValue(mapOf("columnName" to InputValue.IntegerValue(BigInteger.ONE)))
+        val env = environment(contract, listOf(requirement.id to values))
+        val request = MyBatisPreparationRequest.create(source, contract, env, null) as PreparationRequestResult.Ready
+        val result = XmlMapperPreparationEngine.prepare(request.request) as PreparationResult.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, result.failure.kind)
+        assertEquals(CODE_RAW_INPUT_UNSUPPORTED, result.failure.code)
+    }
+
     fun testMysqlLimitMarkersUseIntegersAndKeepExactArithmeticInTheSameStatement() {
         val cases = listOf(
             "LIMIT #{n}" to "LIMIT 10",

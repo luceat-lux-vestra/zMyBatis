@@ -129,7 +129,7 @@ internal object SqlDialectLiteralRenderer {
 
         if (mysqlLimit) return SqlNumericLiteralRenderer.renderMysqlLimit(semanticType, binding)
         if (binding.value == InputValue.NullValue) {
-            return renderNull(dialect, semanticType)
+            return renderNull(dialect, semanticType, metadata.jdbcTypeIdentity ?: metadata.effectiveJdbcTypeIdentity)
         }
 
         return renderNonNull(dialect, semanticType, binding)
@@ -255,13 +255,22 @@ internal object SqlDialectLiteralRenderer {
         SqlDialect.ANSI -> RenderResult.MetadataUnsupported
     }
 
-    private fun renderNull(dialect: SqlDialect, semanticType: SqlLiteralSemanticType): RenderResult {
+    private fun renderNull(
+        dialect: SqlDialect,
+        semanticType: SqlLiteralSemanticType,
+        jdbcType: String?,
+    ): RenderResult {
         if (semanticType == SqlLiteralSemanticType.UNTYPED_NULL) {
             return RenderResult.Ready(NULL_LITERAL)
         }
         return when (dialect) {
             SqlDialect.MYSQL, SqlDialect.SQLITE -> RenderResult.Ready(NULL_LITERAL)
-            SqlDialect.POSTGRESQL -> castNull(POSTGRES_NULL_TYPES[semanticType])
+            SqlDialect.POSTGRESQL -> when (jdbcType) {
+                // pgjdbc setNull distinguishes BPCHAR from VARCHAR and OID from BYTEA.
+                SqlSemanticTypeResolver.JDBC_CHAR -> castNull("character")
+                SqlSemanticTypeResolver.JDBC_BLOB -> castNull("oid")
+                else -> castNull(POSTGRES_NULL_TYPES[semanticType])
+            }
             SqlDialect.ORACLE -> castNull(ORACLE_NULL_TYPES[semanticType])
             SqlDialect.MSSQL -> castNull(MSSQL_NULL_TYPES[semanticType])
             SqlDialect.H2 -> castNull(H2_NULL_TYPES[semanticType])
