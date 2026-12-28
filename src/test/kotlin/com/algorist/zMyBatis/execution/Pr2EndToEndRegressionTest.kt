@@ -1134,14 +1134,14 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // must fail closed identically in the sandbox instead of collapsing to equal strings
         val otherEnum = JavaMethodParameterMetadata(
             index = 1,
-            sourceName = "other",
+            sourceName = PARAM_OTHER,
             typeIdentity = JavaTypeIdentity("com.acme.OtherStatus"),
-            myBatisParamAlias = "other",
+            myBatisParamAlias = PARAM_OTHER,
             enumMetadata = JavaEnumMetadata(listOf(ENUM_ZEBRA, ENUM_ALPHA), overridesToString = false),
         )
         listOf(
-            """<select id="find">SELECT 1 <if test="left == other">WHERE 1 = 1</if></select>""",
-            """<select id="find">SELECT 1 <if test="left != other">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="left == $PARAM_OTHER">WHERE 1 = 1</if></select>""",
+            """<select id="find">SELECT 1 <if test="left != $PARAM_OTHER">WHERE 1 = 1</if></select>""",
             """<select id="find">SELECT 1 <if test="left == 'ALPHA'">WHERE 1 = 1</if></select>""",
             """<select id="find">SELECT 1 <if test="left != 'ALPHA'">WHERE 1 = 1</if></select>""",
         ).forEach { body ->
@@ -1536,7 +1536,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """.trimIndent(),
             parameters = listOf(
                 parameter(0, target, JAVA_STRING, target),
-                parameter(1, "other", JAVA_STRING, "other"),
+                parameter(1, PARAM_OTHER, JAVA_STRING, PARAM_OTHER),
             ),
         )
         val contract = MyBatisInvocationContractFactory.build(source)
@@ -1638,6 +1638,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         private const val BOTH_MAP_PREDICATES = "SELECT 1 WHERE 1 = 1 AND 2 = 2"
         private const val PARAM_FILTERS = "filters"
         private const val PARAM_RIGHT = "right"
+        private const val PARAM_OTHER = "other"
         private const val PARAM_COLUMN = "column"
         private const val PARAM_FIELD = "field"
         private const val PARAM_VALUE = "value"
