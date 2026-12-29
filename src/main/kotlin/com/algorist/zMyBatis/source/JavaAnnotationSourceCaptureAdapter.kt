@@ -475,7 +475,7 @@ object JavaAnnotationSourceCaptureAdapter {
         val initialClass = (type as? PsiClassType)?.resolve() ?: return EnumResolution.None
         if (!initialClass.isEnum) return EnumResolution.None
 
-        val enumClass = if (isEditableJavaSourceEnum(initialClass)) {
+        val enumClass = if (isEditableJavaSource(initialClass)) {
             when (val synced = state.authoritativeEnumClass(initialClass)) {
                 is EnumClassResolution.Resolved -> synced.enumClass
                 is EnumClassResolution.Failed -> return EnumResolution.Failed(synced.failure)
@@ -484,46 +484,34 @@ object JavaAnnotationSourceCaptureAdapter {
             initialClass
         }
 
-        for (superType in collectEditableJavaSuperTypes(enumClass)) {
+        val hierarchy = enumHierarchy(enumClass) { superType ->
             when (val synced = state.authoritativeSuperType(superType)) {
-                is EnumClassResolution.Resolved -> Unit
+                is EnumClassResolution.Resolved -> synced.enumClass
                 is EnumClassResolution.Failed -> return EnumResolution.Failed(synced.failure)
             }
         }
-
-        val constants = enumClass.fields
-            .filterIsInstance<PsiEnumConstant>()
-            .mapNotNull { it.name.takeIf(String::isNotBlank) }
-            .distinct()
-        return EnumResolution.Resolved(
-            JavaEnumMetadata(
-                constantNames = constants,
-                overridesToString = enumOverridesToString(enumClass),
-                definesNamePropertyGetter = enumDefinesPropertyGetter(enumClass, "getName", "isName"),
-                definesOrdinalPropertyGetter = enumDefinesPropertyGetter(enumClass, "getOrdinal", "isOrdinal"),
-            ),
-        )
+        return EnumResolution.Resolved(enumMetadata(hierarchy))
     }
 
-    internal fun collectEditableJavaSuperTypes(psiClass: PsiClass): List<PsiClass> {
-        val visited = LinkedHashSet<PsiClass>()
-        val result = ArrayList<PsiClass>()
-        fun visit(current: PsiClass) {
-            for (superClass in current.supers) {
-                val qualified = superClass.qualifiedName
-                if (qualified == JAVA_LANG_ENUM || qualified == JAVA_LANG_OBJECT) continue
-                if (!visited.add(superClass)) continue
-                if (isEditableJavaSourceEnum(superClass)) {
-                    result += superClass
-                }
-                visit(superClass)
+    internal fun enumHierarchy(enumClass: PsiClass): List<PsiClass> = enumHierarchy(enumClass) { it }
+
+    private inline fun enumHierarchy(enumClass: PsiClass, synchronize: (PsiClass) -> PsiClass): List<PsiClass> {
+        val visited = linkedSetOf(enumClass)
+        val pending = ArrayDeque<PsiClass>()
+        pending.addLast(enumClass)
+        while (pending.isNotEmpty()) {
+            for (parent in pending.removeFirst().supers) {
+                val name = parent.qualifiedName
+                if (name == JAVA_LANG_ENUM || name == JAVA_LANG_OBJECT || parent in visited) continue
+                // Committing an edited interface can change its own extends list.
+                val current = if (isEditableJavaSource(parent)) synchronize(parent) else parent
+                if (visited.add(current)) pending.addLast(current)
             }
         }
-        visit(psiClass)
-        return result
+        return visited.toList()
     }
 
-    internal fun isEditableJavaSourceEnum(psiClass: PsiClass): Boolean {
+    internal fun isEditableJavaSource(psiClass: PsiClass): Boolean {
         if (psiClass is PsiCompiledElement) return false
         val file = psiClass.containingFile as? PsiJavaFile ?: return false
         if (file is PsiCompiledElement) return false
@@ -531,34 +519,21 @@ object JavaAnnotationSourceCaptureAdapter {
         return !vf.fileType.isBinary
     }
 
-    internal fun enumOverridesToString(psiClass: PsiClass): Boolean {
-        val hasClassOverride = psiClass.findMethodsByName("toString", true).any { method ->
-            method.parameterList.isEmpty &&
-                !method.hasModifierProperty(PsiModifier.ABSTRACT) &&
-                method.containingClass?.qualifiedName !in setOf(JAVA_LANG_ENUM, JAVA_LANG_OBJECT)
-        }
-        if (hasClassOverride) return true
-        return psiClass.fields.filterIsInstance<PsiEnumConstant>().any { constant ->
-            constant.initializingClass?.findMethodsByName("toString", false)?.any {
-                it.parameterList.isEmpty && !it.hasModifierProperty(PsiModifier.ABSTRACT)
-            } == true
-        }
-    }
-
-    internal fun enumDefinesPropertyGetter(psiClass: PsiClass, vararg methodNames: String): Boolean {
-        val hasClassGetter = methodNames.any { name ->
-            psiClass.findMethodsByName(name, true).any { method ->
-                method.parameterList.isEmpty &&
-                    method.containingClass?.qualifiedName !in setOf(JAVA_LANG_ENUM, JAVA_LANG_OBJECT)
+    internal fun enumMetadata(hierarchy: List<PsiClass>): JavaEnumMetadata {
+        val constants = hierarchy.first().fields.filterIsInstance<PsiEnumConstant>()
+        val types = hierarchy + constants.mapNotNull { it.initializingClass }
+        // Read only declarations from the hierarchy whose editable sources were captured.
+        fun hasMethod(name: String, concreteOnly: Boolean = false): Boolean = types.any { type ->
+            type.findMethodsByName(name, false).any { method ->
+                method.parameterList.isEmpty && (!concreteOnly || !method.hasModifierProperty(PsiModifier.ABSTRACT))
             }
         }
-        if (hasClassGetter) return true
-        return psiClass.fields.filterIsInstance<PsiEnumConstant>().any { constant ->
-            val body = constant.initializingClass ?: return@any false
-            methodNames.any { name ->
-                body.findMethodsByName(name, false).any { it.parameterList.isEmpty }
-            }
-        }
+        return JavaEnumMetadata(
+            constantNames = constants.mapNotNull { it.name.takeIf(String::isNotBlank) }.distinct(),
+            overridesToString = hasMethod("toString", concreteOnly = true),
+            definesNamePropertyGetter = hasMethod("getName") || hasMethod("isName"),
+            definesOrdinalPropertyGetter = hasMethod("getOrdinal") || hasMethod("isOrdinal"),
+        )
     }
 
     private fun resolveAnnotationStrings(

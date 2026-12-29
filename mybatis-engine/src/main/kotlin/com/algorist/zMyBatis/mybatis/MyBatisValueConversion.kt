@@ -112,9 +112,9 @@ internal object MyBatisValueConversion {
         }
 
         val tagDtoForThisParam = tagDtoObjects && expectedType.shape == InputShape.OBJECT
-        // XML-only parameterType names cannot establish that the caller is a bean.
-        // Use the same ambiguous representation as an untyped nested object.
-        if (tagDtoForThisParam && expectedType.javaTypeIdentity == null && value is InputValue.ObjectValue) {
+        // Neither an XML-only type hint nor Object distinguishes a bean from a Map.
+        val declaredType = expectedType.javaTypeIdentity?.value?.trim()
+        if (tagDtoForThisParam && value is InputValue.ObjectValue && (declaredType == null || isObjectType(declaredType))) {
             return RuntimeValueResult.Ready(toUntypedRuntimeValue(value, tagNestedDtoObjects = true))
         }
         return if (
@@ -429,8 +429,10 @@ internal object MyBatisValueConversion {
         }
     }
 
+    private fun isObjectType(name: String): Boolean = name == "java.lang.Object" || name == "Object"
+
     private fun typedScalar(value: InputValue, name: String): RuntimeValueResult {
-        if (name == "java.lang.Object" || name == "Object") {
+        if (isObjectType(name)) {
             return RuntimeValueResult.Ready(toUntypedRuntimeValue(value))
         }
         // Raw concrete maps previously accepted JSON objects without generic conversion.

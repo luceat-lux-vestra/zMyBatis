@@ -106,15 +106,19 @@ internal object MyBatisInvocationBindingCapture {
             property: String,
             onFailure: (Result.Failed) -> Nothing,
         ): BindingSource {
-            val root = PropertyTokenizer(property).name.takeIf(String::isNotBlank)
-                ?: onFailure(unresolved(property))
+            val token = PropertyTokenizer(property)
+            val root = token.name
+            // A leading index such as [id] reads the direct parameter without an alias.
+            val generated = mapping.additionalParameter || mapping.foreachLocal != null
+            val directIndex = root.isEmpty() && !token.index.isNullOrEmpty() && !generated
+            if (root.isBlank() && !directIndex) onFailure(unresolved(property))
             val aliasId = payload.aliasToRequirementId[root]
             val alias = aliasId?.let { id ->
                 contract.aliases.singleOrNull { it.name == root && it.requirementId == id }
             }
             // MyBatis 3.6 captures ordinary caller values too. Only additional parameters
             // and foreach locals provide evidence of a generated binding.
-            if (mapping.additionalParameter || mapping.foreachLocal != null) {
+            if (generated) {
                 val origin = additionalOrigin(mapping.foreachLocal, root, property, rootSource)
                     ?: onFailure(invariant(property))
                 return BindingSource(origin, null, alias)

@@ -488,6 +488,37 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals("mybatis-raw-origin-budget-exceeded", result.failure.code)
     }
 
+    fun testRootIndexedMapBindingPreservesDirectCaller() {
+        val value = InputValue.IntegerValue(BigInteger.valueOf(42))
+        for (property in listOf("id", "[id]")) {
+            val source = xmlSource(
+                body = """<select id="find">SELECT #{$property,jdbcType=BIGINT}</select>""",
+                parameters = listOf(parameter(0, PARAM_FILTERS, "java.util.Map<java.lang.String, java.lang.Long>", null)),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val id = contract.requirements.single().id
+            val env = environment(contract, listOf(id to InputValue.MapValue(mapOf("id" to value))))
+            val binding = prepareXml(source, contract, env, null).orderedBindings.single()
+            assertEquals(property, binding.property)
+            assertEquals(value, binding.value)
+            assertEquals(id, (binding.origin as PreparedBindingOrigin.CallerInput).requirementId)
+        }
+    }
+
+    fun testObjectParameterDoesNotProveBeanPropertySemantics() {
+        val json = """{"size":0}"""
+        fun prepare(expression: String) = prepareJsonInput(
+            "java.lang.Object",
+            json,
+            """SELECT 1 <if test="$expression">WHERE active = 1</if>""",
+        )
+        val result = prepare("filters.size > 0")
+        assertTrue("Ambiguous Object.size must fail closed", result is PreparationResult.Failed)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (result as PreparationResult.Failed).failure.kind)
+        val indexed = prepare("filters['size'] == 0") as PreparationResult.Success
+        assertEquals("SELECT 1 WHERE active = 1", normalize(indexed.execution.sqlWithPlaceholders))
+    }
+
     fun testRawAndTypedConcreteMapInputsUseJdkMaps() {
         val body = "SELECT #{filters.name,javaType=java.lang.String,jdbcType=VARCHAR}"
         val json = """{"name":"Ada"}"""
@@ -1211,6 +1242,13 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val boundEnv = environment(boundContract, listOf(boundContract.requirements.single().id to InputValue.Text("OPEN")))
         val boundPrepared = prepareXml(boundSource, boundContract, boundEnv, pgTarget.effectiveDatabaseId)
         assertEquals("SELECT ?", normalize(boundPrepared.sqlWithPlaceholders))
+        val materialized = NativeExecutionPlanMaterializer.materialize(
+            freeze(boundPrepared, pgTarget),
+            DatabaseToolsSqlLexicalContextValidator(project),
+        )
+        assertTrue("Expected bound enum materialization, got $materialized", materialized is PreparedPlanSqlMaterializationResult.Ready)
+        val sql = (materialized as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql
+        assertEquals("SELECT CAST(E'OPEN' AS varchar)", normalize(sql))
 
         // Raw ${status} must fail closed because custom toString() cannot be preserved without loading app enum
         val rawSource = xmlSource(

@@ -484,6 +484,44 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         )
     }
 
+    fun testUncommittedEnumInterfaceParentIsCapturedBeforeGetterDiscovery() {
+        val parent = myFixture.addClass(
+            """package fixture; public interface Parent { default String getName() { return "label"; } }""",
+        )
+        val labels = myFixture.addClass("package fixture; public interface Labels {}")
+        myFixture.addClass("package fixture; public enum State implements Labels { OPEN }")
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface StateMapper {
+                @Select("SELECT #{state}") Object find(State state);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(State", "find")
+        val documents = FileDocumentManager.getInstance()
+        val labelsDoc = checkNotNull(documents.getDocument(labels.containingFile.virtualFile))
+        val parentFile = parent.containingFile.virtualFile
+        WriteCommandAction.runWriteCommandAction(project) {
+            labelsDoc.setText("package fixture; public interface Labels extends Parent {}")
+        }
+        assertFalse(PsiDocumentManager.getInstance(project).isCommitted(labelsDoc))
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        assertTrue(capture.additionalAuthoritySnapshots.any { it.fileId.value == "vfs:${parentFile.url}" })
+        assertEquals(true, capture.parameters.single().enumMetadata?.definesNamePropertyGetter)
+        val parentDoc = checkNotNull(documents.getDocument(parentFile))
+        WriteCommandAction.runWriteCommandAction(project) {
+            parentDoc.setText("package fixture; public interface Parent {}")
+        }
+        assertTrue(
+            StatementSourceGraphRevalidator.revalidateSnapshots(capture.additionalAuthoritySnapshots)
+                is SourceGraphRevalidationResult.Failed,
+        )
+    }
+
     fun testEnumParameterCapturesConstantNamesWithoutRetainingPsi() {
         val labelInterface = myFixture.addClass(
             """

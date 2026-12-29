@@ -14,7 +14,6 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.JavaPsiFacade
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
-import com.intellij.psi.PsiEnumConstant
 import com.intellij.psi.PsiJavaFile
 import com.intellij.psi.PsiLiteralExpression
 import com.intellij.psi.PsiMethod
@@ -228,11 +227,10 @@ object XmlMapperMethodCaptureAdapter {
     ) {
         val resolved = (parameter.type as? PsiClassType)?.resolve() ?: return
         if (!resolved.isEnum) return
-        if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(resolved)) {
-            addContainingJavaVirtualFile(resolved, mapperVirtualFile, sink)
-        }
-        for (superType in JavaAnnotationSourceCaptureAdapter.collectEditableJavaSuperTypes(resolved)) {
-            addContainingJavaVirtualFile(superType, mapperVirtualFile, sink)
+        for (type in JavaAnnotationSourceCaptureAdapter.enumHierarchy(resolved)) {
+            if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSource(type)) {
+                addContainingJavaVirtualFile(type, mapperVirtualFile, sink)
+            }
         }
     }
 
@@ -471,13 +469,9 @@ object XmlMapperMethodCaptureAdapter {
         if (!psiClass.isEnum) return EnumCaptureResult.None
 
         val snapshots = LinkedHashMap<com.algorist.zMyBatis.core.source.SourceFileId, SourceSnapshot>()
-        val sourceTypes = buildList {
-            if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSourceEnum(psiClass)) {
-                add(psiClass)
-            }
-            addAll(JavaAnnotationSourceCaptureAdapter.collectEditableJavaSuperTypes(psiClass))
-        }
-        for (sourceType in sourceTypes) {
+        val hierarchy = JavaAnnotationSourceCaptureAdapter.enumHierarchy(psiClass)
+        for (sourceType in hierarchy) {
+            if (!JavaAnnotationSourceCaptureAdapter.isEditableJavaSource(sourceType)) continue
             val sourceJavaFile = sourceType.containingFile as PsiJavaFile
             val sourceVf = sourceJavaFile.virtualFile
                 ?: return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
@@ -495,25 +489,8 @@ object XmlMapperMethodCaptureAdapter {
             }
         }
 
-        val constants = psiClass.fields
-            .filterIsInstance<PsiEnumConstant>()
-            .mapNotNull { it.name.takeIf(String::isNotBlank) }
-            .distinct()
         return EnumCaptureResult.Captured(
-            metadata = JavaEnumMetadata(
-                constantNames = constants,
-                overridesToString = JavaAnnotationSourceCaptureAdapter.enumOverridesToString(psiClass),
-                definesNamePropertyGetter = JavaAnnotationSourceCaptureAdapter.enumDefinesPropertyGetter(
-                    psiClass,
-                    "getName",
-                    "isName",
-                ),
-                definesOrdinalPropertyGetter = JavaAnnotationSourceCaptureAdapter.enumDefinesPropertyGetter(
-                    psiClass,
-                    "getOrdinal",
-                    "isOrdinal",
-                ),
-            ),
+            metadata = JavaAnnotationSourceCaptureAdapter.enumMetadata(hierarchy),
             additionalSnapshots = snapshots.values.toList(),
         )
     }

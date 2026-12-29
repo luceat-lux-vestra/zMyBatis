@@ -210,7 +210,13 @@ These tests do not establish cross-database runtime equivalence.
 Stock MyBatis controls distinguish a Map subclass from a bean with a size field and demonstrate
 that trim overrides can discard markers while keeping both mappings. Preparation tests exercise
 ambiguous XML-only roots, indexed keys, captured bean fields and active versus skipped trim branches.
+A parameter declared as `Object` also rejects ambiguous `size` access but permits an explicit
+indexed key. A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`.
 The enum metadata test verifies that caller mutation cannot reorder captured ordinals.
+The Java annotation fixture follows a newly added parent in an uncommitted interface edit,
+checks inherited getter detection and verifies that editing the parent invalidates the capture.
+The bound enum test checks PostgreSQL materialization of the constant name even when a custom
+`toString()` prevents raw interpolation.
 
 `Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
 Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions
