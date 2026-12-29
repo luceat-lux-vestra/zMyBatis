@@ -319,13 +319,16 @@ Microsoft JDBC 13.2 uses JVM-local calendar fields for setTimestamp without a Ca
 SQL Server rejects non-null Instant and java.util.Date because a UTC datetimeoffset can change
 a date cast. The driver's sendStringParametersAsUnicode setting affects even setNull.
 Explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver defaults.
-Other string nulls fail closed without connection evidence. MySQL Connector/J 9.4 serializes
+Other string nulls fail closed without connection evidence. For non-null text, only the stock
+`NStringTypeHandler` proves `setNString`. The ordinary string and character setters depend on
+connection settings even when the mapping includes a national JDBC type hint.
+MySQL Connector/J 9.4 serializes
 an unrecognized UUID object to binary through setObject. The shared MySQL/MariaDB dialect
 rejects UUID objects while accepting caller-supplied strings.
 
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
-| **String / Char / Enum** | `CAST(E'...' AS varchar)` (reject NUL / unpaired UTF-16) | Mode-safe string literal (escaped `'`/`\` or safe concat/hex) | `'...'` (`''` escape, `CHR(...)` for control chars) | `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |
+| **String / Char / Enum** | `CAST(E'...' AS varchar)` (reject NUL / unpaired UTF-16) | Mode-safe string literal (escaped `'`/`\` or safe concat/hex) | `'...'` (`''` escape, `CHR(...)` for control chars) | `NStringTypeHandler` only, `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |
 | **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (`(v)` when `< 0`) | `v` (`(v)` when `< 0`) | `CAST(v AS smallint/bigint)` or `(v)` | `v` (`(v)` when `< 0`) | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
 | **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)` | `v` (`(v)` when `< 0`, finite check) | `v` / `TO_BINARY_DOUBLE` (`(v)` when `< 0`) | `CAST(v AS real/float)` or `CAST('v' AS decimal(p,s))` (exact `p ≤ 38`, `s`; refuse overflow) | `v` (`(v)` when `< 0`) | `Float` widened to `Double` and `Double`: `v` (`(v)` when `< 0`); `BigDecimal`: typed refusal (fail closed: SQLite has no lossless exact decimal literal class and rounds fractional literals to IEEE-754 `REAL`) |
 | **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE` / `FALSE` | `1` / `0` |

@@ -152,16 +152,14 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
     fun testDtoParameterTypeEndToEndPreparesAndMaterializesAcrossAllSixDialects() {
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
         val ownerId = UUID.fromString("123e4567-e89b-12d3-a456-426614174000")
-        val source = xmlSource(
+        fun orderSource(status: String) = xmlSource(
             body = """
                 <select id="find" parameterType="com.acme.OrderSearchDto">
-                    SELECT id FROM orders WHERE status = #{status} AND balance = balance-#{delta} AND owner_id = #{ownerId}
+                    SELECT id FROM orders WHERE status = #{$status} AND balance = balance-#{delta} AND owner_id = #{ownerId}
                 </select>
             """.trimIndent(),
             parameters = listOf(parameter(0, PARAM_QUERY, "com.acme.OrderSearchDto", null)),
         )
-        val contract = MyBatisInvocationContractFactory.build(source)
-        assertFalse(contract.isPreparationBlocked)
         val dtoInput = InputValue.ObjectValue(
             mapOf(
                 PARAM_STATUS to InputValue.Text("OPEN"),
@@ -169,8 +167,6 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 "ownerId" to InputValue.UuidValue(ownerId),
             ),
         )
-        val env = environment(contract, listOf(contract.requirements.single().id to dtoInput))
-
         val expectations = listOf(
             Triple(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL,
                 "SELECT id FROM orders WHERE status = CAST(E'OPEN' AS varchar) AND balance = balance-CAST('-5' AS numeric) AND owner_id = CAST('$ownerId' AS uuid)"),
@@ -188,16 +184,25 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         expectations.forEach { (dbId, dialect, expectedSql) ->
             val target = target(dbId, dialect)
-            val inputs = if (dialect == SqlDialect.MYSQL) {
-                val uuidPlan = freeze(prepareXml(source, contract, env, target.effectiveDatabaseId), target)
-                val rejected = NativeExecutionPlanMaterializer.materialize(uuidPlan, validator) as PreparedPlanSqlMaterializationResult.Failed
-                assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, rejected.failure.kind)
-                val textDto = InputValue.ObjectValue(dtoInput.entries + ("ownerId" to InputValue.Text(ownerId.toString())))
-                environment(contract, listOf(contract.requirements.single().id to textDto))
-            } else {
-                env
+            fun prepare(status: String, input: InputValue.ObjectValue): com.algorist.zMyBatis.core.preparation.PreparedExecution {
+                val source = orderSource(status)
+                val contract = MyBatisInvocationContractFactory.build(source)
+                assertFalse(contract.isPreparationBlocked)
+                val env = environment(contract, listOf(contract.requirements.single().id to input))
+                return prepareXml(source, contract, env, target.effectiveDatabaseId)
             }
-            val prepared = prepareXml(source, contract, inputs, target.effectiveDatabaseId)
+
+            val original = prepare(PARAM_STATUS, dtoInput)
+            if (dialect == SqlDialect.MYSQL || dialect == SqlDialect.MSSQL) {
+                val result = NativeExecutionPlanMaterializer.materialize(freeze(original, target), validator)
+                val rejected = result as PreparedPlanSqlMaterializationResult.Failed
+                assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, rejected.failure.kind)
+            }
+            val prepared = when (dialect) {
+                SqlDialect.MYSQL -> prepare(PARAM_STATUS, InputValue.ObjectValue(dtoInput.entries + ("ownerId" to InputValue.Text(ownerId.toString()))))
+                SqlDialect.MSSQL -> prepare("status,javaType=java.lang.String,jdbcType=NVARCHAR", dtoInput)
+                else -> original
+            }
             assertEquals(3, prepared.orderedBindings.size)
             assertEquals(3, prepared.bindMarkerOffsets?.size)
 

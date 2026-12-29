@@ -335,9 +335,13 @@ class PreparedPlanSqlMaterializerTest {
             oracle.executionSql,
         )
 
+        val mssqlBindings = bindings.toMutableList().apply {
+            this[0] = nationalText(0, "a\\b")
+            this[4] = nationalText(4, "A")
+        }
         val mssql = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan(SQL_SELECT_SIX_Q, bindings, databaseId = DB_MSSQL, sqlDialect = SqlDialect.MSSQL),
+                plan(SQL_SELECT_SIX_Q, mssqlBindings, databaseId = DB_MSSQL, sqlDialect = SqlDialect.MSSQL),
                 acceptAllValidator,
             ),
         )
@@ -1366,6 +1370,26 @@ class PreparedPlanSqlMaterializerTest {
             )
         }
     }
+
+    @Test
+    fun mssqlNonNullTextRequiresANationalStringSetter() {
+        val value = InputValue.Text("abc")
+        val unsupported = SqlDialectLiteralRenderer.RenderResult.ValueUnsupported
+        for (jdbc in listOf(null, JDBC_VARCHAR, "CHAR", java.sql.JDBCType.NVARCHAR.name)) {
+            val ordinary = binding(0, value, JAVA_STRING, jdbc, HANDLER_STRING)
+            assertEquals(unsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, ordinary))
+            val character = binding(0, InputValue.Text("A"), "java.lang.Character", jdbc, SqlSemanticTypeResolver.CHAR_HANDLER)
+            assertEquals(unsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, character))
+        }
+        val national = nationalText(0, "O'Reilly")
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("N'O''Reilly'"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, national),
+        )
+    }
+
+    private fun nationalText(index: Int, value: String) =
+        binding(index, InputValue.Text(value), JAVA_STRING, java.sql.JDBCType.NVARCHAR.name, "org.apache.ibatis.type.NStringTypeHandler")
 
     @Test
     fun mssqlNullTypesRequireKnownStringEncoding() {

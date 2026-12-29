@@ -162,8 +162,15 @@ internal object SqlDialectLiteralRenderer {
             SqlDialect.POSTGRESQL -> renderPostgresString(value)
             SqlDialect.MYSQL -> renderMysqlString(value)
             SqlDialect.ORACLE -> renderOracleString(value)
-            SqlDialect.MSSQL ->
-                if ('\u0000' in value) RenderResult.ValueUnsupported else RenderResult.Ready("N${singleQuoted(value)}")
+            SqlDialect.MSSQL -> {
+                // Only setNString guarantees Unicode independently of sendStringParametersAsUnicode.
+                // A JDBC type hint alone cannot change the setter used by StringTypeHandler.
+                if (binding.metadata.typeHandlerIdentity != SqlSemanticTypeResolver.NSTRING_HANDLER || '\u0000' in value) {
+                    RenderResult.ValueUnsupported
+                } else {
+                    RenderResult.Ready("N${singleQuoted(value)}")
+                }
+            }
             SqlDialect.H2, SqlDialect.SQLITE ->
                 if ('\u0000' in value) RenderResult.ValueUnsupported else RenderResult.Ready(singleQuoted(value))
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported

@@ -202,6 +202,8 @@ values and plain NULL for typed parameters in mixed-type COALESCE. H2 also retai
 and external markers after ARRAY constructors.
 SQL Server tests reject non-null Instant and java.util.Date and check OffsetDateTime at scale seven.
 They distinguish explicit national string nulls from nulls whose type depends on driver settings.
+Non-null SQL Server strings require the national string setter. Tests cover ordinary strings,
+characters, misleading JDBC hints and a DTO field mapped with the stock NStringTypeHandler.
 MySQL tests reject UUID objects and retain explicitly supplied UUID text.
 These tests do not establish cross-database runtime equivalence.
 

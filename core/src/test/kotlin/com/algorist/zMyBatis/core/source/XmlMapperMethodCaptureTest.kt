@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.util.Collections
 
 class XmlMapperMethodCaptureTest {
     @Test
@@ -13,7 +14,7 @@ class XmlMapperMethodCaptureTest {
         names.reverse()
         assertEquals(0, metadata.constantNames.indexOf("OPEN"))
         assertThrows(UnsupportedOperationException::class.java) {
-            (metadata.constantNames as MutableList<String>).clear()
+            Collections.swap(metadata.constantNames, 0, 1)
         }
         assertEquals(JavaEnumMetadata(listOf("OPEN", "CLOSED")), metadata)
     }

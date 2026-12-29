@@ -27,6 +27,7 @@ internal enum class SqlLiteralSemanticType {
 }
 
 internal object SqlSemanticTypeResolver {
+    const val NSTRING_HANDLER = "org.apache.ibatis.type.NStringTypeHandler"
     const val CHAR_HANDLER = "org.apache.ibatis.type.CharacterTypeHandler"
     const val JDBC_BIGINT = "BIGINT"
 
@@ -101,7 +102,7 @@ internal object SqlSemanticTypeResolver {
     private val GENERIC_HANDLERS = setOf(UNKNOWN_HANDLER, OBJECT_HANDLER)
     private val STRING_HANDLERS = setOf(
         "org.apache.ibatis.type.StringTypeHandler",
-        "org.apache.ibatis.type.NStringTypeHandler",
+        NSTRING_HANDLER,
     )
     private val BINARY_HANDLERS = setOf(
         "org.apache.ibatis.type.ByteArrayTypeHandler",
