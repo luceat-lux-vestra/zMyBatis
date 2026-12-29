@@ -309,7 +309,7 @@ class PreparedPlanSqlMaterializerTest {
             binding(2, InputValue.UuidValue(uuid), "java.util.UUID", null, HANDLER_OBJECT),
             binding(3, InputValue.ArrayValue(listOf(InputValue.IntegerValue(BigInteger.valueOf(10)))), JAVA_BYTE_ARRAY, null, HANDLER_BYTE_ARRAY),
             binding(4, InputValue.Text("A"), "java.lang.Character", null, "org.apache.ibatis.type.CharacterTypeHandler"),
-            binding(5, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, effectiveJdbcType = "OTHER"),
+            binding(5, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, effectiveJdbcType = java.sql.JDBCType.OTHER.name),
         )
 
         val mysql = ready(
@@ -419,7 +419,7 @@ class PreparedPlanSqlMaterializerTest {
     fun h2NullKeepsMixedCoalesceUntyped() {
         val nulls = listOf(
             typedNull(0, java.sql.JDBCType.INTEGER.name),
-            binding(0, InputValue.NullValue, JAVA_INTEGER, null, HANDLER_INTEGER, "OTHER"),
+            binding(0, InputValue.NullValue, JAVA_INTEGER, null, HANDLER_INTEGER, java.sql.JDBCType.OTHER.name),
         )
         for (value in nulls) {
             val plan = plan("SELECT COALESCE(?, 'fallback')", listOf(value), "H2", SqlDialect.H2)
@@ -1097,7 +1097,7 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun postgresDefaultOtherKeepsNullableIntegerUnspecified() {
         val sql = "SELECT COALESCE(?, 'fallback')"
-        val untyped = binding(0, InputValue.NullValue, JAVA_INTEGER, null, HANDLER_INTEGER, "OTHER")
+        val untyped = binding(0, InputValue.NullValue, JAVA_INTEGER, null, HANDLER_INTEGER, java.sql.JDBCType.OTHER.name)
         assertEquals(
             "SELECT COALESCE(NULL, 'fallback')",
             ready(NativeExecutionPlanMaterializer.materialize(plan(sql, listOf(untyped)), acceptAllValidator)).executionSql,

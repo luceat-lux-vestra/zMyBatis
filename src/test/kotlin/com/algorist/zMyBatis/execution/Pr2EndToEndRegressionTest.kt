@@ -543,7 +543,6 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
     }
 
     fun testBoundItemsAndGeneratedIndexesDoNotRequireCollectionRawApproval() {
-        val collection = "java.util.List<java.lang.String>"
         for (fragment in listOf("#{entry}", raw("ordinal"))) {
             val source = xmlSource(
                 body = """
@@ -552,7 +551,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                         SELECT <foreach collection="rows" item="entry" index="ordinal">$fragment</foreach>
                     </select>
                 """.trimIndent(),
-                parameters = listOf(parameter(0, "ids", collection, "ids")),
+                parameters = listOf(parameter(0, "ids", TYPE_STRING_LIST, "ids")),
             )
             val contract = MyBatisInvocationContractFactory.build(source)
             assertFalse(contract.requirements.single().usesRawInterpolation)
@@ -572,7 +571,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         for (loop in loops) {
             val source = xmlSource(
                 body = """<select id="find">SELECT $loop</select>""",
-                parameters = listOf(parameter(0, "ids", "java.util.List<java.lang.String>", "ids")),
+                parameters = listOf(parameter(0, "ids", TYPE_STRING_LIST, "ids")),
             )
             assertForeachRawApproval(source, input, "firstColumn")
         }
@@ -942,7 +941,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 </select>
             """.trimIndent(),
             parameters = listOf(
-                parameter(0, "rows", "java.util.List<java.lang.String>", "rows"),
+                parameter(0, "rows", TYPE_STRING_LIST, "rows"),
                 parameter(1, "col", JAVA_STRING, "col"),
             ),
         )
@@ -1904,6 +1903,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         private const val PARAM_VALUE = "value"
         private const val PROP_NESTED = "nested"
         private const val PROP_ITEMS = "items"
+        private const val TYPE_STRING_LIST = "java.util.List<java.lang.String>"
         private const val TYPE_QUERY_DTO = "com.acme.Query"
         private const val TYPE_STATUS_ENUM = "com.acme.Status"
         private const val TYPE_CUSTOM_STATUS_ENUM = "com.acme.CustomStatus"
