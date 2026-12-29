@@ -1,5 +1,6 @@
 package com.algorist.zMyBatis.mybatis
 
+import com.algorist.zMyBatis.core.input.ExpectedInputType
 import com.algorist.zMyBatis.core.input.InputAlias
 import com.algorist.zMyBatis.core.input.InputRequirement
 import com.algorist.zMyBatis.core.input.InputScalarType
@@ -94,7 +95,7 @@ internal object MyBatisValueConversion {
 
     fun invocationRuntimeValue(
         value: InputValue,
-        expectedType: com.algorist.zMyBatis.core.input.ExpectedInputType,
+        expectedType: ExpectedInputType,
         tagDtoObjects: Boolean = false,
     ): RuntimeValueResult {
         if (!inputComplexityIsBounded(listOf(value))) {
@@ -107,35 +108,7 @@ internal object MyBatisValueConversion {
         }
 
         if (expectedType.scalarType == InputScalarType.ENUM) {
-            return when (value) {
-                InputValue.NullValue -> RuntimeValueResult.Ready(null)
-                is InputValue.Text -> {
-                    val allowed = expectedType.enumConstants
-                    if (allowed != null && value.value !in allowed) {
-                        typeMismatch()
-                    } else if (tagDtoObjects) {
-                        // Pass a JDK-owned enum envelope across the sandbox boundary so
-                        // SandboxEnumValue preserves enum type identity, declaration ordinal, and
-                        // custom toString() state without loading application Enum classes.
-                        val enumTypeName = expectedType.javaTypeIdentity?.value ?: "enum"
-                        val ordinal = allowed?.indexOf(value.value) ?: -1
-                        val fields = arrayListOf<Any?>(
-                            enumTypeName,
-                            value.value,
-                            expectedType.enumOverridesToString,
-                            ordinal,
-                            expectedType.enumDefinesNamePropertyGetter,
-                            expectedType.enumDefinesOrdinalPropertyGetter,
-                        )
-                        RuntimeValueResult.Ready(
-                            AbstractMap.SimpleImmutableEntry(SANDBOX_ENUM_ENVELOPE_MARKER, fields),
-                        )
-                    } else {
-                        RuntimeValueResult.Ready(value.value)
-                    }
-                }
-                else -> typeMismatch()
-            }
+            return enumRuntimeValue(value, expectedType, tagDtoObjects)
         }
 
         val tagDtoForThisParam = tagDtoObjects && expectedType.shape == InputShape.OBJECT
@@ -152,6 +125,31 @@ internal object MyBatisValueConversion {
         } else {
             toRuntimeValue(value, expectedType.javaTypeIdentity, tagDtoForThisParam)
         }
+    }
+
+    private fun enumRuntimeValue(
+        value: InputValue,
+        expectedType: ExpectedInputType,
+        sandboxed: Boolean,
+    ): RuntimeValueResult {
+        if (value == InputValue.NullValue) return RuntimeValueResult.Ready(null)
+        if (value !is InputValue.Text) return typeMismatch()
+
+        val constants = expectedType.enumConstants
+        val ordinal = constants?.indexOf(value.value) ?: -1
+        if (constants != null && ordinal < 0) return typeMismatch()
+        if (!sandboxed) return RuntimeValueResult.Ready(value.value)
+
+        // SandboxEnumValue reads these JDK-owned fields in order without loading the application enum.
+        val fields = arrayListOf<Any?>(
+            expectedType.javaTypeIdentity?.value ?: "enum",
+            value.value,
+            expectedType.enumOverridesToString,
+            ordinal,
+            expectedType.enumDefinesNamePropertyGetter,
+            expectedType.enumDefinesOrdinalPropertyGetter,
+        )
+        return RuntimeValueResult.Ready(AbstractMap.SimpleImmutableEntry(SANDBOX_ENUM_ENVELOPE_MARKER, fields))
     }
 
     fun toCoreValue(
