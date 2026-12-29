@@ -430,6 +430,12 @@ internal object MyBatisValueConversion {
         if (name == "java.lang.Object" || name == "Object") {
             return RuntimeValueResult.Ready(toUntypedRuntimeValue(value))
         }
+        // Raw concrete maps previously accepted JSON objects without generic conversion.
+        // Keep the sandbox representation JDK-owned and never tag these entries as DTOs.
+        if (JavaParameterTypeContract.isConcreteMap(name)) {
+            if (value !is InputValue.MapValue && value !is InputValue.ObjectValue) return typeMismatch()
+            return structuredRuntimeValue(value, name, tagDtoObjects = false)
+        }
         if (name == JAVA_UTIL_LIST || name == JAVA_UTIL_COLLECTION || JavaParameterTypeContract.isSupportedMap(name)) {
             return unsupportedValue()
         }

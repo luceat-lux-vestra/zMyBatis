@@ -371,9 +371,17 @@ class PreparedPlanSqlMaterializerTest {
             binding(0, InputValue.InstantValue(instant), JAVA_INSTANT, null, HANDLER_INSTANT),
             binding(1, InputValue.OffsetDateTimeValue(offsetDateTime), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         )
+        val pgInstant = plan("SELECT ?::timestamp", temporalBindings.take(1), DB_POSTGRESQL, SqlDialect.POSTGRESQL)
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(pgInstant, acceptAllValidator),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            CODE_BINDING_VALUE_UNSUPPORTED,
+        )
+        val offsetOnly = listOf(temporalBindings.last().copy(index = 0))
+        val pgOffsetPlan = plan(SQL_SELECT_ONE_Q, offsetOnly, DB_POSTGRESQL, SqlDialect.POSTGRESQL)
         assertEquals(
-            "SELECT TIMESTAMPTZ '2026-11-18T03:00:17Z', TIMESTAMPTZ '2026-11-18T12:34:56+09:00'",
-            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, DB_POSTGRESQL, SqlDialect.POSTGRESQL), acceptAllValidator)).executionSql,
+            "SELECT TIMESTAMPTZ '2026-11-18T12:34:56+09:00'",
+            ready(NativeExecutionPlanMaterializer.materialize(pgOffsetPlan, acceptAllValidator)).executionSql,
         )
         // MySQL has no timezone-aware TIMESTAMP literal independent of session time_zone;
         // Instant and OffsetDateTime fail closed rather than risking DST ambiguity via FROM_UNIXTIME.
@@ -400,7 +408,7 @@ class PreparedPlanSqlMaterializerTest {
             PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
             CODE_BINDING_VALUE_UNSUPPORTED,
         )
-        val h2OffsetPlan = plan(SQL_SELECT_ONE_Q, listOf(temporalBindings.last().copy(index = 0)), "H2", SqlDialect.H2)
+        val h2OffsetPlan = plan(SQL_SELECT_ONE_Q, offsetOnly, "H2", SqlDialect.H2)
         assertEquals(
             "SELECT TIMESTAMP WITH TIME ZONE '2026-11-18 12:34:56+09:00'",
             ready(NativeExecutionPlanMaterializer.materialize(h2OffsetPlan, acceptAllValidator)).executionSql,
@@ -408,15 +416,28 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
-    fun h2RejectsZoneDependentJdbcSettersIncludingUnknownHandlerFallback() {
+    fun h2NullKeepsMixedCoalesceUntyped() {
+        val nulls = listOf(
+            typedNull(0, java.sql.JDBCType.INTEGER.name),
+            binding(0, InputValue.NullValue, JAVA_INTEGER, null, HANDLER_INTEGER, "OTHER"),
+        )
+        for (value in nulls) {
+            val plan = plan("SELECT COALESCE(?, 'fallback')", listOf(value), "H2", SqlDialect.H2)
+            val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
+            assertEquals("SELECT COALESCE(NULL, 'fallback')", artifact.executionSql)
+        }
+    }
+
+    @Test
+    fun h2AndPostgresRejectZoneDependentJdbcSettersIncludingUnknownHandlerFallback() {
         val date = InputValue.DateValue(LocalDate.of(2026, 1, 1))
         val time = InputValue.TimeValue(LocalTime.of(12, 34, 56))
         val timestamp = InputValue.DateTimeValue(date.value.atTime(time.value))
         val sqlTimestamp = binding(0, timestamp, "java.sql.Timestamp", JDBC_TIMESTAMP, "org.apache.ibatis.type.SqlTimestampTypeHandler")
-        val postgresPlan = plan(SQL_SELECT_ONE_Q, listOf(sqlTimestamp), DB_POSTGRESQL, SqlDialect.POSTGRESQL)
+        val oraclePlan = plan(SQL_SELECT_ONE_Q, listOf(sqlTimestamp), DB_ORACLE, SqlDialect.ORACLE)
         assertEquals(
             "SELECT TIMESTAMP '2026-01-01 12:34:56'",
-            ready(NativeExecutionPlanMaterializer.materialize(postgresPlan, acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(oraclePlan, acceptAllValidator)).executionSql,
         )
         val jdbc = listOf(
             binding(0, date, "java.sql.Date", "DATE", "org.apache.ibatis.type.SqlDateTypeHandler"),
@@ -426,15 +447,19 @@ class PreparedPlanSqlMaterializerTest {
             binding(0, time, "java.util.Date", "TIME", "org.apache.ibatis.type.TimeOnlyTypeHandler"),
         )
         for (direct in jdbc) {
+            val cast = if (direct.value is InputValue.TimeValue) "timetz" else "timestamptz"
             for (candidate in listOf(direct, unknownTemporalHandler(direct))) {
-                assertFailure(
-                    NativeExecutionPlanMaterializer.materialize(
-                        plan(SQL_SELECT_ONE_Q, listOf(candidate), "H2", SqlDialect.H2),
-                        acceptAllValidator,
-                    ),
-                    PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
-                    CODE_BINDING_VALUE_UNSUPPORTED,
-                )
+                val bindings = listOf(candidate)
+                for (plan in listOf(
+                    plan(SQL_SELECT_ONE_Q, bindings, "H2", SqlDialect.H2),
+                    plan("SELECT ?::$cast", bindings, DB_POSTGRESQL, SqlDialect.POSTGRESQL),
+                )) {
+                    assertFailure(
+                        NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator),
+                        PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                        CODE_BINDING_VALUE_UNSUPPORTED,
+                    )
+                }
             }
         }
         val local = listOf(
@@ -451,7 +476,7 @@ class PreparedPlanSqlMaterializerTest {
         }
         val nullPlan = plan(SQL_SELECT_ONE_Q, listOf(typedNull(0, JDBC_TIMESTAMP)), "H2", SqlDialect.H2)
         assertEquals(
-            "SELECT CAST(NULL AS TIMESTAMP)",
+            "SELECT NULL",
             ready(NativeExecutionPlanMaterializer.materialize(nullPlan, acceptAllValidator)).executionSql,
         )
     }
@@ -527,7 +552,13 @@ class PreparedPlanSqlMaterializerTest {
             val bindings = listOf(
                 binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_000_000)), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
                 binding(1, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 500_000_000, ZoneOffset.ofHoursMinutes(9, 30))), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
-                binding(2, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 500_000)), JAVA_INSTANT, null, HANDLER_INSTANT),
+                binding(
+                    2,
+                    InputValue.OffsetDateTimeValue(Instant.ofEpochSecond(1_794_970_817L, 500_000).atOffset(ZoneOffset.UTC)),
+                    JAVA_OFFSET_DATE_TIME,
+                    null,
+                    HANDLER_OFFSET_DATE_TIME,
+                ),
             )
             val pg = ready(
                 NativeExecutionPlanMaterializer.materialize(
@@ -536,7 +567,7 @@ class PreparedPlanSqlMaterializerTest {
                 ),
             )
             assertEquals(
-                "SELECT TIME '12:34:56.123', TIMESTAMPTZ '2026-11-18T12:34:56.5+09:30', TIMESTAMPTZ '2026-11-18T03:00:17.000500Z'",
+                "SELECT TIME '12:34:56.123', TIMESTAMPTZ '2026-11-18T12:34:56.5+09:30', TIMESTAMPTZ '2026-11-18T03:00:17.0005+00:00'",
                 pg.executionSql,
             )
             val mysql = ready(
@@ -1135,7 +1166,8 @@ class PreparedPlanSqlMaterializerTest {
         }
         for (valid in listOf(first, end.minusNanos(1000))) {
             assertTrue(SqlTemporalLiteralRenderer.renderDateTime(pg, valid) is SqlDialectLiteralRenderer.RenderResult.Ready)
-            assertTrue(SqlTemporalLiteralRenderer.renderInstant(pg, valid.toInstant(ZoneOffset.UTC)) is SqlDialectLiteralRenderer.RenderResult.Ready)
+            assertEquals(unsupported, SqlTemporalLiteralRenderer.renderInstant(pg, valid.toInstant(ZoneOffset.UTC)))
+            assertTrue(SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, valid.atOffset(ZoneOffset.UTC)) is SqlDialectLiteralRenderer.RenderResult.Ready)
         }
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.Ready("TIMESTAMP '4714-11-24 00:00:00 BC'"),

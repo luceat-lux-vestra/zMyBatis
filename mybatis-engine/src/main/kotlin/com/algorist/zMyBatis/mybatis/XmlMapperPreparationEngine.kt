@@ -53,7 +53,7 @@ object XmlMapperPreparationEngine {
             is XmlMapperPreparationProjection.Result.Failed -> return PreparationResult.Failed(result.failure)
         }
 
-        val (validationFailure, hasDynamicDocuments) = validateProjectedDocuments(projection, request)
+        val (validationFailure, hasDynamicDocuments) = validateProjectedDocuments(projection, request, source)
         validationFailure?.let { return PreparationResult.Failed(it) }
 
         val foreachLocals = DynamicForeachProvenanceScanner.forMapperDocuments(
@@ -94,6 +94,7 @@ object XmlMapperPreparationEngine {
     private fun validateProjectedDocuments(
         projection: XmlMapperPreparationProjection.Result.Ready,
         request: MyBatisPreparationRequest,
+        source: XmlMapperPreparationSource,
     ): Pair<PreparationFailure?, Boolean> {
         val contents = projection.documents.map { it.content }
         MyBatisParameterMappingCapabilityAdmission.failureForSourceTexts(contents)
@@ -108,7 +109,7 @@ object XmlMapperPreparationEngine {
         if (dynamicDocuments.isNotEmpty()) {
             validateDynamicBoundTokenTopology(dynamicDocuments)?.let { return it to true }
         }
-        val usage = MyBatisInvocationContractFactory.XmlInvocationUsageScanner.scan(projection)
+        val usage = MyBatisInvocationContractFactory.XmlInvocationUsageScanner.scan(projection, source)
         rawSourceFailureP2(usage.rawUses, request)?.let { return it to dynamicDocuments.isNotEmpty() }
         return null to dynamicDocuments.isNotEmpty()
     }

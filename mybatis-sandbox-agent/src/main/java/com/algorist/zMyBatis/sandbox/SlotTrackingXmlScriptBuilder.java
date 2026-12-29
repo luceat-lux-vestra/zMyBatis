@@ -248,10 +248,16 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             String syntheticKey = allocateUniqueSyntheticKey(bindings);
             bindings.put(syntheticKey, delegateCollection);
             try {
+                // MyBatis copies outer bindings into each PrefixedContext. The delegate
+                // has already evaluated the collection when it invokes the body.
+                SqlNode body = iteration -> {
+                    iteration.getBindings().remove(syntheticKey);
+                    return contents.apply(iteration);
+                };
                 ForEachSqlNode delegate = new ForEachSqlNode(
                     configuration,
                     new SlotTrackingForEachIterationNode(
-                        contents, collectionExpression, item, trackedIndex, tracker, delegateCollection
+                        body, collectionExpression, item, trackedIndex, tracker, delegateCollection
                     ),
                     syntheticKey,
                     nullable,
@@ -269,7 +275,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             }
         }
 
-        private static String allocateUniqueSyntheticKey(Map<String, Object> bindings) {
+        private String allocateUniqueSyntheticKey(Map<String, Object> bindings) {
             if (!isKeyInUse(bindings, SYNTHETIC_COLLECTION_KEY)) {
                 return SYNTHETIC_COLLECTION_KEY;
             }
@@ -280,8 +286,8 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             return SYNTHETIC_COLLECTION_KEY + suffix;
         }
 
-        private static boolean isKeyInUse(Map<String, Object> bindings, String candidate) {
-            if (bindings.containsKey(candidate)) {
+        private boolean isKeyInUse(Map<String, Object> bindings, String candidate) {
+            if (candidate.equals(item) || candidate.equals(index) || bindings.containsKey(candidate)) {
                 return true;
             }
             Object parameter = bindings.get(DynamicContext.PARAMETER_OBJECT_KEY);

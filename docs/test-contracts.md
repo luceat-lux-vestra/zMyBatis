@@ -189,17 +189,23 @@ A separate nullable Integer control compares stock default JDBC OTHER and the ma
 plain NULL inside COALESCE with a text alternative. For PostgreSQL, CHAR and BLOB nulls use
 character and oid respectively. VARCHAR and VARBINARY continue to use varchar and bytea.
 Renderer tests also cover pgjdbc's unspecified temporal nulls and rejection of national character nulls.
+The PostgreSQL timestamp-cast regression rejects non-null Instant and java.util.Date where
+a zoned literal would change the time. Conversely, casts to zoned types reject JDBC Date, Time
+and Timestamp where a local literal would lose the driver offset. OffsetDateTime retains
+independent range and precision tests.
 PostgreSQL date, timestamp and numeric bounds, Oracle CE year and offset limits and MySQL exact decimal casts
 have renderer tests. SQLite renderer tests distinguish BigInteger text from integer literals and
 preserve the widened Float value. H2 tests reject non-null Instant, java.util.Date and JDBC
 Date, Time and Timestamp values without verified session-zone semantics. Tests cover direct
 handlers and UnknownTypeHandler resolution, including positive controls for java.time local
-values and typed nulls. H2 also retains OffsetDateTime and external markers after ARRAY constructors.
+values and plain NULL for typed parameters in mixed-type COALESCE. H2 also retains OffsetDateTime
+and external markers after ARRAY constructors.
 These tests do not establish cross-database runtime equivalence.
 `Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
 Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions
 retain exact decimal casts. The same suite checks JSON input through preparation for nested
-string-keyed maps, including indexed caller and foreach bindings. SQLite lexer tests cover
+string-keyed maps, including indexed caller and foreach bindings. Raw HashMap and LinkedHashMap
+parameters accept JSON objects through JDK maps. Raw Map remains unsupported. SQLite lexer tests cover
 markers adjacent to keywords on either side. Generated foreach indexes retain a runtime raw
 approval record even when the index shadows the collection name. The item retains its caller
 origin across that shadowing and wins when the item and index names coincide. Unapproved map

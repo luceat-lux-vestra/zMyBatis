@@ -106,7 +106,7 @@ object MyBatisInvocationContractFactory {
                     projected.failure.code.ifBlank { CONTRACT_PROJECTION_FAILED },
                 )
         }
-        val scan = XmlInvocationUsageScanner.scan(projection)
+        val scan = XmlInvocationUsageScanner.scan(projection, source)
         val mapperMethod = source.mapperMethod
         if (mapperMethod != null) {
             return methodContract(
@@ -173,6 +173,9 @@ object MyBatisInvocationContractFactory {
         )
     }
 
+    private fun methodParameterId(parameter: JavaMethodParameterMetadata) =
+        InputRequirementId("method-param:${parameter.index}")
+
     private fun methodContract(
         statementId: StatementId,
         sourceRevisions: Map<SourceFileId, SourceRevision>,
@@ -185,7 +188,7 @@ object MyBatisInvocationContractFactory {
         val rawUsesByParameter = rawUsesByParameter(active, rawUses)
 
         val requirements = active.map { parameter ->
-            val id = InputRequirementId("method-param:${parameter.index}")
+            val id = methodParameterId(parameter)
             requirementByParameter[parameter.index] = id
             val rawEvidence = rawUsesByParameter[parameter.index].orEmpty()
             InputRequirement(
@@ -448,7 +451,27 @@ object MyBatisInvocationContractFactory {
             val objectEvidence: List<InputEvidence>,
         )
 
-        fun scan(projection: XmlMapperPreparationProjection.Result.Ready): Result {
+        private fun positionalAliases(source: XmlMapperPreparationSource): Set<String> {
+            val method = source.mapperMethod ?: return emptySet()
+            val active = method.parameters.filterNot(::isSpecialParameter)
+            val positional = active.filter { parameter ->
+                when (mapperMethodExpectedType(parameter).shape) {
+                    InputShape.LIST, InputShape.ARRAY -> true
+                    else -> false
+                }
+            }.mapTo(hashSetOf(), ::methodParameterId)
+            if (positional.isEmpty()) return emptySet()
+            val ids = active.associate { it.index to methodParameterId(it) }
+            val evidence = SourceEvidence(method.mapperSource.fileId, method.mapperSource.revision, method.methodSourceRange)
+            return methodAliases(active, ids, evidence)
+                .filter { it.requirementId in positional }
+                .mapTo(hashSetOf()) { it.name }
+        }
+
+        fun scan(
+            projection: XmlMapperPreparationProjection.Result.Ready,
+            source: XmlMapperPreparationSource,
+        ): Result {
             val documents = projection.documents.map(::parseDocument)
             val fragments = buildMap {
                 documents.forEach { document ->
@@ -465,7 +488,7 @@ object MyBatisInvocationContractFactory {
             val rootDocument = documents.single { it.projected.rootStatementDocument }
             val rootStatement = directChildren(rootDocument.document.documentElement)
                 .single { it.tagName in setOf("select", "insert", "update", "delete") }
-            val scan = ScanState()
+            val scan = ScanState(positionalAliases(source))
             inspectNode(
                 node = rootStatement,
                 variables = emptyMap(),
@@ -554,21 +577,14 @@ object MyBatisInvocationContractFactory {
                         )
                     }
                 "foreach" -> {
-                    substitute(node.getAttribute("item"), variables).trim()
-                        .takeIf(String::isNotEmpty)
-                        ?.let(scan::declareLocal)
-                    substitute(node.getAttribute("index"), variables).trim()
-                        .takeIf(String::isNotEmpty)
-                        ?.let(scan::declareLocal)
-                    substitute(node.getAttribute(ALIAS_COLLECTION), variables).trim()
-                        .takeIf(String::isNotEmpty)
-                        ?.let { expression ->
-                            scan.requiresCallerObject = true
-                            scan.objectEvidence += InputEvidence.ForeachCollection(
-                                expression = expression,
-                                source = source,
-                            )
-                        }
+                    val expression = substitute(node.getAttribute(ALIAS_COLLECTION), variables).trim()
+                    val item = substitute(node.getAttribute("item"), variables).trim()
+                    val index = substitute(node.getAttribute("index"), variables).trim()
+                    scan.declareIteration(expression, item, index)
+                    if (expression.isNotEmpty()) {
+                        scan.requiresCallerObject = true
+                        scan.objectEvidence += InputEvidence.ForeachCollection(expression, source)
+                    }
                 }
                 "bind" -> {
                     val name = substitute(node.getAttribute("name"), variables).trim()
@@ -693,23 +709,36 @@ object MyBatisInvocationContractFactory {
             val element: Element,
         )
 
-        private class ScanState {
+        private class ScanState(private val positionalAliases: Set<String>) {
             var requiresCallerObject: Boolean = false
             val rawUses = mutableListOf<RawUse>()
             val objectEvidence = mutableListOf<InputEvidence>()
             // A local captures its caller roots at assignment time. Later rebindings
-            // cannot change an earlier alias. Foreach identities stay runtime-owned.
-            private data class Binding(val origins: Set<String>, val guaranteed: Boolean = true)
+            // cannot change an earlier alias.
+            private data class Binding(
+                val origins: Set<String>,
+                val guaranteed: Boolean = true,
+                val positional: Boolean = false,
+            )
 
             private val scopes = ArrayDeque<MutableMap<String, Binding>>().apply { addLast(linkedMapOf()) }
 
-            fun declareLocal(name: String) {
-                scopes.last()[name] = Binding(emptySet())
+            private fun isPositional(expression: String): Boolean =
+                lookup(expression)?.positional ?: (expression in positionalAliases)
+
+            fun declareIteration(expression: String, item: String, index: String) {
+                // Resolve before either loop variable shadows the collection. A list or
+                // array ordinal is generated, while a map key comes from caller input.
+                val origins = callerRoots(expression)
+                if (index.isNotEmpty()) {
+                    scopes.last()[index] = Binding(if (isPositional(expression)) emptySet() else origins)
+                }
+                if (item.isNotEmpty()) scopes.last()[item] = Binding(origins)
             }
 
             fun bind(name: String, expression: String) {
                 val roots = if (isSelfContainedBindLiteral(expression)) emptySet() else callerRoots(expression)
-                scopes.last()[name] = Binding(roots)
+                scopes.last()[name] = Binding(roots, positional = isPositional(expression))
             }
 
             private fun lookup(name: String): Binding? =
@@ -755,11 +784,12 @@ object MyBatisInvocationContractFactory {
                 }
                 for ((name, bindings) in assignments) {
                     if (bindings.size < alternatives.size) {
-                        bindings.add(lookup(name) ?: Binding(setOf(name), guaranteed = false))
+                        bindings.add(lookup(name) ?: Binding(setOf(name), guaranteed = false, positional = name in positionalAliases))
                     }
                     scopes.last()[name] = Binding(
                         origins = bindings.flatMapTo(linkedSetOf()) { it.origins },
                         guaranteed = bindings.all { it.guaranteed },
+                        positional = bindings.all { it.positional },
                     )
                 }
             }

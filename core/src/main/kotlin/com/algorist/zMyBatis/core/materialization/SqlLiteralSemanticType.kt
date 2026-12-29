@@ -309,18 +309,19 @@ internal object SqlSemanticTypeResolver {
         UUID_TYPE to SqlLiteralSemanticType.UUID,
     )
 
-    // Core values lose the distinction between java.sql and java.time. H2 converts
-    // JDBC date/time setters through the session zone, but preserves local setObject values.
+    // Core values lose the distinction between java.sql and java.time. H2 applies
+    // the session zone to legacy setters. pgjdbc sends their offsets as unspecified
+    // parameters, so casts to zoned types can also differ from local SQL literals.
     private data class LocalMapping(val javaType: String, val handler: String)
 
-    private val h2LocalMappings = mapOf(
+    private val localTemporalMappings = mapOf(
         SqlLiteralSemanticType.LOCAL_DATE to LocalMapping(LOCAL_DATE_TYPE, LOCAL_DATE_HANDLER),
         SqlLiteralSemanticType.LOCAL_TIME to LocalMapping(LOCAL_TIME_TYPE, LOCAL_TIME_HANDLER),
         SqlLiteralSemanticType.LOCAL_DATE_TIME to LocalMapping(LOCAL_DATE_TIME_TYPE, LOCAL_DATE_TIME_HANDLER),
     )
 
-    fun isZoneDependentH2LocalBinding(type: SqlLiteralSemanticType, metadata: PreparedBindingMetadata): Boolean {
-        val local = h2LocalMappings[type] ?: return false
+    fun isZoneDependentLocalBinding(type: SqlLiteralSemanticType, metadata: PreparedBindingMetadata): Boolean {
+        val local = localTemporalMappings[type] ?: return false
         if (metadata.mappingJavaTypeIdentity == OBJECT_TYPE && metadata.typeHandlerIdentity == UNKNOWN_HANDLER) {
             return metadata.declaredJavaTypeIdentity?.value != local.javaType
         }

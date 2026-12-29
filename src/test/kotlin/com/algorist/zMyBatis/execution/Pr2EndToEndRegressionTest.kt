@@ -417,6 +417,22 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals("mybatis-raw-origin-budget-exceeded", result.failure.code)
     }
 
+    fun testRawAndTypedConcreteMapInputsUseJdkMaps() {
+        val body = "SELECT #{filters.name,javaType=java.lang.String,jdbcType=VARCHAR}"
+        val json = """{"name":"Ada"}"""
+        for (type in listOf("java.util.HashMap", "java.util.LinkedHashMap")) {
+            for (declaration in listOf(type, "$type<java.lang.String, java.lang.String>")) {
+                val result = prepareJsonInput(declaration, json, body)
+                assertTrue(declaration, result is PreparationResult.Success)
+                val prepared = (result as PreparationResult.Success).execution
+                assertEquals("SELECT ?", normalize(prepared.sqlWithPlaceholders))
+                assertEquals(InputValue.Text("Ada"), prepared.orderedBindings.single().value)
+            }
+        }
+        val refused = prepareJsonInput("java.util.Map", json, body) as PreparationResult.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, refused.failure.kind)
+    }
+
     fun testNestedMapAndListInputsFromJsonUseDeclaredValueTypes() {
         val inner = "java.util.HashMap<java.lang.String, java.lang.Integer>"
         val cases = listOf(
@@ -526,10 +542,29 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         }
     }
 
+    fun testBoundItemsAndGeneratedIndexesDoNotRequireCollectionRawApproval() {
+        val collection = "java.util.List<java.lang.String>"
+        for (fragment in listOf("#{entry}", raw("ordinal"))) {
+            val source = xmlSource(
+                body = """
+                    <select id="find">
+                        <bind name="rows" value="ids"/>
+                        SELECT <foreach collection="rows" item="entry" index="ordinal">$fragment</foreach>
+                    </select>
+                """.trimIndent(),
+                parameters = listOf(parameter(0, "ids", collection, "ids")),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            assertFalse(contract.requirements.single().usesRawInterpolation)
+        }
+    }
+
     fun testForeachShadowingPreservesCallerApprovalForItems() {
         val input = InputValue.ListValue(listOf(InputValue.Text("firstColumn")))
         val item = raw("col")
         val loops = listOf(
+            """<foreach collection="ids" item="col">$item</foreach>""",
+            """<foreach collection="ids" item="col"><bind name="alias" value="col"/>${raw("alias")}</foreach>""",
             """<foreach collection="ids" index="ids" item="col">$item</foreach>""",
             """<foreach collection="ids" index="col" item="col">$item</foreach>""",
             """<bind name="items" value="ids"/><foreach collection="items" index="items" item="col">$item</foreach>""",
@@ -539,7 +574,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 body = """<select id="find">SELECT $loop</select>""",
                 parameters = listOf(parameter(0, "ids", "java.util.List<java.lang.String>", "ids")),
             )
-            assertUnapprovedForeachRawRejected(source, input)
+            assertForeachRawApproval(source, input, "firstColumn")
         }
     }
 
@@ -549,11 +584,22 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             parameters = listOf(parameter(0, PARAM_FILTERS, "java.util.Map<java.lang.String, java.lang.Long>", PARAM_FILTERS)),
         )
         val values = InputValue.MapValue(mapOf("columnName" to InputValue.IntegerValue(BigInteger.ONE)))
-        assertUnapprovedForeachRawRejected(source, values)
+        assertForeachRawApproval(source, values, "columnName")
     }
 
-    private fun assertUnapprovedForeachRawRejected(source: XmlMapperPreparationSource, values: InputValue) {
-        val contract = MyBatisInvocationContractFactory.build(source)
+    private fun assertForeachRawApproval(source: XmlMapperPreparationSource, values: InputValue, expected: String) {
+        val approved = MyBatisInvocationContractFactory.build(source)
+        val caller = approved.requirements.single()
+        assertTrue(caller.usesRawInterpolation)
+        val pg = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val inputs = environment(approved, listOf(caller.id to values))
+        val prepared = prepareXml(source, approved, inputs, pg.effectiveDatabaseId)
+        assertEquals("SELECT $expected", normalize(prepared.sqlWithPlaceholders))
+        assertTrue(prepared.rawInterpolations.any { it.requirementId == caller.id })
+        val decision = leapExecutionApprovalDecision(showSqlPreview = false, safetyFlags = freeze(prepared, pg).safetyFlags)
+        assertTrue(LeapExecutionApprovalReason.RAW_INTERPOLATION in decision.reasons)
+
+        val contract = withoutRawApproval(approved)
         val requirement = contract.requirements.single()
         assertFalse(requirement.usesRawInterpolation)
         val env = environment(contract, listOf(requirement.id to values))
@@ -900,7 +946,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 parameter(1, "col", JAVA_STRING, "col"),
             ),
         )
-        val foreachShadowContract = MyBatisInvocationContractFactory.build(foreachShadowSource)
+        val shadowContract = MyBatisInvocationContractFactory.build(foreachShadowSource)
+        assertTrue(shadowContract.requirements.first().usesRawInterpolation)
+        assertFalse(shadowContract.requirements.last().usesRawInterpolation)
+        val foreachShadowContract = withoutRawApproval(shadowContract)
         val foreachShadowEnv = environment(
             foreachShadowContract,
             listOf(
@@ -999,17 +1048,17 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue(overflowDateRes is PreparationResult.Failed)
         assertEquals("java-parameter-value-out-of-range", (overflowDateRes as PreparationResult.Failed).failure.code)
 
-        // Valid java.util.Date preserves instant via TIMESTAMPTZ without ZoneId.systemDefault() drift
+        // Preserve the instant through preparation. A zoned literal would change a timestamp cast.
         val instant = Instant.parse("2026-11-18T03:00:17Z")
         val validDateEnv = environment(
             utilDateContract,
             listOf(utilDateContract.requirements.single().id to InputValue.InstantValue(instant)),
         )
         val validDatePrepared = prepareXml(utilDateSource, utilDateContract, validDateEnv, pgTarget.effectiveDatabaseId)
-        val validDatePlan = freeze(validDatePrepared, pgTarget)
-        val validDateMat = NativeExecutionPlanMaterializer.materialize(validDatePlan, validator)
-            as PreparedPlanSqlMaterializationResult.Ready
-        assertEquals("SELECT TIMESTAMPTZ '2026-11-18T03:00:17Z'", normalize(validDateMat.artifact.executionSql))
+        assertEquals(InputValue.InstantValue(instant), validDatePrepared.orderedBindings.single().value)
+        val pgDate = NativeExecutionPlanMaterializer.materialize(freeze(validDatePrepared, pgTarget), validator)
+            as PreparedPlanSqlMaterializationResult.Failed
+        assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, pgDate.failure.kind)
 
         val h2 = target(ConventionalMyBatisDatabaseIds.H2, SqlDialect.H2)
         val h2Date = prepareXml(utilDateSource, utilDateContract, validDateEnv, h2.effectiveDatabaseId)

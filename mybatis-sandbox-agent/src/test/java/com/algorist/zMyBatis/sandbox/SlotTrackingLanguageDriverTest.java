@@ -719,6 +719,35 @@ public class SlotTrackingLanguageDriverTest {
     }
 
     @Test
+    public void foreachHidesSyntheticKeysFromOptionalLookupsAndKeepsLoopNames() throws Exception {
+        String script = """
+            <script>
+              SELECT 1
+              <foreach collection="ids" item="id">
+                <if test="__zmybatis_foreach_collection__ != null">WHERE 1 = 0</if>
+                <foreach collection="ids" item="n">
+                  <if test="__zmybatis_foreach_collection__1 != null">AND 2 = 0</if>
+                </foreach>
+              </foreach>
+              <foreach collection="ids" item="__zmybatis_foreach_collection__">
+                <if test="__zmybatis_foreach_collection__ == 1">AND 3 = 3</if>
+              </foreach>
+            </script>
+            """;
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("ids", List.of(1));
+        for (boolean includeNull : List.of(false, true)) {
+            if (includeNull) {
+                params.put("__zmybatis_foreach_collection__", null);
+            }
+            BoundSql stock = stockScriptBoundSql(script, params);
+            Map<String, Object> sandbox = invokeSandboxScript(script, "SINGLE", params, "java.util.Map");
+            assertEquals("READY", sandbox.get("status"));
+            assertEquals(stock.getSql(), sandbox.get("sql"));
+        }
+    }
+
+    @Test
     public void foreachPreservesCallerAndNestedBindingsNamedLikeSyntheticCollectionKey() throws Exception {
         String script = "<script>"
             + "SELECT ${__zmybatis_foreach_collection__}, "

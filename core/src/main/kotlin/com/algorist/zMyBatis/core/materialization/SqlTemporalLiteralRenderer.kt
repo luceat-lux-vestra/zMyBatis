@@ -108,7 +108,9 @@ internal object SqlTemporalLiteralRenderer {
             return RenderResult.ValueUnsupported
         }
         return when (dialect) {
-            SqlDialect.POSTGRESQL -> renderPostgresTimestamp(utc.toLocalDateTime(), zoned = true)
+            // pgjdbc setTimestamp leaves the type unspecified. A TIMESTAMPTZ literal
+            // changes local timestamp and date casts when the server and JVM zones differ.
+            SqlDialect.POSTGRESQL -> RenderResult.ValueUnsupported
             SqlDialect.ORACLE -> {
                 if (!isSupportedOracleYear(utc.year)) return RenderResult.ValueUnsupported
                 val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
@@ -167,7 +169,12 @@ internal object SqlTemporalLiteralRenderer {
         // Normalize extended years and offsets beyond PostgreSQL's 15:59:59 displacement
         // to UTC. A local date outside the timestamp range can still represent a valid instant.
         if (value.year !in 1..9999 || kotlin.math.abs(value.offset.totalSeconds) >= 16 * 3600) {
-            return renderInstant(SqlDialect.POSTGRESQL, value.toInstant())
+            val utc = try {
+                value.withOffsetSameInstant(ZoneOffset.UTC)
+            } catch (_: DateTimeException) {
+                return RenderResult.ValueUnsupported
+            }
+            return renderPostgresTimestamp(utc.toLocalDateTime(), zoned = true)
         }
         if (value.nano % NANOS_PER_MICROSECOND != 0) return RenderResult.ValueUnsupported
         val offset = formatNumericOffset(value.offset, allowSeconds = true) ?: return RenderResult.ValueUnsupported

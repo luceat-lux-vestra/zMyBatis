@@ -292,15 +292,24 @@ Under stock MyBatis 3.6.0, ordinary `#{id}` / `#{name}` placeholders leave
   `JavaAnnotationSourceCaptureAdapter`), emitting pure `:core` scalar metadata so `:core` and
   `:mybatis-engine` remain completely free of IntelliJ PSI dependencies.
 
-PostgreSQL time and timestamp literals, including `Instant` and `OffsetDateTime`, must be exact
+PostgreSQL time and timestamp literals, including `OffsetDateTime`, must be exact
 to the microsecond. Materialization rejects finer values with `BINDING_VALUE_UNSUPPORTED` before
 dispatch because PostgreSQL would round them. This also applies to supported MySQL time and
 datetime literals. SQL Server permits 100-nanosecond steps.
 
+For non-null Instant and java.util.Date, stock MyBatis uses setTimestamp. The pinned pgjdbc
+driver sends an unspecified parameter. An explicit TIMESTAMPTZ literal can shift a cast to
+timestamp or date when the JVM and session zones differ. PostgreSQL materialization rejects
+these inputs until the conversion is proven. The same restriction applies to java.sql.Date,
+java.sql.Time and java.sql.Timestamp because pgjdbc can send an offset that a local literal
+loses on casts to zoned types. The local rows below apply to java.time mappings on PostgreSQL.
+OffsetDateTime retains its explicit offset.
+
 H2 applies its session time zone to JDBC date, time and timestamp setters. Without a verified
 session zone, the materializer rejects non-null java.sql.Date, java.sql.Time and java.sql.Timestamp
 along with Instant and java.util.Date. The local temporal rows below apply to java.time mappings
-on H2. Typed nulls do not undergo a time-zone conversion.
+on H2. H2 renders null parameters as plain NULL because its setNull leaves type inference to
+the surrounding expression, including mixed-type COALESCE.
 
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -312,9 +321,9 @@ on H2. Typed nulls do not undergo a time-zone conversion.
 | **LocalDate** | `DATE 'YYYY-MM-DD'` with year of era and optional ` BC` (4714-11-24 BC through 5874897-12-31 AD) | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults to `DateClass.INTEGER` milliseconds) |
 | **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven |
 | **LocalDateTime / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `LocalDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults `Date`/`Timestamp` to `INTEGER` milliseconds, which compares unequal to ISO text) |
-| **Instant / java.util.Date / OffsetDateTime** | `TIMESTAMPTZ 'ISO-8601'` | Typed refusal (fail closed: MySQL has no session-`time_zone`-independent timezone-aware literal, and `FROM_UNIXTIME` / local `TIMESTAMP` can collapse distinct instants across DST fallback unless UTC session state is proven) | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` (Oracle offset literal) | `CAST('...' AS datetimeoffset)` | `Instant` and `java.util.Date` refused without a verified session zone for JDBC `setTimestamp`. `OffsetDateTime` uses `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or `INTEGER`/`REAL` epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
+| **Instant / java.util.Date / OffsetDateTime** | `OffsetDateTime` only, `TIMESTAMPTZ 'ISO-8601'` | Typed refusal (fail closed: MySQL has no session-`time_zone`-independent timezone-aware literal, and `FROM_UNIXTIME` / local `TIMESTAMP` can collapse distinct instants across DST fallback unless UTC session state is proven) | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` (Oracle offset literal) | `CAST('...' AS datetimeoffset)` | `Instant` and `java.util.Date` refused without a verified session zone for JDBC `setTimestamp`. `OffsetDateTime` uses `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or `INTEGER`/`REAL` epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
 | **UUID** | `CAST('uuid' AS uuid)` | `'uuid'` | `'uuid'` | `CAST('uuid' AS uniqueidentifier)` | `CAST('uuid' AS uuid)` | `'uuid'` |
-| **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` | `CAST(NULL AS <h2Type>)` or `NULL` | `NULL` |
+| **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` | `NULL` | `NULL` |
 
 ---
 

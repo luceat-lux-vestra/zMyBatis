@@ -35,7 +35,6 @@ internal object SqlDialectLiteralRenderer {
     private const val SQL_DATE_UPPER = "DATE"
     private const val SQL_TIMESTAMP_UPPER = "TIMESTAMP"
     private const val SQL_TIMESTAMP_WITH_TIME_ZONE = "TIMESTAMP WITH TIME ZONE"
-    private const val SQL_NUMERIC_UPPER = "NUMERIC"
     private const val SQL_MSSQL_DECIMAL = "decimal(38, 10)"
     private const val SQL_MSSQL_DATETIMEOFFSET = "datetimeoffset"
 
@@ -98,26 +97,6 @@ internal object SqlDialectLiteralRenderer {
         SqlLiteralSemanticType.UUID to "uniqueidentifier",
     )
 
-    private val H2_NULL_TYPES = mapOf(
-        SqlLiteralSemanticType.BYTE to "TINYINT",
-        SqlLiteralSemanticType.SHORT to "SMALLINT",
-        SqlLiteralSemanticType.INTEGER to "INTEGER",
-        SqlLiteralSemanticType.LONG to "BIGINT",
-        SqlLiteralSemanticType.BIG_INTEGER to SQL_NUMERIC_UPPER,
-        SqlLiteralSemanticType.BIG_DECIMAL to SQL_NUMERIC_UPPER,
-        SqlLiteralSemanticType.FLOAT to "REAL",
-        SqlLiteralSemanticType.DOUBLE to "DOUBLE PRECISION",
-        SqlLiteralSemanticType.BOOLEAN to "BOOLEAN",
-        SqlLiteralSemanticType.STRING to "VARCHAR",
-        SqlLiteralSemanticType.BINARY to "VARBINARY",
-        SqlLiteralSemanticType.LOCAL_DATE to SQL_DATE_UPPER,
-        SqlLiteralSemanticType.LOCAL_TIME to "TIME",
-        SqlLiteralSemanticType.LOCAL_DATE_TIME to SQL_TIMESTAMP_UPPER,
-        SqlLiteralSemanticType.INSTANT to SQL_TIMESTAMP_WITH_TIME_ZONE,
-        SqlLiteralSemanticType.OFFSET_DATE_TIME to SQL_TIMESTAMP_WITH_TIME_ZONE,
-        SqlLiteralSemanticType.UUID to "UUID",
-    )
-
     fun render(dialect: SqlDialect, binding: PreparedBinding, mysqlLimit: Boolean = false): RenderResult {
         val metadata = binding.metadata
         if (metadata.parameterMode != "IN" || metadata.numericScale != null) {
@@ -132,7 +111,9 @@ internal object SqlDialectLiteralRenderer {
             return renderNull(dialect, semanticType, metadata.jdbcTypeIdentity ?: metadata.effectiveJdbcTypeIdentity)
         }
 
-        if (dialect == SqlDialect.H2 && SqlSemanticTypeResolver.isZoneDependentH2LocalBinding(semanticType, metadata)) {
+        if ((dialect == SqlDialect.H2 || dialect == SqlDialect.POSTGRESQL) &&
+            SqlSemanticTypeResolver.isZoneDependentLocalBinding(semanticType, metadata)
+        ) {
             return RenderResult.ValueUnsupported
         }
         return renderNonNull(dialect, semanticType, binding)
@@ -267,7 +248,9 @@ internal object SqlDialectLiteralRenderer {
             return RenderResult.Ready(NULL_LITERAL)
         }
         return when (dialect) {
-            SqlDialect.MYSQL, SqlDialect.SQLITE -> RenderResult.Ready(NULL_LITERAL)
+            // H2 setNull leaves type inference to the expression. Casting can coerce
+            // an unrelated COALESCE fallback to the caller's declared JDBC type.
+            SqlDialect.MYSQL, SqlDialect.SQLITE, SqlDialect.H2 -> RenderResult.Ready(NULL_LITERAL)
             SqlDialect.POSTGRESQL -> when (jdbcType) {
                 // pgjdbc setNull distinguishes BPCHAR from VARCHAR and OID from BYTEA.
                 SqlSemanticTypeResolver.JDBC_CHAR -> castNull("character")
@@ -276,7 +259,6 @@ internal object SqlDialectLiteralRenderer {
             }
             SqlDialect.ORACLE -> castNull(ORACLE_NULL_TYPES[semanticType])
             SqlDialect.MSSQL -> castNull(MSSQL_NULL_TYPES[semanticType])
-            SqlDialect.H2 -> castNull(H2_NULL_TYPES[semanticType])
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }

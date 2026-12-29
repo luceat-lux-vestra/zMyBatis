@@ -72,7 +72,10 @@ object JavaParameterTypeContract {
     private fun temporalScalarType(rawType: String): InputScalarType? = TEMPORAL_SCALAR_TYPES[rawType]
 
     // These declarations can use the sandbox's insertion-ordered JDK map representation.
-    private val supportedMaps = setOf("java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap")
+    private val concreteMaps = setOf("java.util.HashMap", "java.util.LinkedHashMap")
+    private val supportedMaps = concreteMaps + "java.util.Map"
+
+    fun isConcreteMap(rawType: String): Boolean = rawType in concreteMaps
 
     fun isSupportedMap(rawType: String): Boolean = rawType in supportedMaps
 
