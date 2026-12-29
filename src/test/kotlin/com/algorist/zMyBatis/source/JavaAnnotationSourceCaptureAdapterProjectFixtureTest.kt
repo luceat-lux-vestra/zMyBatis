@@ -484,6 +484,27 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         )
     }
 
+    fun testAnnotatedMapperCapturesDtoGetterTypeAndSnapshot() {
+        val query = myFixture.addClass(
+            "package fixture; public class Query { public java.time.LocalDate getDay() { return null; } }",
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface QueryMapper {
+                @Select("SELECT #{day}") Object find(Query query);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(Query", "find")
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        assertEquals("java.time.LocalDate", capture.parameters.single().dtoProperties?.types?.get("day")?.value)
+        assertTrue(capture.additionalAuthoritySnapshots.any { it.fileId.value == "vfs:${query.containingFile.virtualFile.url}" })
+    }
+
     fun testUncommittedEnumInterfaceParentIsCapturedBeforeGetterDiscovery() {
         val parent = myFixture.addClass(
             """package fixture; public interface Parent { default String getName() { return "label"; } }""",

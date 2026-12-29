@@ -30,6 +30,7 @@ import com.algorist.zMyBatis.core.preparation.PreparationSource
 import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
 import com.algorist.zMyBatis.core.source.CapturedStatement
 import com.algorist.zMyBatis.core.source.JavaAnnotationStatementCapture
+import com.algorist.zMyBatis.core.source.JavaDtoProperties
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
 import com.algorist.zMyBatis.core.source.JavaStatementId
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
@@ -52,6 +53,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private const val ENABLED = "enabled"
 
 class P2CallerAuthorityParityTest {
     private val rawOpen = String(charArrayOf(36.toChar(), 123.toChar()))
@@ -151,7 +154,11 @@ class P2CallerAuthorityParityTest {
                 </select>
             """.trimIndent(),
             mapperParameters = listOf(
-                parameter(0, "filter", "com.acme.Filter", "filter"),
+                parameter(0, "filter", "com.acme.Filter", "filter").copy(
+                    dtoProperties = JavaDtoProperties(
+                        mapOf(ENABLED to JavaTypeIdentity("boolean"), "tenantId" to JavaTypeIdentity("long")),
+                    ),
+                ),
             ),
         )
         val contract = MyBatisInvocationContractFactory.build(source)
@@ -164,7 +171,7 @@ class P2CallerAuthorityParityTest {
             listOf(
                 contract.requirements.single().id to InputValue.ObjectValue(
                     linkedMapOf(
-                        "enabled" to InputValue.BooleanValue(true),
+                        ENABLED to InputValue.BooleanValue(true),
                         "tenantId" to integer(77),
                     ),
                 ),
@@ -221,7 +228,7 @@ class P2CallerAuthorityParityTest {
                 requirement.id to InputValue.ObjectValue(
                     linkedMapOf(
                         "column" to InputValue.Text("name"),
-                        "enabled" to InputValue.BooleanValue(true),
+                        ENABLED to InputValue.BooleanValue(true),
                         "ids" to InputValue.ListValue(listOf(integer(7), integer(9))),
                         "name" to InputValue.Text("pro"),
                     ),

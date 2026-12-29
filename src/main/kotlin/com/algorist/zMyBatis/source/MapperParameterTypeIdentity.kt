@@ -1,10 +1,13 @@
 package com.algorist.zMyBatis.source
 
 import com.algorist.zMyBatis.core.input.JavaParameterTypeContract
+import com.algorist.zMyBatis.core.source.JavaDtoProperties
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
 import com.intellij.psi.CommonClassNames
 import com.intellij.psi.PsiArrayType
+import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
+import com.intellij.psi.PsiModifier
 import com.intellij.psi.PsiPrimitiveType
 import com.intellij.psi.PsiType
 import com.intellij.psi.PsiWildcardType
@@ -29,4 +32,34 @@ private fun isResolvableMapperType(type: PsiType): Boolean = when (type) {
     is PsiWildcardType -> type.bound?.let(::isResolvableMapperType) ?: true
     is PsiClassType -> type.resolve() != null && type.parameters.all(::isResolvableMapperType)
     else -> false
+}
+
+// Inherited and generic properties require additional source authority and type substitutions.
+internal fun PsiClass.isDirectSourceDto(): Boolean =
+    JavaAnnotationSourceCaptureAdapter.isEditableJavaSource(this) && !isInterface && !isRecord && !isEnum &&
+        !hasTypeParameters() && extendsListTypes.isEmpty() && implementsListTypes.isEmpty()
+
+internal fun declaredDtoProperties(type: PsiClass): JavaDtoProperties {
+    val types = linkedMapOf<String, JavaTypeIdentity>()
+    for (field in type.fields) {
+        if (field.hasModifierProperty(PsiModifier.STATIC)) continue
+        types[field.name] = field.type.mapperParameterTypeIdentity() ?: continue
+    }
+    // MyBatis prefers a getter to its backing field. Never fall back to a field
+    // when there are competing getters or an unresolved return type.
+    val getters = mutableSetOf<String>()
+    for (method in type.methods) {
+        if (method.hasModifierProperty(PsiModifier.STATIC) || method.parameterList.parametersCount != 0) continue
+        val name = method.name
+        val suffix = when {
+            name.startsWith("get") -> name.drop(3)
+            name.startsWith("is") -> name.drop(2)
+            else -> continue
+        }
+        if (suffix.isEmpty()) continue
+        val property = java.beans.Introspector.decapitalize(suffix)
+        val identity = method.returnType?.mapperParameterTypeIdentity()
+        if (getters.add(property) && identity != null) types[property] = identity else types.remove(property)
+    }
+    return JavaDtoProperties(types)
 }

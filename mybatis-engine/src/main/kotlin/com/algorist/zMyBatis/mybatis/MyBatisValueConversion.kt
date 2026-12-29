@@ -2,6 +2,10 @@ package com.algorist.zMyBatis.mybatis
 
 import com.algorist.zMyBatis.core.input.ExpectedInputType
 import com.algorist.zMyBatis.core.input.InputAlias
+import com.algorist.zMyBatis.core.input.InputCodec
+import com.algorist.zMyBatis.core.input.InputDecodeResult
+import com.algorist.zMyBatis.core.input.InputKind
+import com.algorist.zMyBatis.core.input.InputNullability
 import com.algorist.zMyBatis.core.input.InputRequirement
 import com.algorist.zMyBatis.core.input.InputScalarType
 import com.algorist.zMyBatis.core.input.InputShape
@@ -9,6 +13,7 @@ import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.input.JavaParameterTypeContract
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
+import com.algorist.zMyBatis.core.source.JavaDtoProperties
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
 import java.lang.reflect.Array as ReflectArray
 import java.math.BigDecimal
@@ -125,6 +130,37 @@ internal object MyBatisValueConversion {
         } else {
             toRuntimeValue(value, expectedType.javaTypeIdentity, tagDtoForThisParam)
         }
+    }
+
+    // Convert before OGNL runs so aliases and foreach locals see the declared runtime type too.
+    fun dtoRuntimeValue(
+        value: InputValue.ObjectValue,
+        properties: JavaDtoProperties,
+        requirement: InputRequirement,
+    ): RuntimeValueResult {
+        if (!inputComplexityIsBounded(listOf(value))) {
+            return RuntimeValueResult.Failed(PreparationFailure(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, VALUE_TOO_COMPLEX))
+        }
+        val converted = linkedMapOf<String, Any?>()
+        for ((name, entry) in value.entries) {
+            val type = properties.types[name] ?: return unsupportedValue()
+            val expected = JavaParameterTypeContract.expectedType(type, InputKind.BOUND)
+            if (expected.shape == InputShape.OBJECT) return unsupportedValue()
+            if (entry == InputValue.NullValue && expected.nullability == InputNullability.NON_NULL) return typeMismatch()
+            val input = when {
+                entry is InputValue.Text && (expected.shape == InputShape.TEMPORAL || expected.scalarType == InputScalarType.UUID) -> {
+                    val field = requirement.copy(kind = InputKind.BOUND, expectedType = expected)
+                    (InputCodec.decode(entry.value, field) as? InputDecodeResult.Success)?.value ?: return typeMismatch()
+                }
+                entry is InputValue.ArrayValue && expected.shape == InputShape.LIST -> InputValue.ListValue(entry.elements)
+                else -> entry
+            }
+            when (val result = invocationRuntimeValue(input, expected, tagDtoObjects = true)) {
+                is RuntimeValueResult.Ready -> converted[name] = result.value
+                is RuntimeValueResult.Failed -> return result
+            }
+        }
+        return RuntimeValueResult.Ready(AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, converted))
     }
 
     private fun enumRuntimeValue(

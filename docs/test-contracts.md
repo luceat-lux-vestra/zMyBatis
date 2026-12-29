@@ -214,7 +214,13 @@ that trim overrides can discard markers while keeping both mappings. Preparation
 ambiguous XML-only roots, indexed keys, captured bean fields and active versus skipped trim branches.
 An XML-only DTO cannot derive the getter type for a date from JSON text. Direct bindings and
 bind aliases fail before a plan is created. Tests also reject DTO stringification in `bind`
-and retain ordinary field binding on a mapper-backed DTO.
+and retain ordinary field binding on a mapper-backed DTO with captured property types.
+The XML project fixture reads a LocalDate getter and an int field from Java source, checks
+JSON conversion for direct and bind-alias values, rejects incomplete, malformed, unknown
+or out-of-range input and invalidates stale DTO snapshots. The Java annotation fixture
+checks getter type and source capture. Engine tests reject unproven DTO bindings without
+blocking an independent scalar argument. The PostgreSQL renderer test checks a DATE literal
+for a JSON date string after mapper-backed DTO preparation.
 A parameter declared as `Object` also rejects ambiguous `size` access but permits an explicit
 indexed key. The same rule applies to JSON objects in `Object` elements of lists and collections,
 in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain

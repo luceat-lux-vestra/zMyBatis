@@ -40,6 +40,9 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 
+private const val ORDER_MAPPER_PATH = "fixture/OrderMapper.java"
+private const val ORDER_MAPPER_CLASS = "fixture.OrderMapper"
+
 class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixtureTestCase() {
     override fun getProjectDescriptor() = JAVA_21
 
@@ -547,6 +550,68 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
     }
 
+    fun testDtoPropertyTypeSurvivesJsonAndBindAliasWithSourceFreshness() {
+        val dto = myFixture.addFileToProject(
+            "fixture/Query.java",
+            """
+            package fixture;
+            public class Query {
+                private java.time.LocalDate day;
+                public java.time.LocalDate getDay() { return day; }
+                public int id;
+            }
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(ORDER_MAPPER_PATH, "package fixture; interface OrderMapper { Object find(Query query); }")
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val statement = statementId(ORDER_MAPPER_CLASS, "find")
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statement))
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8" ?>
+            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+            <mapper namespace="$ORDER_MAPPER_CLASS">
+                <select id="find" parameterType="fixture.Query">
+                    <bind name="alias" value="day"/>
+                    SELECT #{day}, #{alias}, #{id}
+                </select>
+            </mapper>
+        """.trimIndent()
+        val graph = StatementSourceGraph(
+            CapturedStatement(statement, StatementKind.SELECT, SourceRange(0, xml.length)),
+            listOf(SourceSnapshot(statement.sourceFileId, SourceRevision("xml-r1"), xml)),
+            emptyList(),
+        )
+        val source = XmlMapperPreparationSource(graph, mapperMethod = capture)
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val requirement = contract.requirements.single()
+        fun prepare(json: String): PreparationResult {
+            val input = InputCodec.decode(json, requirement) as InputDecodeResult.Success
+            val provided = ProvidedInput(requirement.id, input.value, ExecutionInputOrigin.USER_ENTERED)
+            val env = InputEnvironment.validate(contract, listOf(provided)) as InputEnvironmentResult.Success
+            val request = MyBatisPreparationRequest.create(source, contract, env.environment) as PreparationRequestResult.Ready
+            return XmlMapperPreparationEngine.prepare(request.request)
+        }
+        val result = prepare("""{"day":"2026-01-01","id":7}""") as PreparationResult.Success
+        val day = InputValue.DateValue(java.time.LocalDate.of(2026, 1, 1))
+        assertEquals(
+            listOf(day, day, InputValue.IntegerValue(java.math.BigInteger.valueOf(7))),
+            result.execution.orderedBindings.map { it.value },
+        )
+        assertTrue(prepare("""{"day":"invalid","id":7}""") is PreparationResult.Failed)
+        assertTrue(prepare("""{"id":7}""") is PreparationResult.Failed)
+        assertTrue(prepare("""{"day":"2026-01-01","id":7,"other":"unknown"}""") is PreparationResult.Failed)
+        assertTrue(prepare("""{"day":"2026-01-01","id":2147483648}""") is PreparationResult.Failed)
+        assertEquals("vfs:${dto.virtualFile.url}", capture.additionalSourceSnapshots.single().fileId.value)
+        val document = checkNotNull(FileDocumentManager.getInstance().getDocument(dto.virtualFile))
+        WriteCommandAction.runWriteCommandAction(project) {
+            document.setText(document.text.replace("java.time.LocalDate", "String"))
+        }
+        assertTrue(
+            StatementSourceGraphRevalidator.revalidateSnapshots(capture.additionalSourceSnapshots)
+                is SourceGraphRevalidationResult.Failed,
+        )
+    }
+
     fun testEnumHierarchyIsRediscoveredAfterUncommittedParentEdits() {
         val parent = myFixture.addFileToProject(
             "fixture/Parent.java",
@@ -555,7 +620,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         val middle = myFixture.addFileToProject("fixture/Middle.java", "package fixture; public interface Middle {}")
         val labels = myFixture.addFileToProject("fixture/Labels.java", "package fixture; public interface Labels {}")
         myFixture.addFileToProject("fixture/State.java", "package fixture; public enum State implements Labels { OPEN }")
-        myFixture.addFileToProject("fixture/OrderMapper.java", "package fixture; interface OrderMapper { Object find(State state); }")
+        myFixture.addFileToProject(ORDER_MAPPER_PATH, "package fixture; interface OrderMapper { Object find(State state); }")
         IndexingTestUtil.waitUntilIndexesAreReady(project)
         val files = FileDocumentManager.getInstance()
         val middleDoc = checkNotNull(files.getDocument(middle.virtualFile))
@@ -567,7 +632,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         val psi = PsiDocumentManager.getInstance(project)
         assertFalse(psi.isCommitted(labelsDoc))
         assertFalse(psi.isCommitted(middleDoc))
-        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statementId("fixture.OrderMapper", "find")))
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statementId(ORDER_MAPPER_CLASS, "find")))
         for (file in listOf(labels, middle, parent)) {
             assertTrue(capture.additionalSourceSnapshots.any { it.fileId.value == "vfs:${file.virtualFile.url}" })
         }
@@ -596,7 +661,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
             """.trimIndent(),
         )
         myFixture.addFileToProject(
-            "fixture/OrderMapper.java",
+            ORDER_MAPPER_PATH,
             """
             package fixture;
 
@@ -609,7 +674,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
         IndexingTestUtil.waitUntilIndexesAreReady(project)
 
-        val stmtId = statementId("fixture.OrderMapper", "findByStatus")
+        val stmtId = statementId(ORDER_MAPPER_CLASS, "findByStatus")
         val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, stmtId))
         val param = capture.parameters.single()
         assertEquals("fixture.OrderStatus", param.typeIdentity.value)
@@ -621,7 +686,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         val xmlContent = """
             <?xml version="1.0" encoding="UTF-8" ?>
             <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-            <mapper namespace="fixture.OrderMapper">
+            <mapper namespace="$ORDER_MAPPER_CLASS">
                 <select id="findByStatus">SELECT * FROM orders WHERE status = #{status}</select>
             </mapper>
         """.trimIndent()

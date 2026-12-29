@@ -30,6 +30,7 @@ import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
 import com.algorist.zMyBatis.core.source.CapturedStatement
 import com.algorist.zMyBatis.core.source.ConventionalMyBatisDatabaseIds
 import com.algorist.zMyBatis.core.source.JavaEnumMetadata
+import com.algorist.zMyBatis.core.source.JavaDtoProperties
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
 import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
@@ -156,19 +157,29 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
     fun testDtoParameterTypeEndToEndPreparesAndMaterializesAcrossAllSixDialects() {
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
         val ownerId = UUID.fromString("123e4567-e89b-12d3-a456-426614174000")
-        fun orderSource(status: String) = xmlSource(
+        fun orderSource(status: String, ownerType: String) = xmlSource(
             body = """
                 <select id="find" parameterType="com.acme.OrderSearchDto">
                     SELECT id FROM orders WHERE status = #{$status} AND balance = balance-#{delta} AND owner_id = #{ownerId}
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, PARAM_QUERY, "com.acme.OrderSearchDto", null)),
+            parameters = listOf(
+                parameter(0, PARAM_QUERY, "com.acme.OrderSearchDto", null).copy(
+                    dtoProperties = JavaDtoProperties(
+                        mapOf(
+                            PARAM_STATUS to JavaTypeIdentity(JAVA_STRING),
+                            "delta" to JavaTypeIdentity(BigInteger::class.java.name),
+                            PROP_OWNER_ID to JavaTypeIdentity(ownerType),
+                        ),
+                    ),
+                ),
+            ),
         )
         val dtoInput = InputValue.ObjectValue(
             mapOf(
                 PARAM_STATUS to InputValue.Text("OPEN"),
                 "delta" to InputValue.IntegerValue(BigInteger.valueOf(-5)),
-                "ownerId" to InputValue.UuidValue(ownerId),
+                PROP_OWNER_ID to InputValue.UuidValue(ownerId),
             ),
         )
         val expectations = listOf(
@@ -188,8 +199,12 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         expectations.forEach { (dbId, dialect, expectedSql) ->
             val target = target(dbId, dialect)
-            fun prepare(status: String, input: InputValue.ObjectValue): com.algorist.zMyBatis.core.preparation.PreparedExecution {
-                val source = orderSource(status)
+            fun prepare(
+                status: String,
+                input: InputValue.ObjectValue,
+                ownerType: String = UUID::class.java.name,
+            ): com.algorist.zMyBatis.core.preparation.PreparedExecution {
+                val source = orderSource(status, ownerType)
                 val contract = MyBatisInvocationContractFactory.build(source)
                 assertFalse(contract.isPreparationBlocked)
                 val env = environment(contract, listOf(contract.requirements.single().id to input))
@@ -203,7 +218,11 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, rejected.failure.kind)
             }
             val prepared = when (dialect) {
-                SqlDialect.MYSQL -> prepare(PARAM_STATUS, InputValue.ObjectValue(dtoInput.entries + ("ownerId" to InputValue.Text(ownerId.toString()))))
+                SqlDialect.MYSQL -> prepare(
+                    PARAM_STATUS,
+                    InputValue.ObjectValue(dtoInput.entries + (PROP_OWNER_ID to InputValue.Text(ownerId.toString()))),
+                    JAVA_STRING,
+                )
                 SqlDialect.MSSQL -> prepare("status,javaType=java.lang.String,jdbcType=NVARCHAR", dtoInput)
                 else -> original
             }
@@ -330,11 +349,30 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals(SQL_SELECT_ONE, normalize(skipped.execution.sqlWithPlaceholders))
     }
 
+    fun testDeclaredDtoDateIsMaterializedAsPostgresDate() {
+        val source = xmlSource(
+            body = """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT #{day}</select>""",
+            parameters = listOf(
+                parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null).copy(
+                    dtoProperties = JavaDtoProperties(mapOf("day" to JavaTypeIdentity(java.time.LocalDate::class.java.name))),
+                ),
+            ),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val input = InputValue.ObjectValue(mapOf("day" to InputValue.Text("2026-01-01")))
+        val env = environment(contract, listOf(contract.requirements.single().id to input))
+        val pg = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val prepared = prepareXml(source, contract, env, pg.effectiveDatabaseId)
+        val result = NativeExecutionPlanMaterializer.materialize(freeze(prepared, pg), DatabaseToolsSqlLexicalContextValidator(project))
+        val ready = result as PreparedPlanSqlMaterializationResult.Ready
+        assertEquals("SELECT DATE '2026-01-01'", normalize(ready.artifact.executionSql))
+    }
+
     fun testXmlOnlyDtoCannotInferBoundPropertyTypesFromJson() {
-        fun prepare(sql: String): PreparationResult {
+        fun prepare(sql: String, mapper: Boolean = false): PreparationResult {
             val source = xmlSource(
                 body = """<select id="find" parameterType="$TYPE_QUERY_DTO">$sql</select>""",
-                parameters = null,
+                parameters = if (mapper) listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)) else null,
             )
             val contract = MyBatisInvocationContractFactory.build(source)
             val input = InputValue.ObjectValue(mapOf("day" to InputValue.Text("2026-01-01")))
@@ -343,9 +381,12 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             return XmlMapperPreparationEngine.prepare(request.request)
         }
         for (sql in listOf("SELECT #{day}", """<bind name="alias" value="day"/>SELECT #{alias}""")) {
-            val failure = (prepare(sql) as PreparationResult.Failed).failure
-            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
-            assertEquals("xml-preparation-dto-property-type-unproven", failure.code)
+            for (mapper in listOf(false, true)) {
+                val failure = (prepare(sql, mapper) as PreparationResult.Failed).failure
+                assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
+                val expected = if (mapper) "mybatis-dto-property-type-unproven" else "xml-preparation-dto-property-type-unproven"
+                assertEquals(expected, failure.code)
+            }
         }
         val converted = prepare("""<bind name="text" value="'' + _parameter"/>SELECT #{text}""") as PreparationResult.Failed
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, converted.failure.kind)
@@ -930,7 +971,11 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         val boundSource = xmlSource(
             body = """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT #{id}</select>""",
-            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+            parameters = listOf(
+                parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null).copy(
+                    dtoProperties = JavaDtoProperties(mapOf("id" to JavaTypeIdentity(BigInteger::class.java.name))),
+                ),
+            ),
         )
         val boundContract = MyBatisInvocationContractFactory.build(boundSource)
         val id = InputValue.IntegerValue(BigInteger.ONE)
@@ -959,7 +1004,11 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     SELECT <foreach collection="items" item="x" separator=",">/*${raw(PROP_ITEMS)}*/ #{x}</foreach>
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+            parameters = listOf(
+                parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null).copy(
+                    dtoProperties = JavaDtoProperties(mapOf(PROP_ITEMS to JavaTypeIdentity(TYPE_STRING_LIST))),
+                ),
+            ),
         )
         val scalarArrayContract = MyBatisInvocationContractFactory.build(scalarArrayForeachSource)
         val scalarArrayEnv = environment(
@@ -1847,7 +1896,11 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         val dtoSelfAndNullSrc = xmlSource(
             body = """<select id="find"><bind name="byKey" value="#{'k': left}"/>SELECT 1 <if test="left != null and left == param1 and byKey['k'].id == 1">WHERE id = #{left.id}</if></select>""",
-            parameters = listOf(parameter(0, "left", TYPE_ITEM_DTO, "left")),
+            parameters = listOf(
+                parameter(0, "left", TYPE_ITEM_DTO, "left").copy(
+                    dtoProperties = JavaDtoProperties(mapOf("id" to JavaTypeIdentity(JAVA_LONG))),
+                ),
+            ),
         )
         val dtoSelfContract = MyBatisInvocationContractFactory.build(dtoSelfAndNullSrc)
         val dtoSelfEnv = environment(
@@ -2133,6 +2186,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         private const val PARAM_FIELD = "field"
         private const val PARAM_VALUE = "value"
         private const val PROP_NESTED = "nested"
+        private const val PROP_OWNER_ID = "ownerId"
         private const val PROP_ITEMS = "items"
         private const val TYPE_STRING_LIST = "java.util.List<java.lang.String>"
         private const val CODE_DTO_STRING_UNSUPPORTED = "mybatis-dto-raw-interpolation-unsupported"

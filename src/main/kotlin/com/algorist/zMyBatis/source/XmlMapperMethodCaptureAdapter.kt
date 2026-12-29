@@ -1,5 +1,6 @@
 package com.algorist.zMyBatis.source
 
+import com.algorist.zMyBatis.core.source.JavaDtoProperties
 import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
 import com.algorist.zMyBatis.core.source.SourceSnapshot
@@ -102,8 +103,8 @@ object XmlMapperMethodCaptureAdapter {
             return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
         }
 
-        val enumSnapshotsByVirtualFile = when (
-            val enums = captureSynchronizedEnumSnapshots(
+        val parameterSnapshots = when (
+            val sources = captureSynchronizedParameterSnapshots(
                 project,
                 virtualFile,
                 statementId,
@@ -111,8 +112,8 @@ object XmlMapperMethodCaptureAdapter {
                 sourceCapture,
             )
         ) {
-            is EnumSnapshotsOutcome.Ready -> enums.snapshots
-            is EnumSnapshotsOutcome.Failed -> return failed(enums.failure)
+            is ParameterSnapshotsOutcome.Ready -> sources.snapshots
+            is ParameterSnapshotsOutcome.Failed -> return failed(sources.failure)
         }
 
         return ReadAction.computeBlocking<XmlMapperMethodCaptureResult, RuntimeException> {
@@ -121,7 +122,7 @@ object XmlMapperMethodCaptureAdapter {
                 statementId = statementId,
                 virtualFile = virtualFile,
                 snapshot = afterSynchronization,
-                enumSnapshotsByVirtualFile = enumSnapshotsByVirtualFile,
+                parameterSnapshots = parameterSnapshots,
             )
         }
     }
@@ -131,31 +132,31 @@ object XmlMapperMethodCaptureAdapter {
         data class Failed(val failure: XmlMapperMethodCaptureFailure) : SynchronizedSnapshotOutcome
     }
 
-    private sealed interface EnumSnapshotsOutcome {
-        data class Ready(val snapshots: Map<VirtualFile, SourceSnapshot>) : EnumSnapshotsOutcome
-        data class Failed(val failure: XmlMapperMethodCaptureFailure) : EnumSnapshotsOutcome
+    private sealed interface ParameterSnapshotsOutcome {
+        data class Ready(val snapshots: Map<VirtualFile, SourceSnapshot>) : ParameterSnapshotsOutcome
+        data class Failed(val failure: XmlMapperMethodCaptureFailure) : ParameterSnapshotsOutcome
     }
 
-    private fun captureSynchronizedEnumSnapshots(
+    private fun captureSynchronizedParameterSnapshots(
         project: Project,
         mapperVirtualFile: VirtualFile,
         statementId: XmlStatementId,
         maxSourceLength: Int,
         sourceCapture: (VirtualFile, Int) -> DependentMapperSourceCaptureResult,
-    ): EnumSnapshotsOutcome {
+    ): ParameterSnapshotsOutcome {
         val snapshots = LinkedHashMap<VirtualFile, SourceSnapshot>()
         // Committing an enum or interface may reveal another editable parent in PSI.
         // Capture each file once and keep the final committed hierarchy check authoritative.
         while (true) {
             ProgressManager.checkCanceled()
             val pending = ReadAction.computeBlocking<List<VirtualFile>, RuntimeException> {
-                collectParameterEnumVirtualFiles(project, statementId, mapperVirtualFile)
+                collectParameterVirtualFiles(project, statementId, mapperVirtualFile)
             }.filterNot { it == mapperVirtualFile || it in snapshots }
-            if (pending.isEmpty()) return EnumSnapshotsOutcome.Ready(snapshots)
+            if (pending.isEmpty()) return ParameterSnapshotsOutcome.Ready(snapshots)
             for (enumFile in pending) {
                 when (val res = captureSynchronizedSnapshot(project, enumFile, maxSourceLength, sourceCapture)) {
                     is SynchronizedSnapshotOutcome.Ready -> snapshots[enumFile] = res.snapshot
-                    is SynchronizedSnapshotOutcome.Failed -> return EnumSnapshotsOutcome.Failed(res.failure)
+                    is SynchronizedSnapshotOutcome.Failed -> return ParameterSnapshotsOutcome.Failed(res.failure)
                 }
             }
         }
@@ -196,7 +197,7 @@ object XmlMapperMethodCaptureAdapter {
         -> XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE
     }
 
-    private fun collectParameterEnumVirtualFiles(
+    private fun collectParameterVirtualFiles(
         project: Project,
         statementId: XmlStatementId,
         mapperVirtualFile: VirtualFile,
@@ -204,7 +205,7 @@ object XmlMapperMethodCaptureAdapter {
         val method = resolveMapperInterfaceMethod(project, statementId, mapperVirtualFile) ?: return emptyList()
         val files = linkedSetOf<VirtualFile>()
         for (parameter in method.parameterList.parameters) {
-            collectEnumFilesForParameter(parameter, mapperVirtualFile, files)
+            collectFilesForParameter(parameter, mapperVirtualFile, files)
         }
         return files.toList()
     }
@@ -222,14 +223,13 @@ object XmlMapperMethodCaptureAdapter {
         return (resolveMethod(mapperClass, statementId.statementId) as? MethodResolution.Resolved)?.method
     }
 
-    private fun collectEnumFilesForParameter(
+    private fun collectFilesForParameter(
         parameter: com.intellij.psi.PsiParameter,
         mapperVirtualFile: VirtualFile,
         sink: MutableSet<VirtualFile>,
     ) {
         val resolved = (parameter.type as? PsiClassType)?.resolve() ?: return
-        if (!resolved.isEnum) return
-        for (type in JavaAnnotationSourceCaptureAdapter.enumHierarchy(resolved)) {
+        for (type in parameterSources(resolved)) {
             if (JavaAnnotationSourceCaptureAdapter.isEditableJavaSource(type)) {
                 addContainingJavaVirtualFile(type, mapperVirtualFile, sink)
             }
@@ -294,7 +294,7 @@ object XmlMapperMethodCaptureAdapter {
         statementId: XmlStatementId,
         virtualFile: VirtualFile,
         snapshot: SourceSnapshot,
-        enumSnapshotsByVirtualFile: Map<VirtualFile, SourceSnapshot>,
+        parameterSnapshots: Map<VirtualFile, SourceSnapshot>,
     ): XmlMapperMethodCaptureResult {
         val method = when (
             val resolved = resolveCommittedInterfaceMethod(project, statementId, virtualFile, snapshot)
@@ -311,7 +311,7 @@ object XmlMapperMethodCaptureAdapter {
             return failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
         }
         val (parameters, additionalSnapshots) = when (
-            val captured = captureCommittedParameters(method, virtualFile, snapshot, enumSnapshotsByVirtualFile)
+            val captured = captureCommittedParameters(method, virtualFile, snapshot, parameterSnapshots)
         ) {
             is CommittedParametersOutcome.Ready -> captured.parameters to captured.additionalSnapshots
             is CommittedParametersOutcome.Failed -> return failed(captured.failure)
@@ -376,7 +376,7 @@ object XmlMapperMethodCaptureAdapter {
         method: PsiMethod,
         virtualFile: VirtualFile,
         snapshot: SourceSnapshot,
-        enumSnapshotsByVirtualFile: Map<VirtualFile, SourceSnapshot>,
+        parameterSnapshots: Map<VirtualFile, SourceSnapshot>,
     ): CommittedParametersOutcome {
         val parameters = mutableListOf<JavaMethodParameterMetadata>()
         val additionalSnapshotsByFileId = linkedMapOf<com.algorist.zMyBatis.core.source.SourceFileId, SourceSnapshot>()
@@ -389,22 +389,23 @@ object XmlMapperMethodCaptureAdapter {
             val paramAlias = extractExplicitParamAlias(parameter) {
                 return CommittedParametersOutcome.Failed(XmlMapperMethodCaptureFailure.UNRESOLVED_PARAM_ALIAS)
             }
-            val enumMeta = when (
-                val enumRes = captureEnumMetadata(parameter.type, virtualFile, snapshot, enumSnapshotsByVirtualFile)
+            val capturedType = when (
+                val typeResult = captureParameterType(parameter.type, virtualFile, snapshot, parameterSnapshots)
             ) {
-                is EnumCaptureResult.None -> null
-                is EnumCaptureResult.Captured -> {
-                    enumRes.additionalSnapshots.forEach { snap -> additionalSnapshotsByFileId[snap.fileId] = snap }
-                    enumRes.metadata
+                is TypeCaptureResult.None -> null
+                is TypeCaptureResult.Captured -> {
+                    typeResult.additionalSnapshots.forEach { snap -> additionalSnapshotsByFileId[snap.fileId] = snap }
+                    typeResult
                 }
-                is EnumCaptureResult.Failed -> return CommittedParametersOutcome.Failed(enumRes.failure)
+                is TypeCaptureResult.Failed -> return CommittedParametersOutcome.Failed(typeResult.failure)
             }
             parameters += JavaMethodParameterMetadata(
                 index = index,
                 sourceName = parameter.name.takeIf(String::isNotBlank),
                 typeIdentity = typeIdentity,
                 myBatisParamAlias = paramAlias,
-                enumMetadata = enumMeta,
+                enumMetadata = capturedType?.enumMetadata,
+                dtoProperties = capturedType?.dtoProperties,
             )
         }
         return CommittedParametersOutcome.Ready(parameters, additionalSnapshotsByFileId.values.toList())
@@ -461,49 +462,57 @@ object XmlMapperMethodCaptureAdapter {
         }
     }
 
-    private fun captureEnumMetadata(
+    private fun parameterSources(type: PsiClass): List<PsiClass> = when {
+        type.isEnum -> JavaAnnotationSourceCaptureAdapter.enumHierarchy(type)
+        type.isDirectSourceDto() -> listOf(type)
+        else -> emptyList()
+    }
+
+    private fun captureParameterType(
         type: PsiType,
         mapperVirtualFile: VirtualFile,
         mapperSnapshot: SourceSnapshot,
-        enumSnapshotsByVirtualFile: Map<VirtualFile, SourceSnapshot>,
-    ): EnumCaptureResult {
-        val psiClass = (type as? PsiClassType)?.resolve() ?: return EnumCaptureResult.None
-        if (!psiClass.isEnum) return EnumCaptureResult.None
+        parameterSnapshots: Map<VirtualFile, SourceSnapshot>,
+    ): TypeCaptureResult {
+        val psiClass = (type as? PsiClassType)?.resolve() ?: return TypeCaptureResult.None
+        val hierarchy = parameterSources(psiClass)
+        if (hierarchy.isEmpty()) return TypeCaptureResult.None
 
         val snapshots = LinkedHashMap<com.algorist.zMyBatis.core.source.SourceFileId, SourceSnapshot>()
-        val hierarchy = JavaAnnotationSourceCaptureAdapter.enumHierarchy(psiClass)
         for (sourceType in hierarchy) {
             if (!JavaAnnotationSourceCaptureAdapter.isEditableJavaSource(sourceType)) continue
             val sourceJavaFile = sourceType.containingFile as PsiJavaFile
             val sourceVf = sourceJavaFile.virtualFile
-                ?: return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
+                ?: return TypeCaptureResult.Failed(XmlMapperMethodCaptureFailure.MAPPER_SOURCE_UNAVAILABLE)
             if (sourceVf == mapperVirtualFile) {
                 if (sourceJavaFile.text != mapperSnapshot.content) {
-                    return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
+                    return TypeCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
                 }
             } else {
-                val typeSnapshot = enumSnapshotsByVirtualFile[sourceVf]
-                    ?: return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
+                val typeSnapshot = parameterSnapshots[sourceVf]
+                    ?: return TypeCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
                 if (sourceJavaFile.text != typeSnapshot.content) {
-                    return EnumCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
+                    return TypeCaptureResult.Failed(XmlMapperMethodCaptureFailure.SOURCE_PSI_MISMATCH)
                 }
                 snapshots[typeSnapshot.fileId] = typeSnapshot
             }
         }
 
-        return EnumCaptureResult.Captured(
-            metadata = JavaAnnotationSourceCaptureAdapter.enumMetadata(hierarchy),
+        return TypeCaptureResult.Captured(
+            enumMetadata = if (psiClass.isEnum) JavaAnnotationSourceCaptureAdapter.enumMetadata(hierarchy) else null,
+            dtoProperties = if (psiClass.isEnum) null else declaredDtoProperties(psiClass),
             additionalSnapshots = snapshots.values.toList(),
         )
     }
 
-    private sealed interface EnumCaptureResult {
-        data object None : EnumCaptureResult
+    private sealed interface TypeCaptureResult {
+        data object None : TypeCaptureResult
         data class Captured(
-            val metadata: JavaEnumMetadata,
+            val enumMetadata: JavaEnumMetadata?,
+            val dtoProperties: JavaDtoProperties?,
             val additionalSnapshots: List<SourceSnapshot>,
-        ) : EnumCaptureResult
-        data class Failed(val failure: XmlMapperMethodCaptureFailure) : EnumCaptureResult
+        ) : TypeCaptureResult
+        data class Failed(val failure: XmlMapperMethodCaptureFailure) : TypeCaptureResult
     }
 
     private fun failed(failure: XmlMapperMethodCaptureFailure): XmlMapperMethodCaptureResult =

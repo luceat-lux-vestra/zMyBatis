@@ -28,12 +28,22 @@ class JavaEnumMetadata(
     }
 }
 
+/** Source-declared property types, independent of the caller's JSON representation. */
+class JavaDtoProperties(types: Map<String, JavaTypeIdentity>) {
+    val types: Map<String, JavaTypeIdentity> = Collections.unmodifiableMap(LinkedHashMap(types))
+
+    override fun equals(other: Any?): Boolean = other is JavaDtoProperties && types == other.types
+
+    override fun hashCode(): Int = types.hashCode()
+}
+
 data class JavaMethodParameterMetadata(
     val index: Int,
     val sourceName: String?,
     val typeIdentity: JavaTypeIdentity,
     val myBatisParamAlias: String?,
     val enumMetadata: JavaEnumMetadata? = null,
+    val dtoProperties: JavaDtoProperties? = null,
 ) {
     init {
         require(index >= 0) { "Java parameter index must not be negative" }

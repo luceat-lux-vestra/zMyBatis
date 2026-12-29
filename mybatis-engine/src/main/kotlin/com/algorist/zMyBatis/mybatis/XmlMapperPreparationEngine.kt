@@ -88,9 +88,9 @@ object XmlMapperPreparationEngine {
             is IsolatedMyBatisSandbox.Result.Ready -> isolated.boundSql
             is IsolatedMyBatisSandbox.Result.Failed -> return PreparationResult.Failed(isolated.failure)
         }
-        // An XML-only class name gives us no getter types. A map would silently infer
-        // handlers from JSON values, including aliases evaluated by bind or foreach.
-        if (projection.normalizedDtoParameterType && source.mapperMethod == null && boundSql.mappings.isNotEmpty()) {
+        // A normalized class name alone gives us no getter types. Mapper DTO evidence
+        // is checked per binding by MyBatisInvocationBindingCapture, including aliases.
+        if (projection.normalizedDtoParameterType && payload.dtoIds.isEmpty() && boundSql.mappings.isNotEmpty()) {
             return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "xml-preparation-dto-property-type-unproven")
         }
         return finalizePreparedExecution(request, payload, boundSql)

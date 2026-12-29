@@ -181,6 +181,14 @@ SHA-256 `fingerprint`.
    - For an XML-only DTO the projected map has no declared property types. Preparation refuses
      active bound mappings, including aliases, before creating an execution plan. An unselected
      branch with no active mappings does not require a property binding.
+   - XML mapper methods and Java annotations capture direct instance field and getter types
+     from plain, non-generic Java classes in source. The DTO source participates in freshness
+     checks. The engine converts supplied properties to supported declared types before OGNL
+     evaluates aliases or loops. It does not load the application class or invoke its getters.
+     Records, inherited or compiled DTO types and unproven nested beans are outside this
+     binding envelope. A missing or null DTO binding is refused because the projected map
+     cannot distinguish an absent key from a declared nullable property. Generated bindings
+     without a unique caller require type evidence for every possible DTO input.
 2. **Unified `databaseId` Exact Matching:**
    - Replace `XmlMapperPreparationProjection`'s `.trim().ifEmpty { null }` / `.isBlank()` logic
      with `:core`'s canonical `selectDatabaseIdVariant()` exact matching (matching

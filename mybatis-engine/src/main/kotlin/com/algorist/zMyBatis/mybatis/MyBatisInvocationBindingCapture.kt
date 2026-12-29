@@ -81,6 +81,9 @@ internal object MyBatisInvocationBindingCapture {
                 is MyBatisRuntimeValueSnapshot.Failed -> onFailure(runtimeFailure(value, property))
             }
             val source = resolveSource(mapping, property, onFailure)
+            if (!hasDtoBindingType(source.caller, runtimeValue)) {
+                onFailure(failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "mybatis-dto-property-type-unproven"))
+            }
             val handler = validatedHandler(mapping, runtimeValue, property, onFailure)
             val value = MyBatisValueConversion.toCoreValue(runtimeValue, source.caller, property, source.alias)
                 ?: onFailure(unsupportedValue(property, runtimeValue))
@@ -99,6 +102,17 @@ internal object MyBatisInvocationBindingCapture {
                     numericScale = mapping.numericScale,
                 ),
             )
+        }
+
+        private fun hasDtoBindingType(caller: InputRequirement?, value: Any?): Boolean {
+            // A generated bind/foreach value has no unique caller. All possible DTO
+            // inputs must have been converted before OGNL evaluation in that case.
+            if (caller == null) {
+                return payload.untypedDtoIds.isEmpty() && (payload.dtoIds.isEmpty() || value != null)
+            }
+            if (caller.id !in payload.dtoIds) return true
+            // A projected map also returns null for an absent property.
+            return caller.id !in payload.untypedDtoIds && value != null
         }
 
         private inline fun resolveSource(

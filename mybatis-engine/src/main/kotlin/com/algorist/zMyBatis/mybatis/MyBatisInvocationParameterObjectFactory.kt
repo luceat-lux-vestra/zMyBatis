@@ -32,6 +32,8 @@ internal object MyBatisInvocationParameterObjectFactory {
         val parameterType: MyBatisParameterType,
         val aliasToRequirementId: Map<String, InputRequirementId>,
         val directRequirementId: InputRequirementId?,
+        val dtoIds: Set<InputRequirementId> = emptySet(),
+        val untypedDtoIds: Set<InputRequirementId> = emptySet(),
     )
 
     sealed interface Result {
@@ -115,16 +117,27 @@ internal object MyBatisInvocationParameterObjectFactory {
         }
         val resolvedParameterType = MyBatisValueConversion.resolveParameterType(parameters.map { it.typeIdentity })
         val hasExplicitParam = parameters.any { it.myBatisParamAlias != null }
-        if (parameters.size == 1 && !hasExplicitParam) {
+        val result = if (parameters.size == 1 && !hasExplicitParam) {
             val parameter = parameters.single()
-            return buildSingleUnnamedParameterPayload(
+            buildSingleUnnamedParameterPayload(
                 parameter = parameter,
                 requirement = requirementsByIndex.getValue(parameter.index),
                 value = values.getValue(parameter.index),
                 resolvedParameterType = resolvedParameterType,
             )
+        } else {
+            buildMultiParameterPayload(parameters, requirementsByIndex, values)
         }
-        return buildMultiParameterPayload(parameters, requirementsByIndex, values)
+        if (result !is Result.Success) return result
+        val beans = linkedSetOf<InputRequirementId>()
+        val untyped = linkedSetOf<InputRequirementId>()
+        for (parameter in parameters) {
+            val requirement = requirementsByIndex.getValue(parameter.index)
+            if (requirement.expectedType.shape != InputShape.OBJECT || parameter.typeIdentity.value == "java.lang.Object") continue
+            beans += requirement.id
+            if (parameter.dtoProperties == null) untyped += requirement.id
+        }
+        return Result.Success(result.payload.copy(dtoIds = beans, untypedDtoIds = untyped))
     }
 
     private sealed interface ConvertedParameters {
@@ -153,17 +166,19 @@ internal object MyBatisInvocationParameterObjectFactory {
         tagDtoObjects: Boolean,
     ): ConvertedParameters {
         val values = linkedMapOf<Int, Any?>()
-        for ((index) in parameters) {
+        for (parameter in parameters) {
+            val index = parameter.index
             val requirement = requirementsByIndex[index] ?: return ConvertedParameters.Failed(invalid())
             val provided = request.inputEnvironment.value(requirement.id)
                 ?: return ConvertedParameters.Failed(failed(VALUE_MISSING))
-            when (
-                val converted = MyBatisValueConversion.invocationRuntimeValue(
-                    provided.value,
-                    requirement.expectedType,
-                    tagDtoObjects = tagDtoObjects,
-                )
-            ) {
+            val properties = parameter.dtoProperties
+            val value = provided.value
+            val converted = if (properties != null && value is InputValue.ObjectValue) {
+                MyBatisValueConversion.dtoRuntimeValue(value, properties, requirement)
+            } else {
+                MyBatisValueConversion.invocationRuntimeValue(value, requirement.expectedType, tagDtoObjects)
+            }
+            when (converted) {
                 is MyBatisValueConversion.RuntimeValueResult.Ready -> values[index] = converted.value
                 is MyBatisValueConversion.RuntimeValueResult.Failed ->
                     return ConvertedParameters.Failed(Result.Failed(converted.failure))

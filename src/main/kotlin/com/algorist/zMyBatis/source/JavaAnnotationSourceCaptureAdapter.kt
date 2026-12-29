@@ -299,12 +299,21 @@ object JavaAnnotationSourceCaptureAdapter {
                 is EnumResolution.Resolved -> enumRes.metadata
                 is EnumResolution.Failed -> return MethodParametersOutcome.Failed(enumRes.failure)
             }
+            val dto = (parameter.type as? PsiClassType)?.resolve()?.takeIf { it.isDirectSourceDto() }
+            val properties = dto?.let {
+                when (val synced = state.authoritativeSourceType(it)) {
+                    is EnumClassResolution.Resolved -> synced.enumClass.takeIf { current -> current.isDirectSourceDto() }
+                        ?.let(::declaredDtoProperties)
+                    is EnumClassResolution.Failed -> return MethodParametersOutcome.Failed(synced.failure)
+                }
+            }
             parameters += JavaMethodParameterMetadata(
                 index = index,
                 sourceName = parameter.name.takeIf { it.isNotBlank() },
                 typeIdentity = parameterTypeIdentities[index],
                 myBatisParamAlias = paramAlias,
                 enumMetadata = enumMeta,
+                dtoProperties = properties,
             )
         }
         return MethodParametersOutcome.Ready(parameters)
@@ -485,7 +494,7 @@ object JavaAnnotationSourceCaptureAdapter {
         }
 
         val hierarchy = enumHierarchy(enumClass) { superType ->
-            when (val synced = state.authoritativeSuperType(superType)) {
+            when (val synced = state.authoritativeSourceType(superType)) {
                 is EnumClassResolution.Resolved -> synced.enumClass
                 is EnumClassResolution.Failed -> return EnumResolution.Failed(synced.failure)
             }
@@ -912,7 +921,7 @@ object JavaAnnotationSourceCaptureAdapter {
             return FieldResolution.Resolved(field, capturedBeforeSynchronization)
         }
 
-        fun authoritativeSuperType(initialSuperType: PsiClass): EnumClassResolution =
+        fun authoritativeSourceType(initialSuperType: PsiClass): EnumClassResolution =
             authoritativePsiClass(initialSuperType, requireEnum = false)
 
         fun authoritativeEnumClass(initialEnumClass: PsiClass): EnumClassResolution =
