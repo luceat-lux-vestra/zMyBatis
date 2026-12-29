@@ -70,7 +70,8 @@ class P2CallerAuthorityParityTest {
         }
         val fields = mapOf("size" to integer(0))
         val ambiguous = rows(InputValue.ObjectValue(fields))
-        val plain = payload(source, mapOf(0 to ambiguous)).parameterObject as Map<*, *>
+        val plain = payload(source, mapOf(0 to ambiguous)).parameterObject
+        check(plain is Map<*, *>) { "Expected a parameter map for the rows alias" }
         assertEquals(listOf(mapOf("group" to mapOf("size" to BigInteger.ZERO))), plain["rows"])
         val failure = prepare(ambiguous) as PreparationResult.Failed
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.failure.kind)
