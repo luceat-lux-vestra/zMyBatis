@@ -227,7 +227,7 @@ internal object MyBatisInvocationParameterObjectFactory {
     ): LinkedHashMap<String, Any?>? {
         val rawType = parameter.typeIdentity.value.substringBefore('<').trim()
         return when {
-            parameter.typeIdentity.value.trim().endsWith("[]") -> linkedMapOf("array" to value)
+            parameter.typeIdentity.declarationName.endsWith("[]") -> linkedMapOf("array" to value)
             rawType == "java.util.List" -> linkedMapOf("collection" to value, "list" to value)
             rawType == "java.util.Collection" -> linkedMapOf("collection" to value)
             else -> null

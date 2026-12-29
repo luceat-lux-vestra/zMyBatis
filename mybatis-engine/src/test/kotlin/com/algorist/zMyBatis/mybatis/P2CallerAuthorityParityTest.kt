@@ -13,6 +13,8 @@ import com.algorist.zMyBatis.core.materialization.SqlLexicalContextValidationRes
 import com.algorist.zMyBatis.core.materialization.SqlLexicalContextValidator
 import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
 import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
+import com.algorist.zMyBatis.core.input.InputCodec
+import com.algorist.zMyBatis.core.input.InputDecodeResult
 import com.algorist.zMyBatis.core.input.InputEnvironment
 import com.algorist.zMyBatis.core.input.InputEnvironmentResult
 import com.algorist.zMyBatis.core.input.InputEvidence
@@ -54,6 +56,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private const val ARRAY_ALIAS = "array"
 private const val ENABLED = "enabled"
 
 class P2CallerAuthorityParityTest {
@@ -138,8 +141,78 @@ class P2CallerAuthorityParityTest {
             declaredType = "java.lang.Long[]",
             value = InputValue.ArrayValue(listOf(integer(5), integer(6))),
             runtimeValue = arrayOf(5L, 6L),
-            requiredAliases = setOf("array"),
+            requiredAliases = setOf(ARRAY_ALIAS),
         )
+    }
+
+    @Test
+    fun unnamedJvmByteArrayKeepsArrayAliasAndPrimitiveComponent() {
+        val fixture = javaFixture(
+            sql = "SELECT #{array[0]}",
+            parameters = listOf(parameter(0, "data", ByteArray::class.java.name, null)),
+        )
+        val contract = MyBatisInvocationContractFactory.build(fixture.source)
+        val requirement = contract.requirements.single()
+        assertEquals(InputShape.ARRAY, requirement.expectedType.shape)
+        assertTrue(contract.aliases.any { it.name == ARRAY_ALIAS && it.requirementId == requirement.id })
+        val bytes = InputValue.ArrayValue(listOf(integer(42)))
+        val wrapped = payload(fixture.source, mapOf(0 to bytes)).parameterObject as Map<*, *>
+        assertTrue(byteArrayOf(42).contentEquals(wrapped[ARRAY_ALIAS] as ByteArray))
+    }
+
+    private fun prepareDtoProperty(type: String, json: String, path: String = "field"): PreparationResult {
+        val dto = parameter(0, "query", "fixture.Query", null).copy(
+            dtoProperties = JavaDtoProperties(mapOf("field" to JavaTypeIdentity(type))),
+        )
+        val source = xmlSource(
+            body = """<select id="find" parameterType="fixture.Query">SELECT #{$path}</select>""",
+            mapperParameters = listOf(dto),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val requirement = contract.requirements.single()
+        val input = InputCodec.decode("""{"field":$json}""", requirement) as InputDecodeResult.Success
+        val env = environment(contract, listOf(requirement.id to input.value))
+        return XmlMapperPreparationEngine.prepare(request(source, contract, env))
+    }
+
+    @Test
+    fun structuredJsonCannotSupplyScalarOrTemporalDtoBindings() {
+        for (type in listOf(java.time.LocalDate::class.java.name, String::class.java.name, "int")) {
+            val result = prepareDtoProperty(type, """{"year":2026}""", "field.year") as PreparationResult.Failed
+            assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, result.failure.kind)
+            assertEquals("java-parameter-value-type-mismatch", result.failure.code)
+            assertTrue(prepareDtoProperty(type, "[2026]", "field[0]") is PreparationResult.Failed)
+        }
+        val map = prepareDtoProperty("java.util.Map<java.lang.String,java.lang.Integer>", """{"year":2026}""", "field.year")
+        assertEquals(integer(2026), (map as PreparationResult.Success).execution.orderedBindings.single().value)
+    }
+
+    @Test
+    fun decimalDtoPropertiesAcceptIntegralTokensWithoutLosingRangeChecks() {
+        val types = listOf(java.math.BigDecimal::class.java.name, "float", "double", "java.lang.Float", "java.lang.Double")
+        for (type in types) {
+            for (json in listOf("10", "10.0", "1e1")) {
+                val result = prepareDtoProperty(type, json) as PreparationResult.Success
+                val decimal = result.execution.orderedBindings.single().value as InputValue.DecimalValue
+                assertEquals(0, java.math.BigDecimal.TEN.compareTo(decimal.value))
+            }
+        }
+        val large = "987654321098765432109876543210"
+        val exact = prepareDtoProperty(java.math.BigDecimal::class.java.name, large) as PreparationResult.Success
+        assertEquals(InputValue.DecimalValue(large.toBigDecimal()), exact.execution.orderedBindings.single().value)
+        for (type in listOf("float", "double")) {
+            val result = prepareDtoProperty(type, "9".repeat(320)) as PreparationResult.Failed
+            assertEquals("java-parameter-value-out-of-range", result.failure.code)
+        }
+    }
+
+    @Test
+    fun enumDtoPropertiesWithoutConstantMetadataStayUnsupported() {
+        for (name in listOf("MONDAY", "BOGUS")) {
+            val result = prepareDtoProperty(java.time.DayOfWeek::class.java.name, "\"$name\"") as PreparationResult.Failed
+            assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, result.failure.kind)
+            assertEquals("mybatis-binding-value-unsupported", result.failure.code)
+        }
     }
 
     @Test

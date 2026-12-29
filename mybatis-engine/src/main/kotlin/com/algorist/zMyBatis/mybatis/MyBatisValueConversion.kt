@@ -116,9 +116,14 @@ internal object MyBatisValueConversion {
             return enumRuntimeValue(value, expectedType, tagDtoObjects)
         }
 
+        val declaredType = expectedType.javaTypeIdentity?.declarationName
+        if (declaredType != null && (expectedType.shape == InputShape.SCALAR || expectedType.shape == InputShape.TEMPORAL)) {
+            // Nested DTO properties have not passed the top-level input shape check.
+            return typedScalar(value, declaredType, tagDtoObjects)
+        }
+
         val tagDtoForThisParam = tagDtoObjects && expectedType.shape == InputShape.OBJECT
         // Neither an XML-only type hint nor Object distinguishes a bean from a Map.
-        val declaredType = expectedType.javaTypeIdentity?.value?.trim()
         if (tagDtoForThisParam && value is InputValue.ObjectValue && (declaredType == null || isObjectType(declaredType))) {
             return RuntimeValueResult.Ready(toUntypedRuntimeValue(value, tagNestedDtoObjects = true))
         }
@@ -305,7 +310,7 @@ internal object MyBatisValueConversion {
         typeIdentity.value.substringBefore('<').trim() in setOf(ROW_BOUNDS_TYPE, RESULT_HANDLER_TYPE)
 
     internal fun resolveSafeJavaType(typeIdentity: JavaTypeIdentity): Class<*>? {
-        val canonical = typeIdentity.value.trim()
+        val canonical = typeIdentity.declarationName
         if (canonical.endsWith("[]")) {
             val component = resolveSafeJavaType(JavaTypeIdentity(canonical.removeSuffix("[]"))) ?: return null
             return ReflectArray.newInstance(component, 0).javaClass
@@ -320,7 +325,7 @@ internal object MyBatisValueConversion {
         tagDtoObjects: Boolean = false,
     ): RuntimeValueResult {
         if (value is InputValue.NullValue) return RuntimeValueResult.Ready(null)
-        val rawTypeName = declaredType?.value?.trim().orEmpty().substringBefore('<').trim()
+        val rawTypeName = declaredType?.declarationName.orEmpty().substringBefore('<').trim()
         return when (value) {
             InputValue.NullValue -> RuntimeValueResult.Ready(null)
             is InputValue.Text -> textRuntimeValue(value.value, rawTypeName)
@@ -443,7 +448,7 @@ internal object MyBatisValueConversion {
         if (value is InputValue.NullValue) return RuntimeValueResult.Ready(null)
         val descriptor = declaredType
             ?.takeIf { it.value.length <= MAX_DECLARED_TYPE_LENGTH }
-            ?.let { parseDeclaredType(it.value, depth = 0) }
+            ?.let { parseDeclaredType(it.declarationName, depth = 0) }
             ?: return unsupportedValue()
         return toTypedRuntimeValue(value, descriptor, tagNestedDtoObjects)
     }
@@ -617,7 +622,9 @@ internal object MyBatisValueConversion {
             "int", "java.lang.Integer" -> RuntimeValueResult.Ready(value.intValueExact())
             "long", "java.lang.Long" -> RuntimeValueResult.Ready(value.longValueExact())
             "java.math.BigInteger" -> RuntimeValueResult.Ready(value)
-            else -> typeMismatch()
+            // Whole JSON numbers also satisfy decimal declarations. Convert exactly
+            // before applying the existing finite checks for Float and Double.
+            else -> decimalRuntimeValue(value.toBigDecimal(), rawTypeName)
         }
     } catch (_: ArithmeticException) {
         outOfRange()

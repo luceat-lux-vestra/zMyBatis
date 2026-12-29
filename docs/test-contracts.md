@@ -221,6 +221,13 @@ or out-of-range input and invalidates stale DTO snapshots. The Java annotation f
 checks getter type and source capture. Engine tests reject unproven DTO bindings without
 blocking an independent scalar argument. The PostgreSQL renderer test checks a DATE literal
 for a JSON date string after mapper-backed DTO preparation.
+The engine rejects structured JSON for scalar and temporal properties while preserving
+declared string-keyed maps. Decimal properties accept integral tokens, including exact
+large BigDecimal values. Float and Double retain their finite range checks. Enum properties
+without captured constants remain unsupported even when the supplied name happens to exist.
+The binary binding tests exercise both Java byte array names (source and JVM descriptor),
+the unnamed array alias and explicit BLOB and VARBINARY nulls. The PostgreSQL differential
+compares the resulting oid and bytea types with stock MyBatis.
 A parameter declared as `Object` also rejects ambiguous `size` access but permits an explicit
 indexed key. The same rule applies to JSON objects in `Object` elements of lists and collections,
 in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain

@@ -262,7 +262,7 @@ object MyBatisInvocationContractFactory {
             val rawType = parameter.typeIdentity.value.substringBefore('<').trim()
             val aliases = linkedMapOf<String, InputAliasKind>()
             when {
-                parameter.typeIdentity.value.trim().endsWith("[]") ->
+                parameter.typeIdentity.declarationName.endsWith("[]") ->
                     aliases["array"] = InputAliasKind.ARRAY
                 rawType == "java.util.List" -> {
                     aliases[ALIAS_COLLECTION] = InputAliasKind.COLLECTION
@@ -457,7 +457,7 @@ object MyBatisInvocationContractFactory {
         private fun hasDirectSimpleParameter(source: XmlMapperPreparationSource): Boolean {
             val parameter = source.mapperMethod?.parameters?.filterNot(::isSpecialParameter)?.singleOrNull()
                 ?: return false
-            if (parameter.myBatisParamAlias != null || parameter.typeIdentity.value.trim().endsWith("[]")) return false
+            if (parameter.myBatisParamAlias != null || parameter.typeIdentity.declarationName.endsWith("[]")) return false
             val type = MyBatisValueConversion.resolveSafeJavaType(parameter.typeIdentity) ?: return false
             return SimpleTypeRegistry.isSimpleType(type.kotlin.javaObjectType)
         }

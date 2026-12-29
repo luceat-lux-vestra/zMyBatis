@@ -32,7 +32,7 @@ object JavaParameterTypeContract {
             )
         }
 
-        val canonical = type.value.trim()
+        val canonical = type.declarationName
         if (canonical.endsWith("[]")) {
             return ExpectedInputType(
                 shape = InputShape.ARRAY,

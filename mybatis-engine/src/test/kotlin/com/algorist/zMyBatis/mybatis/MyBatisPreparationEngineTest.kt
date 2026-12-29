@@ -362,6 +362,23 @@ class MyBatisPreparationEngineTest {
     }
 
     @Test
+    fun jvmByteArrayDescriptorKeepsExplicitNullJdbcTypes() {
+        val descriptor = ByteArray::class.java.name
+        for (jdbc in listOf("BLOB", "VARBINARY")) {
+            val prepared = MyBatisPreparationEngine.prepare(
+                request(
+                    "<script>select #{payload,javaType=$descriptor,jdbcType=$jdbc}</script>",
+                    listOf(Parameter(descriptor, "payload", InputValue.NullValue)),
+                ),
+            ) as PreparationResult.Success
+            val binding = prepared.execution.orderedBindings.single()
+            assertEquals(InputValue.NullValue, binding.value)
+            assertEquals(jdbc, binding.metadata.effectiveJdbcTypeIdentity)
+            assertEquals(descriptor, binding.metadata.mappingJavaTypeIdentity)
+        }
+    }
+
+    @Test
     fun primitiveByteArrayRetainsRuntimeArrayTypeAndStockHandlerAcrossIsolation() {
         val bytes = InputValue.ArrayValue(
             listOf(
@@ -371,19 +388,21 @@ class MyBatisPreparationEngineTest {
             ),
         )
 
-        val result = MyBatisPreparationEngine.prepare(
-            request(
-                "select #{payload,jdbcType=VARBINARY}",
-                listOf(Parameter("byte[]", "payload", bytes)),
-            ),
-        )
+        for (type in listOf("byte[]", ByteArray::class.java.name)) {
+            val result = MyBatisPreparationEngine.prepare(
+                request(
+                    "select #{payload,jdbcType=VARBINARY}",
+                    listOf(Parameter(type, "payload", bytes)),
+                ),
+            )
 
-        assertTrue(result is PreparationResult.Success)
-        val binding = (result as PreparationResult.Success).execution.orderedBindings.single()
-        assertEquals(bytes, binding.value)
-        assertEquals("[B", binding.metadata.mappingJavaTypeIdentity)
-        assertEquals("VARBINARY", binding.metadata.jdbcTypeIdentity)
-        assertEquals("org.apache.ibatis.type.ByteArrayTypeHandler", binding.metadata.typeHandlerIdentity)
+            assertTrue(result is PreparationResult.Success)
+            val binding = (result as PreparationResult.Success).execution.orderedBindings.single()
+            assertEquals(bytes, binding.value)
+            assertEquals("[B", binding.metadata.mappingJavaTypeIdentity)
+            assertEquals("VARBINARY", binding.metadata.jdbcTypeIdentity)
+            assertEquals("org.apache.ibatis.type.ByteArrayTypeHandler", binding.metadata.typeHandlerIdentity)
+        }
     }
 
     @Test
