@@ -393,6 +393,31 @@ public class SlotTrackingLanguageDriverTest {
         }
     }
 
+    private record NullableDto(Long id) {}
+
+    @Test
+    public void membershipUsesObjectElementsForDtosAndValuesForGenuineMaps() throws Exception {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("id", null);
+        Object dto = new AbstractMap.SimpleImmutableEntry<>(SandboxParameterBuilder.DTO_ENVELOPE_MARKER, fields);
+        for (String test : List.of("null not in _parameter", "null in _parameter", "_parameter in _parameter")) {
+            String script = "<script>SELECT 1 <if test=\"" + test + "\">WHERE 1 = 1</if></script>";
+            Map<String, Object> result = invokeSandboxScript(script, "SINGLE", dto, "java.util.Map");
+            assertEquals("READY", result.get("status"));
+            assertEquals(stockScriptBoundSql(script, new NullableDto(null)).getSql(), result.get("sql"));
+            Map<String, Object> map = invokeSandboxScript(script, "SINGLE", fields, "java.util.Map");
+            assertEquals("READY", map.get("status"));
+            assertEquals(stockScriptBoundSql(script, fields).getSql(), map.get("sql"));
+        }
+        Object nested = new AbstractMap.SimpleImmutableEntry<>(SandboxParameterBuilder.NESTED_DTO_ENVELOPE_MARKER, fields);
+        Map<String, Object> ambiguous = invokeSandboxScript(
+            "<script>SELECT 1 <if test=\"null in child\">WHERE 1 = 1</if></script>",
+            "MULTI", Map.of("child", nested), null
+        );
+        assertEquals("FAILED", ambiguous.get("status"));
+        assertEquals("DTO_ENUMERATION_UNSUPPORTED", ambiguous.get("failureStage"));
+    }
+
     @Test
     public void foreachOverSandboxDtoMapFailsClosedWhileGenuineMapIterates() throws Exception {
         Map<String, Object> dtoPayload = new LinkedHashMap<>();

@@ -191,7 +191,9 @@ character and oid respectively. VARCHAR and VARBINARY continue to use varchar an
 Renderer tests also cover pgjdbc's unspecified temporal nulls and rejection of national character nulls.
 PostgreSQL date, timestamp and numeric bounds, Oracle CE year and offset limits and MySQL exact decimal casts
 have renderer tests. SQLite renderer tests distinguish BigInteger text from integer literals and
-preserve the widened Float value. These tests do not establish cross-database runtime equivalence.
+preserve the widened Float value. H2 tests reject Instant and java.util.Date without verified
+session-zone semantics, retain OffsetDateTime and allow external markers after ARRAY constructors.
+These tests do not establish cross-database runtime equivalence.
 `Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
 Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions
 retain exact decimal casts. The same suite checks JSON input through preparation for nested
@@ -203,6 +205,9 @@ keys remain rejected even in the index position. `SlotTrackingLanguageDriverTest
 that sequential and random-access lists yield identical origins without indexed reads.
 A Map.Entry inside either list retains its collection origin even when its key equals its
 position. Other elements use the generated ordinal observed during MyBatis iteration.
+OGNL membership tests compare DTOs and genuine maps to stock MyBatis and reject ambiguous
+nested objects. Raw interpolation via a bind alias requires preview. Tests track caller origins
+across reassignments and branches and verify that missing raw approval still blocks preparation.
 The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
 confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
 numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving

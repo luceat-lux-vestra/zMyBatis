@@ -392,9 +392,18 @@ class PreparedPlanSqlMaterializerTest {
             "SELECT CAST('2026-11-18T03:00:17+00:00' AS datetimeoffset), CAST('2026-11-18T12:34:56+09:00' AS datetimeoffset)",
             ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(
+                plan(SQL_SELECT_ONE_Q, temporalBindings.take(1), "H2", SqlDialect.H2),
+                acceptAllValidator,
+            ),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            CODE_BINDING_VALUE_UNSUPPORTED,
+        )
+        val h2OffsetPlan = plan(SQL_SELECT_ONE_Q, listOf(temporalBindings.last().copy(index = 0)), "H2", SqlDialect.H2)
         assertEquals(
-            "SELECT TIMESTAMP WITH TIME ZONE '2026-11-18 03:00:17+00:00', TIMESTAMP WITH TIME ZONE '2026-11-18 12:34:56+09:00'",
-            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, "H2", SqlDialect.H2), acceptAllValidator)).executionSql,
+            "SELECT TIMESTAMP WITH TIME ZONE '2026-11-18 12:34:56+09:00'",
+            ready(NativeExecutionPlanMaterializer.materialize(h2OffsetPlan, acceptAllValidator)).executionSql,
         )
     }
 

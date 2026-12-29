@@ -254,6 +254,9 @@ public final class MyBatisSandboxAgent {
         if (hasDtoForEachIterationFailure(failure)) {
             return failure("DTO_FOREACH_ITERATION_UNSUPPORTED", null);
         }
+        if (hasCauseOfType(failure, SandboxDtoMap.DtoEnumerationUnsupportedException.class)) {
+            return failure("DTO_ENUMERATION_UNSUPPORTED", null);
+        }
         if (hasDtoEqualityFailure(failure)) {
             return failure("DTO_EQUALITY_UNSUPPORTED", null);
         }

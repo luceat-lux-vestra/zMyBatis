@@ -571,19 +571,13 @@ object MyBatisInvocationContractFactory {
                         }
                 }
                 "bind" -> {
-                    substitute(node.getAttribute("name"), variables).trim()
-                        .takeIf(String::isNotEmpty)
-                        ?.let(scan::declareLocal)
-                    substitute(node.getAttribute("value"), variables).trim()
-                        .takeIf(String::isNotEmpty)
-                        ?.takeUnless(::isSelfContainedBindLiteral)
-                        ?.let { expression ->
-                            scan.requiresCallerObject = true
-                            scan.objectEvidence += InputEvidence.OgnlExpression(
-                                expression = expression,
-                                source = source,
-                            )
-                        }
+                    val name = substitute(node.getAttribute("name"), variables).trim()
+                    val expression = substitute(node.getAttribute("value"), variables).trim()
+                    if (name.isNotEmpty()) scan.bind(name, expression)
+                    if (expression.isNotEmpty() && !isSelfContainedBindLiteral(expression)) {
+                        scan.requiresCallerObject = true
+                        scan.objectEvidence += InputEvidence.OgnlExpression(expression, source)
+                    }
                 }
             }
         }
@@ -612,19 +606,13 @@ object MyBatisInvocationContractFactory {
             rawInterpolation.findAll(text).forEach { match ->
                 val expression = match.groupValues[1].trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
-                if (
-                    expression.isEmpty() ||
-                    scan.isLocal(root)
-                ) {
-                    return@forEach
+                if (expression.isEmpty()) return@forEach
+                val uses = scan.rawOrigins(expression, root)
+                for (use in uses) {
+                    scan.requiresCallerObject = true
+                    scan.rawUses += RawUse(use, source)
+                    scan.objectEvidence += InputEvidence.Placeholder(InputKind.RAW_INTERPOLATION, use, source)
                 }
-                scan.requiresCallerObject = true
-                scan.rawUses += RawUse(expression, source)
-                scan.objectEvidence += InputEvidence.Placeholder(
-                    kind = InputKind.RAW_INTERPOLATION,
-                    expression = expression,
-                    source = source,
-                )
             }
         }
 
@@ -709,20 +697,40 @@ object MyBatisInvocationContractFactory {
             var requiresCallerObject: Boolean = false
             val rawUses = mutableListOf<RawUse>()
             val objectEvidence = mutableListOf<InputEvidence>()
-            private val internalNames = mutableSetOf<String>()
-            private val declarations = ArrayDeque<String>()
+            // A local captures its caller roots at assignment time. Later rebindings
+            // cannot change an earlier alias. Foreach identities stay runtime-owned.
+            private data class Binding(val origins: Set<String>, val guaranteed: Boolean = true)
+
+            private val scopes = ArrayDeque<MutableMap<String, Binding>>().apply { addLast(linkedMapOf()) }
 
             fun declareLocal(name: String) {
-                if (internalNames.add(name)) declarations.addLast(name)
+                scopes.last()[name] = Binding(emptySet())
             }
 
-            fun isLocal(name: String): Boolean = name in internalNames
+            fun bind(name: String, expression: String) {
+                val roots = if (isSelfContainedBindLiteral(expression)) emptySet() else callerRoots(expression)
+                scopes.last()[name] = Binding(roots)
+            }
 
-            // Trim variants and foreach copy bindings. An if may never run. In both cases
-            // only names already present on entry are guaranteed to be available afterwards.
+            private fun lookup(name: String): Binding? =
+                scopes.asReversed().firstNotNullOfOrNull { it[name] }
+
+            fun isLocal(name: String): Boolean = lookup(name)?.guaranteed == true
+
+            fun rawOrigins(expression: String, root: String): Set<String> =
+                if (lookup(root) == null) setOf(expression) else callerRoots(expression)
+
+            private fun callerRoots(expression: String): Set<String> {
+                // Unknown expressions grant no additional approval. Runtime provenance
+                // independently rejects unverified or unapproved interpolation.
+                val roots = StaticOgnlAstParser.extractRootIdentifiers(expression) ?: return emptySet()
+                return roots.flatMapTo(linkedSetOf()) { lookup(it)?.origins ?: setOf(it) } - "_databaseId"
+            }
+
             fun withBindingScope(tag: String, visit: () -> Unit) {
                 when (tag) {
-                    "trim", "where", "set", "foreach", "if" -> withLocalDeclarations { visit() }
+                    "trim", "where", "set", "foreach" -> scopedBindings(visit)
+                    "if" -> mergeAlternatives(listOf(scopedBindings(visit), emptyMap()))
                     else -> visit()
                 }
             }
@@ -732,27 +740,37 @@ object MyBatisInvocationContractFactory {
                     element.childNodes.forEachNode(visit)
                     return
                 }
-                // Each branch starts from the same bindings. Without an otherwise, no
-                // branch may run, so even names common to all when blocks are optional.
-                var common: Set<String>? = null
-                var exhaustive = false
-                for (branch in directChildren(element)) {
-                    if (branch.tagName == "otherwise") exhaustive = true
-                    val names = withLocalDeclarations { start ->
-                        visit(branch)
-                        declarations.subList(start, declarations.size).toSet()
-                    }
-                    common = common?.let { names.intersect(it) } ?: names
-                }
-                if (exhaustive) common.orEmpty().forEach(::declareLocal)
+                val branches = directChildren(element)
+                val alternatives = branches.map { branch -> scopedBindings { visit(branch) } }.toMutableList()
+                if (branches.none { it.tagName == "otherwise" }) alternatives.add(emptyMap())
+                mergeAlternatives(alternatives)
             }
 
-            private inline fun <T> withLocalDeclarations(visit: (Int) -> T): T {
-                val start = declarations.size
-                try {
-                    return visit(start)
+            // A name is local only if guaranteed on every path. An unchanged branch
+            // inherits the incoming binding, including its original caller roots.
+            private fun mergeAlternatives(alternatives: List<Map<String, Binding>>) {
+                val assignments = linkedMapOf<String, MutableList<Binding>>()
+                for (branch in alternatives) {
+                    for ((name, binding) in branch) assignments.getOrPut(name) { mutableListOf() }.add(binding)
+                }
+                for ((name, bindings) in assignments) {
+                    if (bindings.size < alternatives.size) {
+                        bindings.add(lookup(name) ?: Binding(setOf(name), guaranteed = false))
+                    }
+                    scopes.last()[name] = Binding(
+                        origins = bindings.flatMapTo(linkedSetOf()) { it.origins },
+                        guaranteed = bindings.all { it.guaranteed },
+                    )
+                }
+            }
+
+            private fun scopedBindings(visit: () -> Unit): Map<String, Binding> {
+                scopes.addLast(linkedMapOf())
+                return try {
+                    visit()
+                    scopes.last()
                 } finally {
-                    while (declarations.size > start) internalNames.remove(declarations.removeLast())
+                    scopes.removeLast()
                 }
             }
         }

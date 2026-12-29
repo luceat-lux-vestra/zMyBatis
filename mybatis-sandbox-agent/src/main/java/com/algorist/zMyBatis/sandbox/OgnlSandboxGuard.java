@@ -16,6 +16,7 @@ import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.ognl.ASTProperty;
 import org.apache.ibatis.ognl.MethodAccessor;
 import org.apache.ibatis.ognl.Node;
+import org.apache.ibatis.ognl.ObjectElementsAccessor;
 import org.apache.ibatis.ognl.Ognl;
 import org.apache.ibatis.ognl.OgnlContext;
 import org.apache.ibatis.ognl.OgnlException;
@@ -288,6 +289,16 @@ public final class OgnlSandboxGuard {
             SandboxDtoMap.class,
             new GuardedPropertyAccessor(dtoAccessor, false)
         );
+
+        // OGNL membership enumerates elements independently of property access.
+        // A DTO is one object, even though the sandbox stores its fields in a map.
+        ObjectElementsAccessor objectElements = new ObjectElementsAccessor();
+        OgnlRuntime.setElementsAccessor(SandboxDtoMap.class, target -> {
+            if (((SandboxDtoMap) target).isAmbiguousNested()) {
+                throw new SandboxDtoMap.DtoEnumerationUnsupportedException();
+            }
+            return objectElements.getElements(target);
+        });
 
         PropertyAccessor enumAccessor = new PropertyAccessor() {
             @Override

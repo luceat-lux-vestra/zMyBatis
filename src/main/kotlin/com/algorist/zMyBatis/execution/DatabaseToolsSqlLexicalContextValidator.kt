@@ -39,6 +39,7 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             ?: return SqlLexicalContextValidationResult.REJECTED
 
         val pagination = if (dialect == SqlDialect.MYSQL) MysqlPagination() else null
+        val arrays = if (dialect == SqlDialect.H2) H2Arrays() else null
         var matchedOffsets = 0
         lexer.start(sql)
         while (true) {
@@ -49,12 +50,38 @@ internal class DatabaseToolsSqlLexicalContextValidator(
                 return SqlLexicalContextValidationResult.REJECTED
             }
             val isMarker = tokenType == SqlCommonTokens.SQL_QUESTION_MARK && end == start + 1 && start in expectedOffsets
+            if (arrays?.accepts(lexer, tokenType, isMarker) == false) return SqlLexicalContextValidationResult.REJECTED
             if (isMarker) matchedOffsets++
             pagination?.observe(lexer, tokenType, isMarker)
             lexer.advance()
         }
-        if (matchedOffsets != expectedOffsets.size) return SqlLexicalContextValidationResult.REJECTED
+        if (arrays?.isOpen == true || matchedOffsets != expectedOffsets.size) return SqlLexicalContextValidationResult.REJECTED
         return SqlLexicalContextValidationResult.validWithMysqlLimits(pagination?.offsets.orEmpty())
+    }
+
+    // Only an ARRAY constructor establishes bracket context. A compatibility mode can
+    // read its contents as an identifier, so never substitute a marker inside it.
+    private class H2Arrays {
+        private var afterArray = false
+        private var depth = 0
+        val isOpen: Boolean get() = depth > 0
+
+        fun accepts(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean): Boolean {
+            if (token in SqlTokens.WS_OR_COMMENTS) return true
+            val text = lexer.tokenSequence
+            when (text.firstOrNull()) {
+                '[' -> {
+                    if (!afterArray || text.length != 1) return false
+                    depth++
+                }
+                ']' -> {
+                    if (!isOpen || text.length != 1) return false
+                    depth--
+                }
+            }
+            afterArray = text.contentEquals("ARRAY", ignoreCase = true)
+            return !isMarker || !isOpen
+        }
     }
 
     /** Match LIMIT count, LIMIT offset, count and LIMIT count OFFSET offset on executable tokens. */
@@ -117,7 +144,6 @@ internal class DatabaseToolsSqlLexicalContextValidator(
     ): Boolean = when {
         tokenType == SqlTokens.SQL_UNCLOSED_TOKEN || tokenType == TokenType.BAD_CHARACTER -> true
         dialect == SqlDialect.MYSQL -> isUnsafeMySqlToken(sql, tokenType, start, end)
-        dialect == SqlDialect.H2 -> start < end && sql[start] == '['
         else -> false
     }
 

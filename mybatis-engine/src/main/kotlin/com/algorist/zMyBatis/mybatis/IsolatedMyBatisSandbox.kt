@@ -315,6 +315,7 @@ internal object IsolatedMyBatisSandbox {
             (PreparationFailureKind.UNSUPPORTED_SEMANTIC to DTO_RAW_INTERPOLATION_UNSUPPORTED),
         "DTO_FOREACH_ITERATION_UNSUPPORTED" to
             (PreparationFailureKind.UNSUPPORTED_SEMANTIC to DTO_FOREACH_ITERATION_UNSUPPORTED),
+        "DTO_ENUMERATION_UNSUPPORTED" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-dto-enumeration-unsupported"),
         "DTO_EQUALITY_UNSUPPORTED" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to DTO_EQUALITY_UNSUPPORTED),
         "ENUM_TO_STRING_UNSUPPORTED" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to ENUM_TO_STRING_UNSUPPORTED),
     )

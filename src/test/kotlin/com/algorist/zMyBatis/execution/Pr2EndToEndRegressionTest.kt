@@ -347,6 +347,17 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             (ambiguousResult as PreparationResult.Failed).failure.kind,
         )
 
+        val membership = xmlSource(
+            body = """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT 1 <if test="null in filters">WHERE 1 = 1</if></select>""",
+            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+        )
+        val contract = MyBatisInvocationContractFactory.build(membership)
+        val env = environment(contract, listOf(contract.requirements.single().id to ambiguousInput))
+        val request = MyBatisPreparationRequest.create(membership, contract, env, null) as PreparationRequestResult.Ready
+        val refusal = XmlMapperPreparationEngine.prepare(request.request) as PreparationResult.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, refusal.failure.kind)
+        assertEquals("mybatis-dto-enumeration-unsupported", refusal.failure.code)
+
         // Explicit indexed lookup on nested Map inside a DTO unambiguously reads the stored key
         val indexedNestedSource = xmlSource(
             body = """
@@ -725,6 +736,87 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue(scalarArrayPrepared.rawInterpolations.isNotEmpty())
     }
 
+    private fun withoutRawApproval(contract: ParameterContract) = ParameterContract(
+        contract.statementId,
+        contract.requirements.map { it.copy(usageKinds = setOf(InputUsageKind.BOUND_PLACEHOLDER)) },
+        contract.aliases,
+        contract.internalBindings,
+        contract.blockingProblems,
+        contract.sourceRevisions,
+    )
+
+    fun testBindProvenanceFollowsTheAssignmentAndSurvivesBranchScopes() {
+        val scenarios = listOf(
+            """<bind name="x" value="column"/><bind name="alias" value="x"/><bind name="x" value="other"/>""" to false,
+            """<bind name="alias" value="column"/><trim><bind name="alias" value="other"/></trim>""" to false,
+            """<bind name="alias" value="column"/><if test="id != null"><bind name="alias" value="other"/></if>""" to true,
+            """<choose><when test="id != null"><bind name="alias" value="column"/></when>
+                <otherwise><bind name="alias" value="other"/></otherwise></choose>""" to true,
+            """<bind name="alias" value="column + other"/>""" to true,
+        )
+        for ((bindings, usesOther) in scenarios) {
+            val source = xmlSource(
+                body = """<select id="find">$bindings SELECT ${raw("alias")}</select>""",
+                parameters = listOf(
+                    parameter(0, PARAM_COLUMN, JAVA_STRING, PARAM_COLUMN),
+                    parameter(1, PARAM_OTHER, JAVA_STRING, PARAM_OTHER),
+                    parameter(2, "id", JAVA_LONG, "id"),
+                ),
+            )
+            val (column, other, id) = MyBatisInvocationContractFactory.build(source).requirements
+            assertTrue(bindings, column.usesRawInterpolation)
+            assertEquals(bindings, usesOther, other.usesRawInterpolation)
+            assertFalse(bindings, id.usesRawInterpolation)
+        }
+    }
+
+    fun testConditionalBindIncludesTheCallerOnTheUnassignedPath() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    <if test="id != null"><bind name="column" value="other"/></if>
+                    SELECT ${raw(PARAM_COLUMN)}
+                </select>
+            """.trimIndent(),
+            parameters = listOf(
+                parameter(0, PARAM_COLUMN, JAVA_STRING, PARAM_COLUMN),
+                parameter(1, PARAM_OTHER, JAVA_STRING, PARAM_OTHER),
+                parameter(2, "id", JAVA_LONG, "id"),
+            ),
+        )
+        val (column, other, id) = MyBatisInvocationContractFactory.build(source).requirements
+        assertTrue(column.usesRawInterpolation)
+        assertTrue(other.usesRawInterpolation)
+        assertFalse(id.usesRawInterpolation)
+    }
+
+    fun testBindOnlyRawCallerIsIdentifiedAndRequiresPreview() {
+        val pg = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="local" value="column"/>
+                    SELECT ${raw("local")} FROM t WHERE id = #{id}
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, PARAM_COLUMN, JAVA_STRING, PARAM_COLUMN), parameter(1, "id", JAVA_LONG, "id")),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val (column, id) = contract.requirements
+        assertTrue(column.usesRawInterpolation)
+        assertFalse(id.usesRawInterpolation)
+        val evidence = column.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>().single()
+        assertEquals(InputKind.RAW_INTERPOLATION, evidence.kind)
+        assertEquals(PARAM_COLUMN, evidence.expression)
+        val env = environment(contract, listOf(column.id to InputValue.Text("name"), id.id to InputValue.IntegerValue(BigInteger.ONE)))
+        val prepared = prepareXml(source, contract, env, pg.effectiveDatabaseId)
+        assertEquals("SELECT name FROM t WHERE id = ?", normalize(prepared.sqlWithPlaceholders))
+        assertTrue(prepared.rawInterpolations.any { it.requirementId == column.id })
+        assertTrue(prepared.rawInterpolations.any { it.origin == ExecutionInputOrigin.RUNTIME_OBSERVED })
+        val decision = leapExecutionApprovalDecision(showSqlPreview = false, safetyFlags = freeze(prepared, pg).safetyFlags)
+        assertEquals(setOf(LeapExecutionApprovalReason.RAW_INTERPOLATION), decision.reasons)
+    }
+
     fun testValueParamAliasAndBindShadowingAndCallerDerivedBindRawApproval() {
         val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
 
@@ -778,7 +870,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """.trimIndent(),
             parameters = listOf(parameter(0, PARAM_USER_ID, JAVA_LONG, PARAM_USER_ID)),
         )
-        val derivedBindContract = MyBatisInvocationContractFactory.build(derivedBindSource)
+        val derivedBindContract = withoutRawApproval(MyBatisInvocationContractFactory.build(derivedBindSource))
         val derivedBindEnv = environment(
             derivedBindContract,
             listOf(derivedBindContract.requirements.single().id to InputValue.IntegerValue(BigInteger.ONE)),
@@ -887,6 +979,12 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val validDateMat = NativeExecutionPlanMaterializer.materialize(validDatePlan, validator)
             as PreparedPlanSqlMaterializationResult.Ready
         assertEquals("SELECT TIMESTAMPTZ '2026-11-18T03:00:17Z'", normalize(validDateMat.artifact.executionSql))
+
+        val h2 = target(ConventionalMyBatisDatabaseIds.H2, SqlDialect.H2)
+        val h2Date = prepareXml(utilDateSource, utilDateContract, validDateEnv, h2.effectiveDatabaseId)
+        val rejected = NativeExecutionPlanMaterializer.materialize(freeze(h2Date, h2), validator)
+            as PreparedPlanSqlMaterializationResult.Failed
+        assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, rejected.failure.kind)
     }
 
     fun testEnumWithCustomToStringIsRefusedInRawInterpolationButAllowedInBoundPlaceholder() {
@@ -1365,14 +1463,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         // Negative control: even if static analysis misses raw usage, runtime must still
         // pop the trim scope and reject interpolation of an unapproved caller value.
-        val trimScopeContract = ParameterContract(
-            callerContract.statementId,
-            callerContract.requirements.map { it.copy(usageKinds = setOf(InputUsageKind.BOUND_PLACEHOLDER)) },
-            callerContract.aliases,
-            callerContract.internalBindings,
-            callerContract.blockingProblems,
-            callerContract.sourceRevisions,
-        )
+        val trimScopeContract = withoutRawApproval(callerContract)
         val trimScopeEnv = environment(trimScopeContract, inputs)
         val trimScopeReq = (
             MyBatisPreparationRequest.create(trimScopeSrc, trimScopeContract, trimScopeEnv, pgTarget.effectiveDatabaseId)
@@ -1477,7 +1568,9 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """.trimIndent(),
             parameters = listOf(parameter(0, PARAM_USER_ID, JAVA_STRING, PARAM_USER_ID)),
         )
-        val unapprovedContract = MyBatisInvocationContractFactory.build(unapprovedRawSrc)
+        val actualContract = MyBatisInvocationContractFactory.build(unapprovedRawSrc)
+        assertTrue(actualContract.requirements.single().usesRawInterpolation)
+        val unapprovedContract = withoutRawApproval(actualContract)
         assertFalse(unapprovedContract.requirements.single().usesRawInterpolation)
         val unapprovedEnv = environment(
             unapprovedContract,

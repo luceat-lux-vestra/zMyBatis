@@ -123,11 +123,9 @@ internal object SqlTemporalLiteralRenderer {
                 val timePart = formatLocalTime(utc.toLocalTime())
                 RenderResult.Ready("CAST('${datePart}T$timePart+00:00' AS datetimeoffset)")
             }
-            SqlDialect.H2 -> {
-                val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
-                val timePart = formatLocalTime(utc.toLocalTime())
-                RenderResult.Ready("TIMESTAMP WITH TIME ZONE '$datePart $timePart+00:00'")
-            }
+            // InstantTypeHandler uses setTimestamp. H2 converts it to a session-local
+            // TIMESTAMP, whose wall time cannot be derived without the session zone.
+            SqlDialect.H2 -> RenderResult.ValueUnsupported
             SqlDialect.MYSQL, SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }

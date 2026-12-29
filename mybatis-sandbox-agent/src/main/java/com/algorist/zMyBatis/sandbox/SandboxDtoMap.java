@@ -88,6 +88,14 @@ final class SandboxDtoMap extends LinkedHashMap<String, Object> {
         }
     }
 
+    static final class DtoEnumerationUnsupportedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        DtoEnumerationUnsupportedException() {
+            super("mybatis-dto-enumeration-unsupported");
+        }
+    }
+
     static final class DtoEqualityUnsupportedException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 

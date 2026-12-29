@@ -166,6 +166,24 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
         }
     }
 
+    fun testH2ArrayConstructorsKeepExternalMarkersExecutable() {
+        val validator = DatabaseToolsSqlLexicalContextValidator(project)
+        for (sql in listOf("SELECT ARRAY [1], ?", "SELECT ArRaY /* list */ [1, 2], ?", "SELECT ARRAY[ARRAY[1]], ?")) {
+            assertEquals(
+                sql,
+                SqlLexicalContextValidationResult.VALID,
+                validator.validateBindMarkerOffsets(sql, SqlDialect.H2, listOf(sql.lastIndexOf('?'))),
+            )
+        }
+        for (sql in listOf("SELECT ARRAY [?]", "SELECT ARRAY [1, ?", "SELECT arr[id], ?", "SELECT ARRAY [1], [id], ?")) {
+            assertEquals(
+                sql,
+                SqlLexicalContextValidationResult.REJECTED,
+                validator.validateBindMarkerOffsets(sql, SqlDialect.H2, listOf(sql.lastIndexOf('?'))),
+            )
+        }
+    }
+
     fun testH2DollarQuotesSlashCommentsBackticksAndCompatBracketRefusal() {
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
 
