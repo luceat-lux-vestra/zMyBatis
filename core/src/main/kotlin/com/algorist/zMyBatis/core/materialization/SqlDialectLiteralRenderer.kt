@@ -131,7 +131,7 @@ internal object SqlDialectLiteralRenderer {
         is InputValue.DateValue -> SqlTemporalLiteralRenderer.renderDate(dialect, value.value)
         is InputValue.TimeValue -> SqlTemporalLiteralRenderer.renderTime(dialect, value.value)
         is InputValue.DateTimeValue -> SqlTemporalLiteralRenderer.renderDateTime(dialect, value.value)
-        is InputValue.InstantValue -> SqlTemporalLiteralRenderer.renderInstant(dialect, value.value)
+        is InputValue.InstantValue -> SqlTemporalLiteralRenderer.renderInstant(dialect)
         is InputValue.OffsetDateTimeValue -> SqlTemporalLiteralRenderer.renderOffsetDateTime(dialect, value.value)
         is InputValue.UuidValue -> renderUuid(dialect, value.value.toString())
         else -> RenderResult.MetadataUnsupported

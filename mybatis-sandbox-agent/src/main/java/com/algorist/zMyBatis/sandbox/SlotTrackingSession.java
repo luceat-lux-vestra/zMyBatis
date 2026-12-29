@@ -181,7 +181,9 @@ final class SlotTrackingSession {
         // Bound the entire preparation, including empty observations. Each assignment
         // retains two string references and becomes one Pair in the engine.
         static final int MAX_ORIGIN_ENTRIES = 1 << 20;
+        private static final int MAX_RAW_EXPRESSION_CHARS = 1 << 20;
         private int remainingOriginEntries = MAX_ORIGIN_ENTRIES;
+        private int remainingRawExpressionChars = MAX_RAW_EXPRESSION_CHARS;
         private final SlotSentinelAllocator.SlotSentinels sentinels;
         private int nextSlot = 0;
         private boolean sentinelCollision = false;
@@ -205,6 +207,7 @@ final class SlotTrackingSession {
             this.activeOrigins.clear();
             this.scopeStarts.clear();
             this.remainingOriginEntries = MAX_ORIGIN_ENTRIES;
+            this.remainingRawExpressionChars = MAX_RAW_EXPRESSION_CHARS;
             this.dtoFreeContainers.clear();
             this.dtoContainerWalks = 0;
         }
@@ -265,11 +268,13 @@ final class SlotTrackingSession {
 
         void recordRawExpression(String expression) {
             int cost = activeOrigins.size() + 1;
-            if (cost > remainingOriginEntries) {
+            String normalized = expression == null ? "" : expression;
+            if (cost > remainingOriginEntries || normalized.length() > remainingRawExpressionChars) {
                 throw new OriginBudgetExceededException();
             }
             remainingOriginEntries -= cost;
-            observedRawExpressions.add(expression == null ? "" : expression);
+            remainingRawExpressionChars -= normalized.length();
+            observedRawExpressions.add(normalized);
             observedRawOrigins.add(List.copyOf(activeOrigins));
         }
 

@@ -547,6 +547,33 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
     }
 
+    fun testEnumHierarchyIsRediscoveredAfterUncommittedParentEdits() {
+        val parent = myFixture.addFileToProject(
+            "fixture/Parent.java",
+            """package fixture; public interface Parent { default String getName() { return "active"; } }""",
+        )
+        val middle = myFixture.addFileToProject("fixture/Middle.java", "package fixture; public interface Middle {}")
+        val labels = myFixture.addFileToProject("fixture/Labels.java", "package fixture; public interface Labels {}")
+        myFixture.addFileToProject("fixture/State.java", "package fixture; public enum State implements Labels { OPEN }")
+        myFixture.addFileToProject("fixture/OrderMapper.java", "package fixture; interface OrderMapper { Object find(State state); }")
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val files = FileDocumentManager.getInstance()
+        val middleDoc = checkNotNull(files.getDocument(middle.virtualFile))
+        val labelsDoc = checkNotNull(files.getDocument(labels.virtualFile))
+        WriteCommandAction.runWriteCommandAction(project) {
+            labelsDoc.setText("package fixture; public interface Labels extends Middle {}")
+            middleDoc.setText("package fixture; public interface Middle extends Parent {}")
+        }
+        val psi = PsiDocumentManager.getInstance(project)
+        assertFalse(psi.isCommitted(labelsDoc))
+        assertFalse(psi.isCommitted(middleDoc))
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statementId("fixture.OrderMapper", "find")))
+        for (file in listOf(labels, middle, parent)) {
+            assertTrue(capture.additionalSourceSnapshots.any { it.fileId.value == "vfs:${file.virtualFile.url}" })
+        }
+        assertEquals(true, capture.parameters.single().enumMetadata?.definesNamePropertyGetter)
+    }
+
     fun testEnumParameterCapturesConstantMetadataAndPreparesWithoutClassloadingUserEnum() {
         val labelInterfaceFile = myFixture.addFileToProject(
             "fixture/StatusLabels.java",

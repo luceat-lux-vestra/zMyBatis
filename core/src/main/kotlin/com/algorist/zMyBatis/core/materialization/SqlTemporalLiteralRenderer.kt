@@ -3,7 +3,6 @@ package com.algorist.zMyBatis.core.materialization
 import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.materialization.SqlDialectLiteralRenderer.RenderResult
 import java.time.DateTimeException
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -92,39 +91,12 @@ internal object SqlTemporalLiteralRenderer {
         }
     }
 
-    fun renderInstant(dialect: SqlDialect, value: Instant): RenderResult {
-        if (dialect == SqlDialect.SQLITE || dialect == SqlDialect.ANSI) {
-            return RenderResult.MetadataUnsupported
-        }
-        if (dialect == SqlDialect.MYSQL) {
-            // MySQL has no timezone-aware TIMESTAMP literal independent of session time_zone;
-            // FROM_UNIXTIME produces a session-local DATETIME that collapses instants across DST
-            // fallback transitions unless a UTC session is guaranteed.
-            return RenderResult.ValueUnsupported
-        }
-        val utc = try {
-            value.atOffset(ZoneOffset.UTC)
-        } catch (_: DateTimeException) {
-            return RenderResult.ValueUnsupported
-        }
-        return when (dialect) {
-            // pgjdbc setTimestamp leaves the type unspecified. A TIMESTAMPTZ literal
-            // changes local timestamp and date casts when the server and JVM zones differ.
-            SqlDialect.POSTGRESQL -> RenderResult.ValueUnsupported
-            SqlDialect.ORACLE -> {
-                if (!isSupportedOracleYear(utc.year)) return RenderResult.ValueUnsupported
-                val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
-                val timePart = formatLocalTime(utc.toLocalTime())
-                timestampLiteral(datePart, "$timePart +00:00")
-            }
-            // Microsoft JDBC setTimestamp derives local fields in the JVM zone.
-            // A UTC datetimeoffset changes the date for some server-side casts.
-            SqlDialect.MSSQL -> RenderResult.ValueUnsupported
-            // InstantTypeHandler uses setTimestamp. H2 converts it to a session-local
-            // TIMESTAMP, whose wall time cannot be derived without the session zone.
-            SqlDialect.H2 -> RenderResult.ValueUnsupported
-            SqlDialect.MYSQL, SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
-        }
+    // InstantTypeHandler and DateTypeHandler use setTimestamp without a Calendar.
+    // A UTC literal cannot preserve driver-local fields or session-dependent casts.
+    fun renderInstant(dialect: SqlDialect): RenderResult = when (dialect) {
+        SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
+        SqlDialect.POSTGRESQL, SqlDialect.MYSQL, SqlDialect.ORACLE,
+        SqlDialect.MSSQL, SqlDialect.H2 -> RenderResult.ValueUnsupported
     }
 
     fun renderOffsetDateTime(dialect: SqlDialect, value: OffsetDateTime): RenderResult {

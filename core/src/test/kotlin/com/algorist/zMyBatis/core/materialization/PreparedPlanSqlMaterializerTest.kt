@@ -397,9 +397,16 @@ class PreparedPlanSqlMaterializerTest {
                 CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
+        val oracleInstant = plan(SQL_SELECT_ONE_Q, temporalBindings.take(1), DB_ORACLE, SqlDialect.ORACLE)
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(oracleInstant, acceptAllValidator),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            CODE_BINDING_VALUE_UNSUPPORTED,
+        )
+        val oracleOffset = plan(SQL_SELECT_ONE_Q, offsetOnly, DB_ORACLE, SqlDialect.ORACLE)
         assertEquals(
-            "SELECT TIMESTAMP '2026-11-18 03:00:17 +00:00', TIMESTAMP '2026-11-18 12:34:56 +09:00'",
-            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, DB_ORACLE, SqlDialect.ORACLE), acceptAllValidator)).executionSql,
+            "SELECT TIMESTAMP '2026-11-18 12:34:56 +09:00'",
+            ready(NativeExecutionPlanMaterializer.materialize(oracleOffset, acceptAllValidator)).executionSql,
         )
         assertEquals(
             "SELECT CAST('2026-11-18T12:34:56+09:00' AS datetimeoffset)",
@@ -899,7 +906,7 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
-    fun oracleFloatingPointUsesNlsIndependentNativeLiteralsAcrossFullRange() {
+    fun oracleFloatingPointRequiresProvenDriverBindingMode() {
         val bindings = listOf(
             binding(0, InputValue.DecimalValue(BigDecimal("1.5")), JAVA_FLOAT, null, HANDLER_FLOAT),
             binding(1, InputValue.DecimalValue(BigDecimal("-1.5")), JAVA_FLOAT, null, HANDLER_FLOAT),
@@ -907,14 +914,19 @@ class PreparedPlanSqlMaterializerTest {
             binding(3, InputValue.DecimalValue(BigDecimal("-1.5")), JAVA_DOUBLE, null, HANDLER_DOUBLE),
             binding(4, InputValue.DecimalValue(BigDecimal("-1e-50")), JAVA_FLOAT, null, HANDLER_FLOAT),
             binding(5, InputValue.DecimalValue(BigDecimal("-1e-400")), JAVA_DOUBLE, null, HANDLER_DOUBLE),
+            binding(6, InputValue.DecimalValue(BigDecimal("1.5")), JAVA_DOUBLE, null, HANDLER_DOUBLE),
         )
-        val result = ready(
-            NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, 1-?, ?, 1-?, 1-?, 1-? FROM dual", bindings, DB_ORACLE, SqlDialect.ORACLE),
-                acceptAllValidator,
-            ),
-        )
-        assertEquals("SELECT 1.5f, 1-(-1.5f), 1.0E200d, 1-(-1.5d), 1-(-0.0f), 1-(-0.0d) FROM dual", result.executionSql)
+        for (candidate in bindings) {
+            val plan = plan(SQL_SELECT_DUAL_Q, listOf(candidate.copy(index = 0)), DB_ORACLE, SqlDialect.ORACLE)
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                CODE_BINDING_VALUE_UNSUPPORTED,
+            )
+        }
+        val decimal = binding(0, InputValue.DecimalValue(BigDecimal("1.5")), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL)
+        val exact = plan(SQL_SELECT_DUAL_Q, listOf(decimal), DB_ORACLE, SqlDialect.ORACLE)
+        assertEquals("SELECT 1.5 FROM dual", ready(NativeExecutionPlanMaterializer.materialize(exact, acceptAllValidator)).executionSql)
     }
 
     @Test
@@ -1168,11 +1180,13 @@ class PreparedPlanSqlMaterializerTest {
         val unsupported = SqlDialectLiteralRenderer.RenderResult.ValueUnsupported
         for (invalid in listOf(first.minusNanos(1000), end)) {
             assertEquals(unsupported, SqlTemporalLiteralRenderer.renderDateTime(pg, invalid))
-            assertEquals(unsupported, SqlTemporalLiteralRenderer.renderInstant(pg, invalid.toInstant(ZoneOffset.UTC)))
+            val instant = InputValue.InstantValue(invalid.toInstant(ZoneOffset.UTC))
+            assertEquals(unsupported, SqlDialectLiteralRenderer.render(pg, binding(0, instant, JAVA_INSTANT, null, HANDLER_INSTANT)))
         }
         for (valid in listOf(first, end.minusNanos(1000))) {
             assertTrue(SqlTemporalLiteralRenderer.renderDateTime(pg, valid) is SqlDialectLiteralRenderer.RenderResult.Ready)
-            assertEquals(unsupported, SqlTemporalLiteralRenderer.renderInstant(pg, valid.toInstant(ZoneOffset.UTC)))
+            val instant = InputValue.InstantValue(valid.toInstant(ZoneOffset.UTC))
+            assertEquals(unsupported, SqlDialectLiteralRenderer.render(pg, binding(0, instant, JAVA_INSTANT, null, HANDLER_INSTANT)))
             assertTrue(SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, valid.atOffset(ZoneOffset.UTC)) is SqlDialectLiteralRenderer.RenderResult.Ready)
         }
         assertEquals(
@@ -1417,6 +1431,7 @@ class PreparedPlanSqlMaterializerTest {
             binding(0, instant, java.util.Date::class.java.name, null, "org.apache.ibatis.type.DateTypeHandler"),
         )) {
             assertEquals(unsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, binding))
+            assertEquals(unsupported, SqlDialectLiteralRenderer.render(SqlDialect.ORACLE, binding))
         }
     }
 

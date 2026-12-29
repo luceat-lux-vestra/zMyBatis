@@ -330,6 +330,30 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals(SQL_SELECT_ONE, normalize(skipped.execution.sqlWithPlaceholders))
     }
 
+    fun testXmlOnlyDtoCannotInferBoundPropertyTypesFromJson() {
+        fun prepare(sql: String): PreparationResult {
+            val source = xmlSource(
+                body = """<select id="find" parameterType="$TYPE_QUERY_DTO">$sql</select>""",
+                parameters = null,
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val input = InputValue.ObjectValue(mapOf("day" to InputValue.Text("2026-01-01")))
+            val env = environment(contract, listOf(contract.requirements.single().id to input))
+            val request = MyBatisPreparationRequest.create(source, contract, env, null) as PreparationRequestResult.Ready
+            return XmlMapperPreparationEngine.prepare(request.request)
+        }
+        for (sql in listOf("SELECT #{day}", """<bind name="alias" value="day"/>SELECT #{alias}""")) {
+            val failure = (prepare(sql) as PreparationResult.Failed).failure
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
+            assertEquals("xml-preparation-dto-property-type-unproven", failure.code)
+        }
+        val converted = prepare("""<bind name="text" value="'' + _parameter"/>SELECT #{text}""") as PreparationResult.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, converted.failure.kind)
+        assertEquals(CODE_DTO_STRING_UNSUPPORTED, converted.failure.code)
+        val skipped = prepare("""SELECT 1 <if test="day == null">WHERE day = #{day}</if>""") as PreparationResult.Success
+        assertEquals(SQL_SELECT_ONE, normalize(skipped.execution.sqlWithPlaceholders))
+    }
+
     fun testXmlOnlyTypeNameCannotProveBeanPropertySemantics() {
         fun prepare(expression: String, parameters: List<JavaMethodParameterMetadata>? = null): PreparationResult {
             val type = parameters?.single()?.typeIdentity?.value ?: "example.QueryMap"
@@ -885,6 +909,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT ${raw("'p_' + _parameter")}</select>""",
             """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT ${raw(PROP_ITEMS)}</select>""",
             """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT 1 <if test="('p_' + nested) == 'p_{id=42}'">WHERE 1 = 1</if></select>""",
+            """<select id="find" parameterType="$TYPE_QUERY_DTO"><bind name="text" value="'' + _parameter"/>SELECT #{text}</select>""",
         ).forEach { body ->
             val source = xmlSource(
                 body = body,
@@ -900,8 +925,18 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             assertTrue("Expected DTO raw interpolation to fail closed for $body, got $result", result is PreparationResult.Failed)
             val failure = (result as PreparationResult.Failed).failure
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
-            assertEquals("mybatis-dto-raw-interpolation-unsupported", failure.code)
+            assertEquals(CODE_DTO_STRING_UNSUPPORTED, failure.code)
         }
+
+        val boundSource = xmlSource(
+            body = """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT #{id}</select>""",
+            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+        )
+        val boundContract = MyBatisInvocationContractFactory.build(boundSource)
+        val id = InputValue.IntegerValue(BigInteger.ONE)
+        val boundEnv = environment(boundContract, listOf(boundContract.requirements.single().id to InputValue.ObjectValue(mapOf("id" to id))))
+        val bound = prepareXml(boundSource, boundContract, boundEnv, pgTarget.effectiveDatabaseId)
+        assertEquals(id, bound.orderedBindings.single().value)
 
         // Scalar field on DTO (${status}) remains supported
         val scalarFieldSource = xmlSource(
@@ -2100,6 +2135,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         private const val PROP_NESTED = "nested"
         private const val PROP_ITEMS = "items"
         private const val TYPE_STRING_LIST = "java.util.List<java.lang.String>"
+        private const val CODE_DTO_STRING_UNSUPPORTED = "mybatis-dto-raw-interpolation-unsupported"
         private const val TYPE_QUERY_DTO = "com.acme.Query"
         private const val TYPE_STATUS_ENUM = "com.acme.Status"
         private const val TYPE_CUSTOM_STATUS_ENUM = "com.acme.CustomStatus"

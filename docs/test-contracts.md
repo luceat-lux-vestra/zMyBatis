@@ -194,7 +194,9 @@ a zoned literal would change the time. Conversely, casts to zoned types reject J
 and Timestamp where a local literal would lose the driver offset. OffsetDateTime retains
 independent range and precision tests.
 PostgreSQL date, timestamp and numeric bounds, Oracle CE year and offset limits and MySQL exact decimal casts
-have renderer tests. SQLite renderer tests distinguish BigInteger text from integer literals and
+have renderer tests. Oracle refuses non-null Float and Double without a verified JDBC binding
+mode and rejects Instant and java.util.Date without the driver conversion zone. Positive controls
+retain representable BigDecimal and OffsetDateTime values. SQLite renderer tests distinguish BigInteger text from integer literals and
 preserve the widened Float value. H2 tests reject non-null Instant, java.util.Date and JDBC
 Date, Time and Timestamp values without verified session-zone semantics. Tests cover direct
 handlers and UnknownTypeHandler resolution, including positive controls for java.time local
@@ -210,6 +212,9 @@ These tests do not establish cross-database runtime equivalence.
 Stock MyBatis controls distinguish a Map subclass from a bean with a size field and demonstrate
 that trim overrides can discard markers while keeping both mappings. Preparation tests exercise
 ambiguous XML-only roots, indexed keys, captured bean fields and active versus skipped trim branches.
+An XML-only DTO cannot derive the getter type for a date from JSON text. Direct bindings and
+bind aliases fail before a plan is created. Tests also reject DTO stringification in `bind`
+and retain ordinary field binding on a mapper-backed DTO.
 A parameter declared as `Object` also rejects ambiguous `size` access but permits an explicit
 indexed key. The same rule applies to JSON objects in `Object` elements of lists and collections,
 in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain
@@ -218,6 +223,8 @@ A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`
 The enum metadata test verifies that caller mutation cannot reorder captured ordinals.
 The Java annotation fixture follows a newly added parent in an uncommitted interface edit,
 checks inherited getter detection and verifies that editing the parent invalidates the capture.
+The XML adapter fixture captures two successive parent additions from uncommitted documents
+in one invocation and checks the inherited getter and source snapshots.
 The bound enum test checks PostgreSQL materialization of the constant name even when a custom
 `toString()` prevents raw interpolation.
 
@@ -354,9 +361,11 @@ enforceable. Raw text must not synthesize, delete, escape or mutate authoritativ
 topology.
 
 The sandbox charges one entry per raw observation plus two per active assignment in its
-ordered origin snapshot. A preparation may retain at most 1,048,576 such entries. Exceeding
-the budget fails before copying the next snapshot with `mybatis-raw-origin-budget-exceeded`.
-`SlotTrackingLanguageDriverTest` covers the exact boundary, reset and scope rollback.
+ordered origin snapshot. A preparation may retain at most 1,048,576 such entries and
+1,048,576 UTF-16 code units of raw expression text. Exceeding either limit fails before
+copying the next snapshot with `mybatis-raw-origin-budget-exceeded`.
+`SlotTrackingLanguageDriverTest` covers both boundaries, reset, scope rollback and repeated
+long expressions inside `foreach`.
 `P2OgnlSafetyAdmissionTest` counts enum classifications across growing and diverging histories.
 
 The registered path still fails closed for capability boundaries that P2 does not own: arbitrary

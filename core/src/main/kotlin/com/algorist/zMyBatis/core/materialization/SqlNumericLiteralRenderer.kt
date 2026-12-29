@@ -224,17 +224,9 @@ internal object SqlNumericLiteralRenderer {
         value: BigDecimal,
         isNegative: Boolean,
     ): RenderResult = when (semanticType) {
-        // Native Oracle IEEE-754 f/d numeric literals are parsed directly as BINARY_FLOAT /
-        // BINARY_DOUBLE independent of session NLS_NUMERIC_CHARACTERS and without NUMBER
-        // exponent overflow.
-        SqlLiteralSemanticType.FLOAT -> {
-            val token = "${value.toFloat()}f"
-            RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
-        }
-        SqlLiteralSemanticType.DOUBLE -> {
-            val token = "${value.toDouble()}d"
-            RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
-        }
+        // Oracle JDBC defaults to NUMBER, but SetFloatAndDoubleUseBinary changes the
+        // setter type. The plan cannot prove the connection mode or NUMBER conversion.
+        SqlLiteralSemanticType.FLOAT, SqlLiteralSemanticType.DOUBLE -> RenderResult.ValueUnsupported
         SqlLiteralSemanticType.BIG_DECIMAL -> {
             if (!isRepresentableInOracleNumber(value)) {
                 RenderResult.ValueUnsupported

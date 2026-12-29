@@ -9,6 +9,7 @@ import com.algorist.zMyBatis.core.source.SourceRange
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.JavaPsiFacade
@@ -101,17 +102,11 @@ object XmlMapperMethodCaptureAdapter {
             return failed(XmlMapperMethodCaptureFailure.SOURCE_CHANGED_DURING_CAPTURE)
         }
 
-        // Discover project-source enum files referenced by method parameters, synchronize their
-        // cached documents, and capture snapshots before entering the final read action so enum
-        // edits are caught by freshness revalidation.
-        val enumVirtualFiles = ReadAction.computeBlocking<List<VirtualFile>, RuntimeException> {
-            collectParameterEnumVirtualFiles(project, statementId, virtualFile)
-        }
         val enumSnapshotsByVirtualFile = when (
             val enums = captureSynchronizedEnumSnapshots(
                 project,
                 virtualFile,
-                enumVirtualFiles,
+                statementId,
                 maxSourceLength,
                 sourceCapture,
             )
@@ -144,19 +139,26 @@ object XmlMapperMethodCaptureAdapter {
     private fun captureSynchronizedEnumSnapshots(
         project: Project,
         mapperVirtualFile: VirtualFile,
-        enumVirtualFiles: List<VirtualFile>,
+        statementId: XmlStatementId,
         maxSourceLength: Int,
         sourceCapture: (VirtualFile, Int) -> DependentMapperSourceCaptureResult,
     ): EnumSnapshotsOutcome {
         val snapshots = LinkedHashMap<VirtualFile, SourceSnapshot>()
-        for (enumFile in enumVirtualFiles) {
-            if (enumFile == mapperVirtualFile || enumFile in snapshots) continue
-            when (val res = captureSynchronizedSnapshot(project, enumFile, maxSourceLength, sourceCapture)) {
-                is SynchronizedSnapshotOutcome.Ready -> snapshots[enumFile] = res.snapshot
-                is SynchronizedSnapshotOutcome.Failed -> return EnumSnapshotsOutcome.Failed(res.failure)
+        // Committing an enum or interface may reveal another editable parent in PSI.
+        // Capture each file once and keep the final committed hierarchy check authoritative.
+        while (true) {
+            ProgressManager.checkCanceled()
+            val pending = ReadAction.computeBlocking<List<VirtualFile>, RuntimeException> {
+                collectParameterEnumVirtualFiles(project, statementId, mapperVirtualFile)
+            }.filterNot { it == mapperVirtualFile || it in snapshots }
+            if (pending.isEmpty()) return EnumSnapshotsOutcome.Ready(snapshots)
+            for (enumFile in pending) {
+                when (val res = captureSynchronizedSnapshot(project, enumFile, maxSourceLength, sourceCapture)) {
+                    is SynchronizedSnapshotOutcome.Ready -> snapshots[enumFile] = res.snapshot
+                    is SynchronizedSnapshotOutcome.Failed -> return EnumSnapshotsOutcome.Failed(res.failure)
+                }
             }
         }
-        return EnumSnapshotsOutcome.Ready(snapshots)
     }
 
     private fun captureSynchronizedSnapshot(

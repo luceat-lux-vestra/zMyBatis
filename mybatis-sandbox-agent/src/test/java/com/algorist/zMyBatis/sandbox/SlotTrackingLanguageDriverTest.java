@@ -654,6 +654,35 @@ public class SlotTrackingLanguageDriverTest {
     }
 
     @Test
+    public void retainedExpressionTextHasAnIndependentResettableLimit() {
+        SlotTrackingSession.SlotTracker tracker = new SlotTrackingSession(
+            SlotSentinelAllocator.allocate(List.of("SELECT 1"), null)
+        ).newTracker();
+        String expression = "x".repeat(32768);
+        tracker.recordLocal("x", "outer");
+        for (int i = 0; i < 32; i++) {
+            tracker.recordRawExpression(expression);
+        }
+        org.junit.Assert.assertThrows(SlotTrackingSession.OriginBudgetExceededException.class, () -> tracker.recordRawExpression("x"));
+        assertEquals(32, tracker.observedRawExpressions().size());
+        assertEquals(32, tracker.observedRawOriginsCopy().size());
+        tracker.reset();
+        tracker.recordRawExpression(expression);
+        assertEquals(List.of(expression), tracker.observedRawExpressions());
+    }
+
+    @Test
+    public void repeatedLongRawExpressionsFailWithTypedBudgetInForeach() throws Exception {
+        String raw = "${" + " ".repeat(32767) + "1}";
+        Map<String, Object> result = invokeSandboxScript(
+            "<script>SELECT <foreach collection='rows' item='v' separator=','>" + raw + "</foreach></script>",
+            "MULTI", Map.of("rows", java.util.Collections.nCopies(33, 1)), null
+        );
+        assertEquals("FAILED", result.get("status"));
+        assertEquals("RAW_ORIGIN_BUDGET_EXCEEDED", result.get("failureStage"));
+    }
+
+    @Test
     public void rawOriginBudgetChecksBeforeCopyAndResetsWithTheTracker() {
         SlotTrackingSession.SlotTracker tracker = new SlotTrackingSession(
             SlotSentinelAllocator.allocate(List.of("SELECT 1"), null)
