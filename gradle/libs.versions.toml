@@ -11,7 +11,7 @@ postgresql = "42.7.15"
 netty = "4.2.22.Final"
 jackson2 = "2.23.1"
 jackson3 = "3.3.1"
-otel = "1.69.0"
+otel = "1.69.1"
 bouncycastle = "1.87"
 lz4 = "1.16.0"
 jsoup = "1.24.1"
@@ -22,7 +22,7 @@ changelog = "2.5.0"
 intelliJPlatform = "2.20.1"
 kotlin = "2.5.0"
 kover = "0.9.11"
-qodana = "2026.3.2"
+qodana = "2026.3.4"
 
 [libraries]
 mybatis = { group = "org.mybatis", name = "mybatis", version.ref = "mybatis" }
