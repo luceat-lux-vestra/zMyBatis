@@ -251,20 +251,20 @@ public final class OgnlSandboxGuard {
             }
         }
 
-        // Top-level DTO objects use field-lookup semantics rather than Map pseudo-properties.
-        // Nested untyped objects inside a DTO fail closed on non-indexed dot access to the five
+        // Mapper-identified beans use field-lookup semantics rather than Map pseudo-properties.
+        // XML-only roots and untyped nested objects fail closed on non-indexed dot access to the five
         // Map pseudo-property names (matching OGNL MapPropertyAccessor's indexedAccess rule) so
         // explicit indexed lookups like filters['size'] continue to read the stored key.
         PropertyAccessor dtoAccessor = new PropertyAccessor() {
             @Override
             public Object getProperty(OgnlContext context, Object target, Object name) {
                 SandboxDtoMap dto = (SandboxDtoMap) target;
-                if (dto.isAmbiguousNested()
+                if (dto.isAmbiguousMap()
                         && name instanceof String propertyName
                         && !isIndexedPropertyAccess(context)
                         && AMBIGUOUS_MAP_PSEUDO_PROPERTIES.contains(propertyName)) {
                     throw new SecurityException(
-                        "OGNL ambiguous nested DTO/Map pseudo-property access denied: " + propertyName
+                        "OGNL ambiguous DTO/Map pseudo-property access denied: " + propertyName
                     );
                 }
                 return dto.get(name);
@@ -294,7 +294,7 @@ public final class OgnlSandboxGuard {
         // A DTO is one object, even though the sandbox stores its fields in a map.
         ObjectElementsAccessor objectElements = new ObjectElementsAccessor();
         OgnlRuntime.setElementsAccessor(SandboxDtoMap.class, target -> {
-            if (((SandboxDtoMap) target).isAmbiguousNested()) {
+            if (((SandboxDtoMap) target).isAmbiguousMap()) {
                 throw new SandboxDtoMap.DtoEnumerationUnsupportedException();
             }
             return objectElements.getElements(target);

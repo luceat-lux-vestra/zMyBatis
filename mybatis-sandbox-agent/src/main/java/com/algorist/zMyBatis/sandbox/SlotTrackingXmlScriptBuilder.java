@@ -70,9 +70,22 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         this.tracker = tracker;
     }
 
+    static final class TrimOverrideUnsupportedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
     @Override
     protected MixedSqlNode parseDynamicTags(XNode node) {
         MixedSqlNode mixed = super.parseDynamicTags(node);
+        // Stock trim compares the rendered SQL with '?' markers. A sentinel can change
+        // which override matches. Refuse only when execution enters the affected trim.
+        if ("trim".equals(node.getName())
+                && (node.getStringAttribute("prefixOverrides", "").contains("?")
+                    || node.getStringAttribute("suffixOverrides", "").contains("?"))) {
+            return new MixedSqlNode(List.of(context -> {
+                throw new TrimOverrideUnsupportedException();
+            }));
+        }
         List<SqlNode> original = readMixedContents(mixed);
         List<SqlNode> wrapped = new ArrayList<>(original.size());
         for (SqlNode child : original) {

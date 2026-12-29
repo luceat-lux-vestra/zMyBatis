@@ -311,6 +311,7 @@ internal object IsolatedMyBatisSandbox {
         "EMPTY_SQL" to (PreparationFailureKind.PREPARATION_INVARIANT to EMPTY_SQL),
         "RAW_ORIGIN_BUDGET_EXCEEDED" to
             (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-raw-origin-budget-exceeded"),
+        "TRIM_OVERRIDE_UNSUPPORTED" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-trim-override-unsupported"),
         "DTO_RAW_INTERPOLATION_UNSUPPORTED" to
             (PreparationFailureKind.UNSUPPORTED_SEMANTIC to DTO_RAW_INTERPOLATION_UNSUPPORTED),
         "DTO_FOREACH_ITERATION_UNSUPPORTED" to

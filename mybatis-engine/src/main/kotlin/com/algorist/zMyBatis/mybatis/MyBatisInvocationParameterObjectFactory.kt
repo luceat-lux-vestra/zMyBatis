@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.mybatis
 import com.algorist.zMyBatis.core.input.InputRequirement
 import com.algorist.zMyBatis.core.input.InputRequirementId
 import com.algorist.zMyBatis.core.input.InputShape
+import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
 import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
@@ -67,18 +68,9 @@ internal object MyBatisInvocationParameterObjectFactory {
             return invalid()
         }
 
-        val provided = request.inputEnvironment.value(requirement.id)
-            ?: return Result.Success(
-                Ready(
-                    parameterObject = linkedMapOf<String, Any?>(),
-                    parameterType = MyBatisParameterType.Single(Map::class.java),
-                    aliasToRequirementId = emptyMap(),
-                    directRequirementId = requirement.id,
-                ),
-            )
-
+        val value = request.inputEnvironment.value(requirement.id)?.value ?: InputValue.ObjectValue(emptyMap())
         val converted = MyBatisValueConversion.invocationRuntimeValue(
-            provided.value,
+            value,
             requirement.expectedType,
             tagDtoObjects = tagDtoObjects,
         )
@@ -87,7 +79,7 @@ internal object MyBatisInvocationParameterObjectFactory {
                 val parameterObject = converted.value
                 val isValidRoot = parameterObject is Map<*, *> ||
                     (parameterObject is Map.Entry<*, *> &&
-                        parameterObject.key == MyBatisValueConversion.SANDBOX_DTO_ENVELOPE_MARKER &&
+                        parameterObject.key == MyBatisValueConversion.SANDBOX_AMBIGUOUS_DTO_ENVELOPE_MARKER &&
                         parameterObject.value is Map<*, *>)
                 if (!isValidRoot) {
                     failed(VALUE_UNSUPPORTED)

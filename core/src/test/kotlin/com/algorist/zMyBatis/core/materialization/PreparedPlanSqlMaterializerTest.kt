@@ -312,9 +312,10 @@ class PreparedPlanSqlMaterializerTest {
             binding(5, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, effectiveJdbcType = java.sql.JDBCType.OTHER.name),
         )
 
+        val mysqlBindings = bindings.toMutableList().apply { this[2] = varchar(2, uuid.toString()) }
         val mysql = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan(SQL_SELECT_SIX_Q, bindings, databaseId = DB_MYSQL, sqlDialect = SqlDialect.MYSQL),
+                plan(SQL_SELECT_SIX_Q, mysqlBindings, databaseId = DB_MYSQL, sqlDialect = SqlDialect.MYSQL),
                 acceptAllValidator,
             ),
         )
@@ -397,8 +398,8 @@ class PreparedPlanSqlMaterializerTest {
             ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, DB_ORACLE, SqlDialect.ORACLE), acceptAllValidator)).executionSql,
         )
         assertEquals(
-            "SELECT CAST('2026-11-18T03:00:17+00:00' AS datetimeoffset), CAST('2026-11-18T12:34:56+09:00' AS datetimeoffset)",
-            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_TWO_Q, temporalBindings, DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+            "SELECT CAST('2026-11-18T12:34:56+09:00' AS datetimeoffset)",
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, offsetOnly, DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
         )
         assertFailure(
             NativeExecutionPlanMaterializer.materialize(
@@ -468,7 +469,7 @@ class PreparedPlanSqlMaterializerTest {
             binding(2, timestamp, JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
         )
         for (bindings in listOf(local, local.map(::unknownTemporalHandler))) {
-            val plan = plan("SELECT ?, ?, ?", bindings, "H2", SqlDialect.H2)
+            val plan = plan(SQL_SELECT_THREE_Q, bindings, "H2", SqlDialect.H2)
             assertEquals(
                 "SELECT DATE '2026-01-01', TIME '12:34:56', TIMESTAMP '2026-01-01 12:34:56'",
                 ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator)).executionSql,
@@ -562,7 +563,7 @@ class PreparedPlanSqlMaterializerTest {
             )
             val pg = ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan("SELECT ?, ?, ?", bindings, DB_POSTGRESQL, SqlDialect.POSTGRESQL),
+                    plan(SQL_SELECT_THREE_Q, bindings, DB_POSTGRESQL, SqlDialect.POSTGRESQL),
                     acceptAllValidator,
                 ),
             )
@@ -1063,9 +1064,10 @@ class PreparedPlanSqlMaterializerTest {
         )
 
         val maxInstant = binding(0, InputValue.InstantValue(Instant.parse("9999-12-31T23:59:59Z")), JAVA_INSTANT, null, HANDLER_INSTANT)
-        assertEquals(
-            "SELECT CAST('9999-12-31T23:59:59+00:00' AS datetimeoffset)",
-            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(maxInstant), DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(maxInstant), DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            CODE_BINDING_VALUE_UNSUPPORTED,
         )
 
         val maxOffset = binding(0, InputValue.OffsetDateTimeValue(OffsetDateTime.parse("9999-12-31T23:59:59+00:00")), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME)
@@ -1334,17 +1336,16 @@ class PreparedPlanSqlMaterializerTest {
         val exactScale7 = listOf(
             binding(0, InputValue.TimeValue(LocalTime.of(12, 34, 56, 123_456_700)), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
             binding(1, InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_700)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
-            binding(2, InputValue.InstantValue(Instant.ofEpochSecond(1_794_970_817L, 123_456_700)), JAVA_INSTANT, null, HANDLER_INSTANT),
-            binding(3, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_700, ZoneOffset.ofHours(9))), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
+            binding(2, InputValue.OffsetDateTimeValue(OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 123_456_700, ZoneOffset.ofHours(9))), JAVA_OFFSET_DATE_TIME, null, HANDLER_OFFSET_DATE_TIME),
         )
         val readySql = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan("SELECT ?, ?, ?, ?", exactScale7, DB_MSSQL, SqlDialect.MSSQL),
+                plan(SQL_SELECT_THREE_Q, exactScale7, DB_MSSQL, SqlDialect.MSSQL),
                 acceptAllValidator,
             ),
         ).executionSql
         assertEquals(
-            "SELECT CAST('12:34:56.1234567' AS time), CAST('2026-11-18T12:34:56.1234567' AS datetime2), CAST('2026-11-18T03:00:17.1234567+00:00' AS datetimeoffset), CAST('2026-11-18T12:34:56.1234567+09:00' AS datetimeoffset)",
+            "SELECT CAST('12:34:56.1234567' AS time), CAST('2026-11-18T12:34:56.1234567' AS datetime2), CAST('2026-11-18T12:34:56.1234567+09:00' AS datetimeoffset)",
             readySql,
         )
 
@@ -1363,6 +1364,35 @@ class PreparedPlanSqlMaterializerTest {
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
                 CODE_BINDING_VALUE_UNSUPPORTED,
             )
+        }
+    }
+
+    @Test
+    fun mssqlNullTypesRequireKnownStringEncoding() {
+        val national = setOf("NVARCHAR", "NCHAR")
+        for (jdbc in national + listOf(JDBC_VARCHAR, "CHAR", "LONGVARCHAR")) {
+            val expected = if (jdbc in national) {
+                SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS nvarchar(4000))")
+            } else {
+                SqlDialectLiteralRenderer.RenderResult.ValueUnsupported
+            }
+            val effective = binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, jdbc)
+            assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, typedNull(0, jdbc)))
+            assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, effective))
+        }
+    }
+
+    @Test
+    fun driverDependentBindingsCannotBeReplacedWithDifferentSqlTypes() {
+        val uuid = binding(0, InputValue.UuidValue(UUID(1, 2)), "java.util.UUID", null, HANDLER_OBJECT)
+        val instant = InputValue.InstantValue(Instant.parse("2026-01-01T00:00:00Z"))
+        val unsupported = SqlDialectLiteralRenderer.RenderResult.ValueUnsupported
+        assertEquals(unsupported, SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, uuid))
+        for (binding in listOf(
+            binding(0, instant, JAVA_INSTANT, null, HANDLER_INSTANT),
+            binding(0, instant, java.util.Date::class.java.name, null, "org.apache.ibatis.type.DateTypeHandler"),
+        )) {
+            assertEquals(unsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, binding))
         }
     }
 
@@ -1718,6 +1748,7 @@ class PreparedPlanSqlMaterializerTest {
         private const val HANDLER_OFFSET_DATE_TIME = "org.apache.ibatis.type.OffsetDateTimeTypeHandler"
         private const val SQL_SELECT_ONE_Q = "SELECT ?"
         private const val SQL_SELECT_TWO_Q = "SELECT ?, ?"
+        private const val SQL_SELECT_THREE_Q = "SELECT ?, ?, ?"
         private const val SQL_SELECT_SIX_Q = "SELECT ?, ?, ?, ?, ?, ?"
         private const val SQL_SELECT_PG_TYPEOF = "SELECT pg_typeof(?)::text"
         private const val SQL_SELECT_DUAL_Q = "SELECT ? FROM dual"

@@ -409,7 +409,7 @@ public class SlotTrackingLanguageDriverTest {
             assertEquals("READY", map.get("status"));
             assertEquals(stockScriptBoundSql(script, fields).getSql(), map.get("sql"));
         }
-        Object nested = new AbstractMap.SimpleImmutableEntry<>(SandboxParameterBuilder.NESTED_DTO_ENVELOPE_MARKER, fields);
+        Object nested = new AbstractMap.SimpleImmutableEntry<>(SandboxParameterBuilder.AMBIGUOUS_DTO_ENVELOPE_MARKER, fields);
         Map<String, Object> ambiguous = invokeSandboxScript(
             "<script>SELECT 1 <if test=\"null in child\">WHERE 1 = 1</if></script>",
             "MULTI", Map.of("child", nested), null
@@ -463,6 +463,37 @@ public class SlotTrackingLanguageDriverTest {
         assertEquals("READY", result.get("status"));
         assertEquals(stock.getSql(), result.get("sql"));
         assertTrue(((String) result.get("sql")).contains("WHERE 1 = 1"));
+    }
+
+    @Test
+    public void trimOverridesCannotHideBindMarkersFromStockMatching() throws Exception {
+        Map<String, Object> params = Map.of("flag", true, "id", 1);
+        for (String trim : List.of(
+                "<trim prefixOverrides=\"AND |? OR \">#{flag} OR id = #{id}</trim>",
+                "<trim suffixOverrides=\" OR ?| AND ?\">id = #{id} OR #{flag}</trim>")) {
+            String script = "<script>SELECT * FROM users WHERE " + trim + "</script>";
+            BoundSql stock = stockScriptBoundSql(script, params);
+            assertEquals("SELECT * FROM users WHERE id = ?", stock.getSql().replaceAll("\\s+", " ").trim());
+            assertEquals(2, stock.getParameterMappings().size());
+            Map<String, Object> result = invokeSandboxScript(script, "MULTI", params, null);
+            assertEquals("FAILED", result.get("status"));
+            assertEquals("TRIM_OVERRIDE_UNSUPPORTED", result.get("failureStage"));
+        }
+    }
+
+    private static final class QueryMap extends LinkedHashMap<String, Object> {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private record SizedBean(int size) {}
+
+    @Test
+    public void stockMapSubclassAndBeanDifferForSize() {
+        QueryMap map = new QueryMap();
+        map.put("size", 0);
+        String script = "<script>SELECT 1 <if test=\"_parameter.size == 1\">WHERE active = 1</if></script>";
+        assertEquals("SELECT 1 WHERE active = 1", stockScriptBoundSql(script, map).getSql().replaceAll("\\s+", " "));
+        assertEquals("SELECT 1", stockScriptBoundSql(script, new SizedBean(0)).getSql());
     }
 
     @Test

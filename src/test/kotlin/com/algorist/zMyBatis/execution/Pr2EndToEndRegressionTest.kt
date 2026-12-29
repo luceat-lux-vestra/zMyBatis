@@ -188,7 +188,16 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         expectations.forEach { (dbId, dialect, expectedSql) ->
             val target = target(dbId, dialect)
-            val prepared = prepareXml(source, contract, env, target.effectiveDatabaseId)
+            val inputs = if (dialect == SqlDialect.MYSQL) {
+                val uuidPlan = freeze(prepareXml(source, contract, env, target.effectiveDatabaseId), target)
+                val rejected = NativeExecutionPlanMaterializer.materialize(uuidPlan, validator) as PreparedPlanSqlMaterializationResult.Failed
+                assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, rejected.failure.kind)
+                val textDto = InputValue.ObjectValue(dtoInput.entries + ("ownerId" to InputValue.Text(ownerId.toString())))
+                environment(contract, listOf(contract.requirements.single().id to textDto))
+            } else {
+                env
+            }
+            val prepared = prepareXml(source, contract, inputs, target.effectiveDatabaseId)
             assertEquals(3, prepared.orderedBindings.size)
             assertEquals(3, prepared.bindMarkerOffsets?.size)
 
@@ -281,6 +290,59 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 (rejected as PreparedPlanSqlMaterializationResult.Failed).failure.kind,
             )
         }
+    }
+
+    fun testTrimMarkerOverrideRefusesOnlyTheExecutedBranch() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    SELECT 1
+                    <if test="flag"><trim prefixOverrides="? OR ">#{flag} OR id = #{id}</trim></if>
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, "flag", "boolean", "flag"), parameter(1, "id", "int", "id")),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        fun prepare(flag: Boolean): PreparationResult {
+            val env = environment(
+                contract,
+                listOf(
+                    contract.requirements.first().id to InputValue.BooleanValue(flag),
+                    contract.requirements.last().id to InputValue.IntegerValue(BigInteger.ONE),
+                ),
+            )
+            val request = MyBatisPreparationRequest.create(source, contract, env, null) as PreparationRequestResult.Ready
+            return XmlMapperPreparationEngine.prepare(request.request)
+        }
+        val failure = (prepare(true) as PreparationResult.Failed).failure
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
+        assertEquals("mybatis-trim-override-unsupported", failure.code)
+        val skipped = prepare(false) as PreparationResult.Success
+        assertEquals(SQL_SELECT_ONE, normalize(skipped.execution.sqlWithPlaceholders))
+    }
+
+    fun testXmlOnlyTypeNameCannotProveBeanPropertySemantics() {
+        fun prepare(expression: String, parameters: List<JavaMethodParameterMetadata>? = null): PreparationResult {
+            val type = parameters?.single()?.typeIdentity?.value ?: "example.QueryMap"
+            val source = xmlSource(
+                body = """<select id="find" parameterType="$type">SELECT 1 <if test="$expression">WHERE active = 1</if></select>""",
+                parameters = parameters,
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val input = InputValue.ObjectValue(mapOf("size" to InputValue.IntegerValue(BigInteger.ZERO)))
+            val env = environment(contract, listOf(contract.requirements.single().id to input))
+            val request = MyBatisPreparationRequest.create(source, contract, env, null) as PreparationRequestResult.Ready
+            return XmlMapperPreparationEngine.prepare(request.request)
+        }
+        for (expression in listOf("_parameter.size == 1", "_parameter.keys != null", "0 in _parameter")) {
+            val result = prepare(expression) as PreparationResult.Failed
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, result.failure.kind)
+        }
+        val indexed = prepare("_parameter['size'] == 0") as PreparationResult.Success
+        assertEquals("SELECT 1 WHERE active = 1", normalize(indexed.execution.sqlWithPlaceholders))
+        val bean = prepare("_parameter.size == 1", listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)))
+            as PreparationResult.Success
+        assertEquals(SQL_SELECT_ONE, normalize(bean.execution.sqlWithPlaceholders))
     }
 
     fun testDtoPreservesFieldSemanticsDistinctFromMapPseudoProperties() {
@@ -902,7 +964,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             listOf(constantShadowContract.requirements.single().id to InputValue.IntegerValue(BigInteger.ONE)),
         )
         val constantShadowPrepared = prepareXml(constantShadowSource, constantShadowContract, constantShadowEnv, pgTarget.effectiveDatabaseId)
-        assertEquals("SELECT 1", normalize(constantShadowPrepared.sqlWithPlaceholders))
+        assertEquals(SQL_SELECT_ONE, normalize(constantShadowPrepared.sqlWithPlaceholders))
         assertEquals(1, constantShadowPrepared.rawInterpolations.size)
         assertEquals(ExecutionInputOrigin.RUNTIME_OBSERVED, constantShadowPrepared.rawInterpolations.single().origin)
 
@@ -1888,6 +1950,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
     private fun normalize(sql: String): String = sql.trim().replace(Regex("\\s+"), " ")
 
     private companion object {
+        private const val SQL_SELECT_ONE = "SELECT 1"
         private const val JAVA_STRING = "java.lang.String"
         private const val JAVA_LONG = "java.lang.Long"
         private const val PARAM_USER_ID = "userId"

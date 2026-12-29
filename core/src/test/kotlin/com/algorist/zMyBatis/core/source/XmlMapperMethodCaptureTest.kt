@@ -7,6 +7,18 @@ import org.junit.Test
 
 class XmlMapperMethodCaptureTest {
     @Test
+    fun enumOrdinalsStayPinnedToTheCapturedDeclarationOrder() {
+        val names = arrayListOf("OPEN", "CLOSED")
+        val metadata = JavaEnumMetadata(names)
+        names.reverse()
+        assertEquals(0, metadata.constantNames.indexOf("OPEN"))
+        assertThrows(UnsupportedOperationException::class.java) {
+            (metadata.constantNames as MutableList<String>).clear()
+        }
+        assertEquals(JavaEnumMetadata(listOf("OPEN", "CLOSED")), metadata)
+    }
+
+    @Test
     fun captureDefensivelyCopiesParametersAndKeepsXmlIdentity() {
         val statementId = XmlStatementId(
             SourceFileId("vfs:/mapper.xml"),

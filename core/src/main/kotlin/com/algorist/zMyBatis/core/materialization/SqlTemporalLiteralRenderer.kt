@@ -117,14 +117,9 @@ internal object SqlTemporalLiteralRenderer {
                 val timePart = formatLocalTime(utc.toLocalTime())
                 timestampLiteral(datePart, "$timePart +00:00")
             }
-            SqlDialect.MSSQL -> {
-                if (!isSupportedMssqlYear(utc.year) || value.nano % MSSQL_MIN_NANO_STEP != 0) {
-                    return RenderResult.ValueUnsupported
-                }
-                val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(utc.toLocalDate())
-                val timePart = formatLocalTime(utc.toLocalTime())
-                RenderResult.Ready("CAST('${datePart}T$timePart+00:00' AS datetimeoffset)")
-            }
+            // Microsoft JDBC setTimestamp derives local fields in the JVM zone.
+            // A UTC datetimeoffset changes the date for some server-side casts.
+            SqlDialect.MSSQL -> RenderResult.ValueUnsupported
             // InstantTypeHandler uses setTimestamp. H2 converts it to a session-local
             // TIMESTAMP, whose wall time cannot be derived without the session zone.
             SqlDialect.H2 -> RenderResult.ValueUnsupported

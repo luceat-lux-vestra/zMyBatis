@@ -248,6 +248,9 @@ public final class MyBatisSandboxAgent {
         if (hasCauseOfType(failure, SlotTrackingSession.OriginBudgetExceededException.class)) {
             return failure("RAW_ORIGIN_BUDGET_EXCEEDED", null);
         }
+        if (hasCauseOfType(failure, SlotTrackingXmlScriptBuilder.TrimOverrideUnsupportedException.class)) {
+            return failure("TRIM_OVERRIDE_UNSUPPORTED", null);
+        }
         if (hasDtoRawInterpolationFailure(failure)) {
             return failure("DTO_RAW_INTERPOLATION_UNSUPPORTED", null);
         }

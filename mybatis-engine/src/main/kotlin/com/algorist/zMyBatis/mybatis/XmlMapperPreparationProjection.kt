@@ -35,9 +35,9 @@ import org.xml.sax.InputSource
  * because they share the same source file.
  *
  * Delegates `<include>` graph traversal, cycle detection, DAG budgets, and exact `databaseId`
- * matching to `:core`'s [XmlIncludeGraphResolver] and [selectDatabaseIdVariant]. Normalizes user
- * DTO `parameterType` attributes to `map` (since DTO caller inputs cross the sandbox as
- * `LinkedHashMap`) while keeping `parameterMap`, `lang`, `selectKey`, custom `typeHandler`,
+ * matching to `:core`'s [XmlIncludeGraphResolver] and [selectDatabaseIdVariant]. Normalizes application
+ * `parameterType` names to `map` for parsing only. XML alone cannot prove bean identity.
+ * The projection keeps `parameterMap`, `lang`, `selectKey`, custom `typeHandler`,
  * arbitrary `#{..., javaType=...}`, and reflective/system `parameterType` classes strictly refused.
  */
 internal object XmlMapperPreparationProjection {

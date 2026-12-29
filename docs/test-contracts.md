@@ -200,7 +200,16 @@ Date, Time and Timestamp values without verified session-zone semantics. Tests c
 handlers and UnknownTypeHandler resolution, including positive controls for java.time local
 values and plain NULL for typed parameters in mixed-type COALESCE. H2 also retains OffsetDateTime
 and external markers after ARRAY constructors.
+SQL Server tests reject non-null Instant and java.util.Date and check OffsetDateTime at scale seven.
+They distinguish explicit national string nulls from nulls whose type depends on driver settings.
+MySQL tests reject UUID objects and retain explicitly supplied UUID text.
 These tests do not establish cross-database runtime equivalence.
+
+Stock MyBatis controls distinguish a Map subclass from a bean with a size field and demonstrate
+that trim overrides can discard markers while keeping both mappings. Preparation tests exercise
+ambiguous XML-only roots, indexed keys, captured bean fields and active versus skipped trim branches.
+The enum metadata test verifies that caller mutation cannot reorder captured ordinals.
+
 `Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
 Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions
 retain exact decimal casts. The same suite checks JSON input through preparation for nested

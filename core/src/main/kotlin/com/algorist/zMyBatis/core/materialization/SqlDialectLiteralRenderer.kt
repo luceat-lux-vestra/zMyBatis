@@ -87,7 +87,6 @@ internal object SqlDialectLiteralRenderer {
         SqlLiteralSemanticType.FLOAT to SQL_REAL_LOWER,
         SqlLiteralSemanticType.DOUBLE to "float",
         SqlLiteralSemanticType.BOOLEAN to "bit",
-        SqlLiteralSemanticType.STRING to "nvarchar(max)",
         SqlLiteralSemanticType.BINARY to "varbinary(max)",
         SqlLiteralSemanticType.LOCAL_DATE to SQL_DATE_LOWER,
         SqlLiteralSemanticType.LOCAL_TIME to SQL_TIME_LOWER,
@@ -234,7 +233,9 @@ internal object SqlDialectLiteralRenderer {
 
     private fun renderUuid(dialect: SqlDialect, uuid: String): RenderResult = when (dialect) {
         SqlDialect.POSTGRESQL, SqlDialect.H2 -> RenderResult.Ready("CAST('$uuid' AS uuid)")
-        SqlDialect.MYSQL, SqlDialect.ORACLE, SqlDialect.SQLITE -> RenderResult.Ready("'$uuid'")
+        // Connector/J setObject serializes UUID as binary, unlike a UUID string.
+        SqlDialect.MYSQL -> RenderResult.ValueUnsupported
+        SqlDialect.ORACLE, SqlDialect.SQLITE -> RenderResult.Ready("'$uuid'")
         SqlDialect.MSSQL -> RenderResult.Ready("CAST('$uuid' AS uniqueidentifier)")
         SqlDialect.ANSI -> RenderResult.MetadataUnsupported
     }
@@ -258,7 +259,13 @@ internal object SqlDialectLiteralRenderer {
                 else -> castNull(POSTGRES_NULL_TYPES[semanticType])
             }
             SqlDialect.ORACLE -> castNull(ORACLE_NULL_TYPES[semanticType])
-            SqlDialect.MSSQL -> castNull(MSSQL_NULL_TYPES[semanticType])
+            SqlDialect.MSSQL -> when {
+                semanticType != SqlLiteralSemanticType.STRING -> castNull(MSSQL_NULL_TYPES[semanticType])
+                jdbcType == SqlSemanticTypeResolver.JDBC_NVARCHAR || jdbcType == SqlSemanticTypeResolver.JDBC_NCHAR ->
+                    castNull("nvarchar(4000)")
+                // The connection's sendStringParametersAsUnicode flag also affects setNull.
+                else -> RenderResult.ValueUnsupported
+            }
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }

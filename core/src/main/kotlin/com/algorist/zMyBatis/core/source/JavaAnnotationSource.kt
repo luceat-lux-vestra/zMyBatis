@@ -1,14 +1,28 @@
 package com.algorist.zMyBatis.core.source
 
-data class JavaEnumMetadata(
-    val constantNames: List<String>,
+import java.util.Collections
+import java.util.Objects
+
+class JavaEnumMetadata(
+    constantNames: List<String>,
     val overridesToString: Boolean = false,
     val definesNamePropertyGetter: Boolean = false,
     val definesOrdinalPropertyGetter: Boolean = false,
 ) {
+    val constantNames: List<String> = Collections.unmodifiableList(ArrayList(constantNames))
+
+    override fun equals(other: Any?): Boolean =
+        other is JavaEnumMetadata && constantNames == other.constantNames &&
+            overridesToString == other.overridesToString &&
+            definesNamePropertyGetter == other.definesNamePropertyGetter &&
+            definesOrdinalPropertyGetter == other.definesOrdinalPropertyGetter
+
+    override fun hashCode(): Int =
+        Objects.hash(constantNames, overridesToString, definesNamePropertyGetter, definesOrdinalPropertyGetter)
+
     init {
-        require(constantNames.all { it.isNotBlank() }) { "Java enum constant names must not be blank" }
-        require(constantNames.distinct().size == constantNames.size) {
+        require(this.constantNames.all { it.isNotBlank() }) { "Java enum constant names must not be blank" }
+        require(this.constantNames.distinct().size == this.constantNames.size) {
             "Java enum constant names must not be duplicated"
         }
     }

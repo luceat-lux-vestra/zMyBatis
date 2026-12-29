@@ -170,7 +170,9 @@ SHA-256 `fingerprint`.
 ### 4.2 XML Projection Practicality & Canonicalization
 
 1. **User DTO `parameterType` Support (`XmlMapperPreparationProjection`):**
-   - `MyBatisInvocationParameterObjectFactory` already passes DTO inputs as `LinkedHashMap`.
+   - Java mapper capture excludes custom Map implementations. XML-only application type names
+     cannot establish bean identity. The sandbox refuses ambiguous Map pseudo-properties and
+     membership on these roots and untyped nested objects. Explicit indexed lookups remain available.
    - When `parameterType` is a valid Java class identifier outside the JDK allowlist (e.g.,
      `com.acme.OrderSearchDto`), strip/normalize `parameterType` to `map` during statement
      projection rather than failing with `CLASS_LOADING_UNSUPPORTED`. Keep `parameterMap`, `lang`,
@@ -214,6 +216,8 @@ slots inside `:mybatis-sandbox-agent` and pair them with a minimal SQL lexical-c
    input, or rendered text (failing closed if no unused sentinel pair is available—never assuming
    fixed `\uE000`/`\uE001` are absent). Verify this end-to-end in PoC #2 across nested `<foreach>`,
    `<trim>`/`<where>`/`<set>`, `<bind>`, `<include>`, and static `RawSqlSource`.
+   An active `<trim>` with `?` in either override list fails preparation because the sentinel
+   can change stock prefix or suffix matching. Skipped branches retain stock behavior.
 4. Immediately after `BoundSql` creation, replace each sentinel sequentially with `"?"` and record
    `bindMarkerOffsets` (`int[]` in the Java agent, converted to `List<Int>` in `:core`), verifying
    that the offset count equals the `orderedBindings` count and every recorded offset indexes `'?'`
@@ -311,6 +315,14 @@ along with Instant and java.util.Date. The local temporal rows below apply to ja
 on H2. H2 renders null parameters as plain NULL because its setNull leaves type inference to
 the surrounding expression, including mixed-type COALESCE.
 
+Microsoft JDBC 13.2 uses JVM-local calendar fields for setTimestamp without a Calendar.
+SQL Server rejects non-null Instant and java.util.Date because a UTC datetimeoffset can change
+a date cast. The driver's sendStringParametersAsUnicode setting affects even setNull.
+Explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver defaults.
+Other string nulls fail closed without connection evidence. MySQL Connector/J 9.4 serializes
+an unrecognized UUID object to binary through setObject. The shared MySQL/MariaDB dialect
+rejects UUID objects while accepting caller-supplied strings.
+
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
 | **String / Char / Enum** | `CAST(E'...' AS varchar)` (reject NUL / unpaired UTF-16) | Mode-safe string literal (escaped `'`/`\` or safe concat/hex) | `'...'` (`''` escape, `CHR(...)` for control chars) | `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |
@@ -321,9 +333,9 @@ the surrounding expression, including mixed-type COALESCE.
 | **LocalDate** | `DATE 'YYYY-MM-DD'` with year of era and optional ` BC` (4714-11-24 BC through 5874897-12-31 AD) | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults to `DateClass.INTEGER` milliseconds) |
 | **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven |
 | **LocalDateTime / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `LocalDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults `Date`/`Timestamp` to `INTEGER` milliseconds, which compares unequal to ISO text) |
-| **Instant / java.util.Date / OffsetDateTime** | `OffsetDateTime` only, `TIMESTAMPTZ 'ISO-8601'` | Typed refusal (fail closed: MySQL has no session-`time_zone`-independent timezone-aware literal, and `FROM_UNIXTIME` / local `TIMESTAMP` can collapse distinct instants across DST fallback unless UTC session state is proven) | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` (Oracle offset literal) | `CAST('...' AS datetimeoffset)` | `Instant` and `java.util.Date` refused without a verified session zone for JDBC `setTimestamp`. `OffsetDateTime` uses `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or `INTEGER`/`REAL` epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
-| **UUID** | `CAST('uuid' AS uuid)` | `'uuid'` | `'uuid'` | `CAST('uuid' AS uniqueidentifier)` | `CAST('uuid' AS uuid)` | `'uuid'` |
-| **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` | `NULL` | `NULL` |
+| **Instant / java.util.Date / OffsetDateTime** | `OffsetDateTime` only, `TIMESTAMPTZ 'ISO-8601'` | Typed refusal (fail closed: MySQL has no session-`time_zone`-independent timezone-aware literal, and `FROM_UNIXTIME` / local `TIMESTAMP` can collapse distinct instants across DST fallback unless UTC session state is proven) | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` (Oracle offset literal) | `OffsetDateTime` only, `CAST('...' AS datetimeoffset)` | `Instant` and `java.util.Date` refused without a verified session zone for JDBC `setTimestamp`. `OffsetDateTime` uses `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or `INTEGER`/`REAL` epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
+| **UUID** | `CAST('uuid' AS uuid)` | Typed refusal | `'uuid'` | `CAST('uuid' AS uniqueidentifier)` | `CAST('uuid' AS uuid)` | `'uuid'` |
+| **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` within the string restrictions above | `NULL` | `NULL` |
 
 ---
 

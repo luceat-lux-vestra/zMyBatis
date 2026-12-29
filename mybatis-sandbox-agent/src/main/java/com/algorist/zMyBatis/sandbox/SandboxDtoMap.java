@@ -9,10 +9,10 @@ import java.util.LinkedHashMap;
  * resolve property paths without loading application DTO classes, while {@link OgnlSandboxGuard}
  * registers a dedicated OGNL {@code PropertyAccessor} on this class:
  * <ul>
- *   <li>Top-level DTOs ({@code ambiguousNested == false}) are authoritatively known to be DTOs, so
+ *   <li>Mapper-identified beans ({@code ambiguousMap == false}) are authoritatively known to be DTOs, so
  *       {@code size}, {@code keys}, {@code keySet}, {@code values}, and {@code isEmpty} read the
  *       DTO's own fields instead of {@code MapPropertyAccessor} pseudo-properties.</li>
- *   <li>Nested objects inside a DTO ({@code ambiguousNested == true}) may be either nested DTOs or
+ *   <li>XML-only roots and nested objects ({@code ambiguousMap == true}) may be either nested DTOs or
  *       genuine {@link java.util.Map} fields whose Java field type is not loaded in the sandbox;
  *       normal field/key lookups proceed identically via {@code get(name)}, while the five
  *       ambiguous {@code MapPropertyAccessor} pseudo-properties fail closed rather than silently
@@ -21,15 +21,15 @@ import java.util.LinkedHashMap;
  */
 final class SandboxDtoMap extends LinkedHashMap<String, Object> {
     private static final long serialVersionUID = 1L;
-    private final boolean ambiguousNested;
+    private final boolean ambiguousMap;
 
-    SandboxDtoMap(int initialCapacity, boolean ambiguousNested) {
+    SandboxDtoMap(int initialCapacity, boolean ambiguousMap) {
         super(initialCapacity);
-        this.ambiguousNested = ambiguousNested;
+        this.ambiguousMap = ambiguousMap;
     }
 
-    boolean isAmbiguousNested() {
-        return ambiguousNested;
+    boolean isAmbiguousMap() {
+        return ambiguousMap;
     }
 
     @Override

@@ -89,7 +89,7 @@ internal object MyBatisValueConversion {
     }
 
     internal const val SANDBOX_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__"
-    internal const val SANDBOX_NESTED_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__"
+    internal const val SANDBOX_AMBIGUOUS_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__"
     internal const val SANDBOX_ENUM_ENVELOPE_MARKER = "__zmybatis_sandbox_enum_v1__"
 
     fun invocationRuntimeValue(
@@ -139,6 +139,11 @@ internal object MyBatisValueConversion {
         }
 
         val tagDtoForThisParam = tagDtoObjects && expectedType.shape == InputShape.OBJECT
+        // XML-only parameterType names cannot establish that the caller is a bean.
+        // Use the same ambiguous representation as an untyped nested object.
+        if (tagDtoForThisParam && expectedType.javaTypeIdentity == null && value is InputValue.ObjectValue) {
+            return RuntimeValueResult.Ready(toUntypedRuntimeValue(value, tagNestedDtoObjects = true))
+        }
         return if (
             expectedType.shape in setOf(InputShape.LIST, InputShape.MAP, InputShape.ARRAY) &&
             expectedType.javaTypeIdentity != null
@@ -623,7 +628,7 @@ internal object MyBatisValueConversion {
                 toUntypedRuntimeValue(it.value, tagNestedDtoObjects)
             }
             if (tagNestedDtoObjects) {
-                AbstractMap.SimpleImmutableEntry(SANDBOX_NESTED_DTO_ENVELOPE_MARKER, map)
+                AbstractMap.SimpleImmutableEntry(SANDBOX_AMBIGUOUS_DTO_ENVELOPE_MARKER, map)
             } else {
                 map
             }
