@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.core.materialization
 import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.preparation.PreparedBinding
+import com.algorist.zMyBatis.core.preparation.PreparedBindingMetadata
 
 internal enum class SqlLiteralSemanticType {
     BYTE,
@@ -33,6 +34,12 @@ internal object SqlSemanticTypeResolver {
     private const val STRING_TYPE = "java.lang.String"
     private const val BIG_INTEGER_TYPE = "java.math.BigInteger"
     private const val BIG_DECIMAL_TYPE = "java.math.BigDecimal"
+    private const val LOCAL_DATE_TYPE = "java.time.LocalDate"
+    private const val LOCAL_DATE_HANDLER = "org.apache.ibatis.type.LocalDateTypeHandler"
+    private const val LOCAL_TIME_TYPE = "java.time.LocalTime"
+    private const val LOCAL_TIME_HANDLER = "org.apache.ibatis.type.LocalTimeTypeHandler"
+    private const val LOCAL_DATE_TIME_TYPE = "java.time.LocalDateTime"
+    private const val LOCAL_DATE_TIME_HANDLER = "org.apache.ibatis.type.LocalDateTimeTypeHandler"
     private const val INSTANT_TYPE = "java.time.Instant"
     private const val UTIL_DATE_TYPE = "java.util.Date"
     private const val OFFSET_DATETIME_TYPE = "java.time.OffsetDateTime"
@@ -86,9 +93,9 @@ internal object SqlSemanticTypeResolver {
     private val BOOLEAN_TYPES = setOf("boolean", "java.lang.Boolean")
     private val CHAR_TYPES = setOf("char", "java.lang.Character")
     private val BINARY_TYPES = setOf("[B", "byte[]")
-    private val DATE_TYPES = setOf("java.time.LocalDate", "java.sql.Date", UTIL_DATE_TYPE)
-    private val TIME_TYPES = setOf("java.time.LocalTime", "java.sql.Time", UTIL_DATE_TYPE)
-    private val DATETIME_TYPES = setOf("java.time.LocalDateTime", "java.sql.Timestamp")
+    private val DATE_TYPES = setOf(LOCAL_DATE_TYPE, "java.sql.Date", UTIL_DATE_TYPE)
+    private val TIME_TYPES = setOf(LOCAL_TIME_TYPE, "java.sql.Time", UTIL_DATE_TYPE)
+    private val DATETIME_TYPES = setOf(LOCAL_DATE_TIME_TYPE, "java.sql.Timestamp")
     private val INSTANT_TYPES = setOf(INSTANT_TYPE, UTIL_DATE_TYPE)
 
     private val GENERIC_HANDLERS = setOf(UNKNOWN_HANDLER, OBJECT_HANDLER)
@@ -101,17 +108,17 @@ internal object SqlSemanticTypeResolver {
         "org.apache.ibatis.type.BlobTypeHandler",
     )
     private val DATE_HANDLERS = setOf(
-        "org.apache.ibatis.type.LocalDateTypeHandler",
+        LOCAL_DATE_HANDLER,
         "org.apache.ibatis.type.SqlDateTypeHandler",
         "org.apache.ibatis.type.DateOnlyTypeHandler",
     )
     private val TIME_HANDLERS = setOf(
-        "org.apache.ibatis.type.LocalTimeTypeHandler",
+        LOCAL_TIME_HANDLER,
         "org.apache.ibatis.type.SqlTimeTypeHandler",
         "org.apache.ibatis.type.TimeOnlyTypeHandler",
     )
     private val DATETIME_HANDLERS = setOf(
-        "org.apache.ibatis.type.LocalDateTimeTypeHandler",
+        LOCAL_DATE_TIME_HANDLER,
         "org.apache.ibatis.type.SqlTimestampTypeHandler",
     )
     private val INSTANT_HANDLERS = setOf(
@@ -290,17 +297,35 @@ internal object SqlSemanticTypeResolver {
         "java.lang.Character" to SqlLiteralSemanticType.STRING,
         "[B" to SqlLiteralSemanticType.BINARY,
         "byte[]" to SqlLiteralSemanticType.BINARY,
-        "java.time.LocalDate" to SqlLiteralSemanticType.LOCAL_DATE,
+        LOCAL_DATE_TYPE to SqlLiteralSemanticType.LOCAL_DATE,
         "java.sql.Date" to SqlLiteralSemanticType.LOCAL_DATE,
-        "java.time.LocalTime" to SqlLiteralSemanticType.LOCAL_TIME,
+        LOCAL_TIME_TYPE to SqlLiteralSemanticType.LOCAL_TIME,
         "java.sql.Time" to SqlLiteralSemanticType.LOCAL_TIME,
-        "java.time.LocalDateTime" to SqlLiteralSemanticType.LOCAL_DATE_TIME,
+        LOCAL_DATE_TIME_TYPE to SqlLiteralSemanticType.LOCAL_DATE_TIME,
         "java.sql.Timestamp" to SqlLiteralSemanticType.LOCAL_DATE_TIME,
         INSTANT_TYPE to SqlLiteralSemanticType.INSTANT,
         UTIL_DATE_TYPE to SqlLiteralSemanticType.INSTANT,
         OFFSET_DATETIME_TYPE to SqlLiteralSemanticType.OFFSET_DATE_TIME,
         UUID_TYPE to SqlLiteralSemanticType.UUID,
     )
+
+    // Core values lose the distinction between java.sql and java.time. H2 converts
+    // JDBC date/time setters through the session zone, but preserves local setObject values.
+    private data class LocalMapping(val javaType: String, val handler: String)
+
+    private val h2LocalMappings = mapOf(
+        SqlLiteralSemanticType.LOCAL_DATE to LocalMapping(LOCAL_DATE_TYPE, LOCAL_DATE_HANDLER),
+        SqlLiteralSemanticType.LOCAL_TIME to LocalMapping(LOCAL_TIME_TYPE, LOCAL_TIME_HANDLER),
+        SqlLiteralSemanticType.LOCAL_DATE_TIME to LocalMapping(LOCAL_DATE_TIME_TYPE, LOCAL_DATE_TIME_HANDLER),
+    )
+
+    fun isZoneDependentH2LocalBinding(type: SqlLiteralSemanticType, metadata: PreparedBindingMetadata): Boolean {
+        val local = h2LocalMappings[type] ?: return false
+        if (metadata.mappingJavaTypeIdentity == OBJECT_TYPE && metadata.typeHandlerIdentity == UNKNOWN_HANDLER) {
+            return metadata.declaredJavaTypeIdentity?.value != local.javaType
+        }
+        return metadata.mappingJavaTypeIdentity != local.javaType || metadata.typeHandlerIdentity != local.handler
+    }
 
     fun resolve(dialect: SqlDialect, binding: PreparedBinding): SqlLiteralSemanticType? {
         val metadata = binding.metadata

@@ -132,6 +132,9 @@ internal object SqlDialectLiteralRenderer {
             return renderNull(dialect, semanticType, metadata.jdbcTypeIdentity ?: metadata.effectiveJdbcTypeIdentity)
         }
 
+        if (dialect == SqlDialect.H2 && SqlSemanticTypeResolver.isZoneDependentH2LocalBinding(semanticType, metadata)) {
+            return RenderResult.ValueUnsupported
+        }
         return renderNonNull(dialect, semanticType, binding)
     }
 

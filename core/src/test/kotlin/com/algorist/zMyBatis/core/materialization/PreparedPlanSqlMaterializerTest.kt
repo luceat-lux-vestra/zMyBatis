@@ -195,7 +195,7 @@ class PreparedPlanSqlMaterializerTest {
                     12,
                     InputValue.DateTimeValue(LocalDateTime.of(2026, 11, 18, 12, 34, 56)),
                     JAVA_LOCAL_DATE_TIME,
-                    "TIMESTAMP",
+                    JDBC_TIMESTAMP,
                     HANDLER_LOCAL_DATE_TIME,
                 ),
                 typedNull(13, JDBC_VARCHAR),
@@ -406,6 +406,62 @@ class PreparedPlanSqlMaterializerTest {
             ready(NativeExecutionPlanMaterializer.materialize(h2OffsetPlan, acceptAllValidator)).executionSql,
         )
     }
+
+    @Test
+    fun h2RejectsZoneDependentJdbcSettersIncludingUnknownHandlerFallback() {
+        val date = InputValue.DateValue(LocalDate.of(2026, 1, 1))
+        val time = InputValue.TimeValue(LocalTime.of(12, 34, 56))
+        val timestamp = InputValue.DateTimeValue(date.value.atTime(time.value))
+        val sqlTimestamp = binding(0, timestamp, "java.sql.Timestamp", JDBC_TIMESTAMP, "org.apache.ibatis.type.SqlTimestampTypeHandler")
+        val postgresPlan = plan(SQL_SELECT_ONE_Q, listOf(sqlTimestamp), DB_POSTGRESQL, SqlDialect.POSTGRESQL)
+        assertEquals(
+            "SELECT TIMESTAMP '2026-01-01 12:34:56'",
+            ready(NativeExecutionPlanMaterializer.materialize(postgresPlan, acceptAllValidator)).executionSql,
+        )
+        val jdbc = listOf(
+            binding(0, date, "java.sql.Date", "DATE", "org.apache.ibatis.type.SqlDateTypeHandler"),
+            binding(0, time, "java.sql.Time", "TIME", "org.apache.ibatis.type.SqlTimeTypeHandler"),
+            sqlTimestamp,
+            binding(0, date, "java.util.Date", "DATE", "org.apache.ibatis.type.DateOnlyTypeHandler"),
+            binding(0, time, "java.util.Date", "TIME", "org.apache.ibatis.type.TimeOnlyTypeHandler"),
+        )
+        for (direct in jdbc) {
+            for (candidate in listOf(direct, unknownTemporalHandler(direct))) {
+                assertFailure(
+                    NativeExecutionPlanMaterializer.materialize(
+                        plan(SQL_SELECT_ONE_Q, listOf(candidate), "H2", SqlDialect.H2),
+                        acceptAllValidator,
+                    ),
+                    PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                    CODE_BINDING_VALUE_UNSUPPORTED,
+                )
+            }
+        }
+        val local = listOf(
+            binding(0, date, JAVA_LOCAL_DATE, null, HANDLER_LOCAL_DATE),
+            binding(1, time, JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
+            binding(2, timestamp, JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+        )
+        for (bindings in listOf(local, local.map(::unknownTemporalHandler))) {
+            val plan = plan("SELECT ?, ?, ?", bindings, "H2", SqlDialect.H2)
+            assertEquals(
+                "SELECT DATE '2026-01-01', TIME '12:34:56', TIMESTAMP '2026-01-01 12:34:56'",
+                ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator)).executionSql,
+            )
+        }
+        val nullPlan = plan(SQL_SELECT_ONE_Q, listOf(typedNull(0, JDBC_TIMESTAMP)), "H2", SqlDialect.H2)
+        assertEquals(
+            "SELECT CAST(NULL AS TIMESTAMP)",
+            ready(NativeExecutionPlanMaterializer.materialize(nullPlan, acceptAllValidator)).executionSql,
+        )
+    }
+
+    private fun unknownTemporalHandler(binding: PreparedBinding): PreparedBinding = binding.copy(
+        metadata = binding.metadata.copy(
+            mappingJavaTypeIdentity = JAVA_OBJECT,
+            typeHandlerIdentity = "org.apache.ibatis.type.UnknownTypeHandler",
+        ),
+    )
 
     @Test
     fun sqliteTemporalTypesAndOracleTimeFailClosed() {
@@ -1292,7 +1348,7 @@ class PreparedPlanSqlMaterializerTest {
             val effective = binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, jdbc)
             assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, effective))
         }
-        for (jdbc in listOf("TIME", "TIMESTAMP", "TIMESTAMP_WITH_TIMEZONE")) {
+        for (jdbc in listOf("TIME", JDBC_TIMESTAMP, "TIMESTAMP_WITH_TIMEZONE")) {
             assertEquals(
                 SqlDialectLiteralRenderer.RenderResult.Ready("NULL"),
                 SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, typedNull(0, jdbc)),
@@ -1617,6 +1673,7 @@ class PreparedPlanSqlMaterializerTest {
             "prepared-plan-sql-placeholder-topology-unsupported"
         private const val CODE_BINDING_VALUE_UNSUPPORTED = "prepared-plan-sql-binding-value-unsupported"
         private const val CODE_BINDING_METADATA_UNSUPPORTED = "prepared-plan-sql-binding-metadata-unsupported"
+        private const val JDBC_TIMESTAMP = "TIMESTAMP"
         private const val JAVA_LOCAL_DATE = "java.time.LocalDate"
         private const val HANDLER_LOCAL_DATE = "org.apache.ibatis.type.LocalDateTypeHandler"
         private const val JAVA_LOCAL_TIME = "java.time.LocalTime"

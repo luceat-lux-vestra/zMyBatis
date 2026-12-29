@@ -52,6 +52,7 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.util.UUID
 
 /**
@@ -926,6 +927,36 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             PreparationFailureKind.UNSUPPORTED_SEMANTIC,
             (foreachShadowResult as PreparationResult.Failed).failure.kind,
         )
+    }
+
+    fun testH2DistinguishesJdbcTemporalSettersFromJavaTimeBindings() {
+        val h2 = target(ConventionalMyBatisDatabaseIds.H2, SqlDialect.H2)
+        val validator = DatabaseToolsSqlLexicalContextValidator(project)
+        val date = LocalDate.of(2026, 1, 1)
+        val time = LocalTime.of(12, 34, 56)
+        val values = listOf(
+            InputValue.DateValue(date),
+            InputValue.TimeValue(time),
+            InputValue.DateTimeValue(date.atTime(time)),
+        )
+        fun materialize(types: List<String>): PreparedPlanSqlMaterializationResult {
+            val source = xmlSource(
+                body = """<select id="find">SELECT #{d}, #{t}, #{ts}</select>""",
+                parameters = listOf("d", "t", "ts").mapIndexed { index, name -> parameter(index, name, types[index], name) },
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val inputs = contract.requirements.mapIndexed { index, requirement -> requirement.id to values[index] }
+            val prepared = prepareXml(source, contract, environment(contract, inputs), h2.effectiveDatabaseId)
+            return NativeExecutionPlanMaterializer.materialize(freeze(prepared, h2), validator)
+        }
+        val local = listOf("java.time.LocalDate", "java.time.LocalTime", "java.time.LocalDateTime")
+        val result = materialize(local) as PreparedPlanSqlMaterializationResult.Ready
+        assertEquals("SELECT DATE '2026-01-01', TIME '12:34:56', TIMESTAMP '2026-01-01 12:34:56'", normalize(result.artifact.executionSql))
+        listOf("java.sql.Date", "java.sql.Time", "java.sql.Timestamp").forEachIndexed { index, jdbc ->
+            val types = local.toMutableList().also { it[index] = jdbc }
+            val refused = materialize(types) as PreparedPlanSqlMaterializationResult.Failed
+            assertEquals(jdbc, PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, refused.failure.kind)
+        }
     }
 
     fun testSqlDateAndUtilDateRangeValidationAndInstantPreservation() {

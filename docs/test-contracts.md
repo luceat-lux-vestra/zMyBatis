@@ -191,8 +191,10 @@ character and oid respectively. VARCHAR and VARBINARY continue to use varchar an
 Renderer tests also cover pgjdbc's unspecified temporal nulls and rejection of national character nulls.
 PostgreSQL date, timestamp and numeric bounds, Oracle CE year and offset limits and MySQL exact decimal casts
 have renderer tests. SQLite renderer tests distinguish BigInteger text from integer literals and
-preserve the widened Float value. H2 tests reject Instant and java.util.Date without verified
-session-zone semantics, retain OffsetDateTime and allow external markers after ARRAY constructors.
+preserve the widened Float value. H2 tests reject non-null Instant, java.util.Date and JDBC
+Date, Time and Timestamp values without verified session-zone semantics. Tests cover direct
+handlers and UnknownTypeHandler resolution, including positive controls for java.time local
+values and typed nulls. H2 also retains OffsetDateTime and external markers after ARRAY constructors.
 These tests do not establish cross-database runtime equivalence.
 `Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
 Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions
