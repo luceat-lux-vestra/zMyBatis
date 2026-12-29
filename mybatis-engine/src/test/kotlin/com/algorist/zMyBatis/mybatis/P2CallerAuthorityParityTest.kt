@@ -57,6 +57,29 @@ class P2CallerAuthorityParityTest {
     private val rawOpen = String(charArrayOf(36.toChar(), 123.toChar()))
 
     @Test
+    fun javaObjectElementsPreserveExplicitMapsAndRejectAmbiguousDescendants() {
+        val source = javaFixture(
+            sql = """<script>SELECT 1 <if test="rows[0].group.size > 0">WHERE active = 1</if></script>""",
+            parameters = listOf(parameter(0, "rows", "java.util.List<java.lang.Object>", "rows")),
+        ).source
+        val contract = MyBatisInvocationContractFactory.build(source)
+        fun rows(group: InputValue) = InputValue.ListValue(listOf(InputValue.MapValue(mapOf("group" to group))))
+        fun prepare(input: InputValue): PreparationResult {
+            val env = environment(contract, listOf(contract.requirements.single().id to input))
+            return MyBatisPreparationEngine.prepare(request(source, contract, env))
+        }
+        val fields = mapOf("size" to integer(0))
+        val ambiguous = rows(InputValue.ObjectValue(fields))
+        val plain = payload(source, mapOf(0 to ambiguous)).parameterObject as Map<*, *>
+        assertEquals(listOf(mapOf("group" to mapOf("size" to BigInteger.ZERO))), plain["rows"])
+        val failure = prepare(ambiguous) as PreparationResult.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.failure.kind)
+
+        val explicit = prepare(rows(InputValue.MapValue(fields))) as PreparationResult.Success
+        assertTrue(explicit.execution.sqlWithPlaceholders.contains("WHERE active = 1"))
+    }
+
+    @Test
     fun mapperMethodPayloadMatchesStockParamNameResolverForScalarMultiAndCollectionShapes() {
         val scalar = javaFixture(
             sql = "SELECT #{value,jdbcType=BIGINT}",

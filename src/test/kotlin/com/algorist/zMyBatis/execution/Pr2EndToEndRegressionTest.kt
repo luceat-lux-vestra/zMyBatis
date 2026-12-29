@@ -535,11 +535,68 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, refused.failure.kind)
     }
 
+    fun testObjectMapValuesRequireUnambiguousPropertyAccess() {
+        val json = """{"group":{"size":0}}"""
+        val path = "filters.group"
+        assertAmbiguousObject("java.util.Map<java.lang.String, java.lang.Object>", json, path)
+        assertAmbiguousObject("java.util.LinkedHashMap", json, path)
+    }
+
+    fun testStructuredInputCannotStandInForDeclaredScalarElement() {
+        for (json in listOf("""[{"size":0}]""", "[[1]]")) {
+            val result = prepareJsonInput(
+                "java.util.List<java.lang.Integer>",
+                json,
+                """SELECT 1 <if test="filters[0].size > 0">WHERE active = 1</if>""",
+            )
+            assertTrue(result is PreparationResult.Failed)
+            assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, (result as PreparationResult.Failed).failure.kind)
+        }
+    }
+
+    fun testObjectListElementsRequireUnambiguousPropertyAccess() {
+        val json = """[{"size":0}]"""
+        assertAmbiguousObject("java.util.List<java.lang.Object>", json, FIRST_FILTER)
+        assertAmbiguousObject("java.util.Collection<Object>", json, FIRST_FILTER)
+        assertAmbiguousObject(
+            "java.util.Map<java.lang.String, java.util.List<java.lang.Object>>",
+            """{"items":$json}""",
+            "filters.items[0]",
+        )
+    }
+
+    private fun assertAmbiguousObject(type: String, json: String, path: String) {
+        fun prepare(expression: String) = prepareJsonInput(
+            type,
+            json,
+            """SELECT 1 <if test="$expression">WHERE 1 = 1</if>""",
+        )
+        val indexed = prepare("$path['size'] == 0") as PreparationResult.Success
+        assertEquals(type, SQL_SELECT_ONE_WHERE_TRUE, normalize(indexed.execution.sqlWithPlaceholders))
+        val ambiguous = prepare("$path.size > 0")
+        assertTrue(type, ambiguous is PreparationResult.Failed)
+        assertEquals(type, PreparationFailureKind.UNSUPPORTED_SEMANTIC, (ambiguous as PreparationResult.Failed).failure.kind)
+    }
+
+    fun testExplicitNestedMapKeepsEntryCountAndIndexedSize() {
+        val inner = "java.util.Map<java.lang.String, java.lang.Integer>"
+        val json = """{"size":0}"""
+        val cases = listOf(
+            Triple("java.util.Map<java.lang.String, $inner>", """{"group":$json}""", "filters.group"),
+            Triple("java.util.List<$inner>", "[$json]", FIRST_FILTER),
+        )
+        for ((type, input, path) in cases) {
+            val body = """SELECT 1 <if test="$path.size == 1 and $path['size'] == 0">WHERE 1 = 1</if>"""
+            val result = prepareJsonInput(type, input, body) as PreparationResult.Success
+            assertEquals(type, SQL_SELECT_ONE_WHERE_TRUE, normalize(result.execution.sqlWithPlaceholders))
+        }
+    }
+
     fun testNestedMapAndListInputsFromJsonUseDeclaredValueTypes() {
         val inner = "java.util.HashMap<java.lang.String, java.lang.Integer>"
         val cases = listOf(
             Triple("java.util.LinkedHashMap<java.lang.String, $inner>", """{"g":{"count":7}}""", "filters.g"),
-            Triple("java.util.List<$inner>", """[{"count":7}]""", "filters[0]"),
+            Triple("java.util.List<$inner>", """[{"count":7}]""", FIRST_FILTER),
         )
         for ((type, json, path) in cases) {
             val result = prepareJsonMap(type, json, path)
@@ -804,7 +861,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             return XmlMapperPreparationEngine.prepare(request.request)
         }
         val count = prepare("_parameter.size > 0") as PreparationResult.Success
-        assertEquals("SELECT 1 WHERE 1 = 1", normalize(count.execution.sqlWithPlaceholders))
+        assertEquals(SQL_SELECT_ONE_WHERE_TRUE, normalize(count.execution.sqlWithPlaceholders))
         val indexed = prepare("_parameter['size'] > 0") as PreparationResult.Failed
         assertEquals(CODE_ENUM_RELATIONAL, indexed.failure.code)
     }
@@ -1682,7 +1739,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             ),
         )
         val sharedAliasPrepared = prepareXml(sharedAliasSrc, sharedAliasContract, sharedAliasEnv, pgTarget.effectiveDatabaseId)
-        assertEquals("SELECT 1 WHERE 1 = 1", normalize(sharedAliasPrepared.sqlWithPlaceholders))
+        assertEquals(SQL_SELECT_ONE_WHERE_TRUE, normalize(sharedAliasPrepared.sqlWithPlaceholders))
 
         // 3. The trim child discards its local col. The next raw use belongs to the caller.
         val trimScopeSrc = xmlSource(
@@ -2025,6 +2082,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
     private companion object {
         private const val SQL_SELECT_ONE = "SELECT 1"
+        private const val SQL_SELECT_ONE_WHERE_TRUE = "SELECT 1 WHERE 1 = 1"
+        private const val FIRST_FILTER = "filters[0]"
         private const val JAVA_STRING = "java.lang.String"
         private const val JAVA_LONG = "java.lang.Long"
         private const val PARAM_USER_ID = "userId"

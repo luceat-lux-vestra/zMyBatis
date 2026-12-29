@@ -121,7 +121,7 @@ internal object MyBatisValueConversion {
             expectedType.shape in setOf(InputShape.LIST, InputShape.MAP, InputShape.ARRAY) &&
             expectedType.javaTypeIdentity != null
         ) {
-            toTypedStructuredRuntimeValue(value, expectedType.javaTypeIdentity)
+            toTypedStructuredRuntimeValue(value, expectedType.javaTypeIdentity, tagDtoObjects)
         } else {
             toRuntimeValue(value, expectedType.javaTypeIdentity, tagDtoForThisParam)
         }
@@ -382,17 +382,13 @@ internal object MyBatisValueConversion {
         tagDtoObjects: Boolean,
     ): RuntimeValueResult = when (value) {
         is InputValue.ObjectValue -> {
-            val map = value.entries.mapValuesTo(linkedMapOf()) {
-                toUntypedRuntimeValue(it.value, tagNestedDtoObjects = tagDtoObjects)
-            }
+            val map = untypedEntries(value.entries, tagDtoObjects)
             RuntimeValueResult.Ready(
                 if (tagDtoObjects) AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, map) else map,
             )
         }
         is InputValue.MapValue -> RuntimeValueResult.Ready(
-            value.entries.mapValuesTo(linkedMapOf()) {
-                toUntypedRuntimeValue(it.value, tagNestedDtoObjects = false)
-            },
+            untypedEntries(value.entries, tagDtoObjects),
         )
         is InputValue.ListValue -> RuntimeValueResult.Ready(
             value.elements.mapTo(ArrayList(value.elements.size)) {
@@ -406,24 +402,30 @@ internal object MyBatisValueConversion {
     private fun toTypedStructuredRuntimeValue(
         value: InputValue,
         declaredType: JavaTypeIdentity?,
+        tagNestedDtoObjects: Boolean,
     ): RuntimeValueResult {
         if (value is InputValue.NullValue) return RuntimeValueResult.Ready(null)
         val descriptor = declaredType
             ?.takeIf { it.value.length <= MAX_DECLARED_TYPE_LENGTH }
             ?.let { parseDeclaredType(it.value, depth = 0) }
             ?: return unsupportedValue()
-        return toTypedRuntimeValue(value, descriptor)
+        return toTypedRuntimeValue(value, descriptor, tagNestedDtoObjects)
     }
 
-    private fun toTypedRuntimeValue(value: InputValue, descriptor: DeclaredType): RuntimeValueResult {
+    private fun toTypedRuntimeValue(
+        value: InputValue,
+        descriptor: DeclaredType,
+        tagNestedDtoObjects: Boolean,
+    ): RuntimeValueResult {
         if (value is InputValue.NullValue) return RuntimeValueResult.Ready(null)
         return when (descriptor) {
-            is DeclaredType.Simple -> typedScalar(value, descriptor.name)
-            is DeclaredType.ArrayType -> typedArray(value, descriptor.component)
+            is DeclaredType.Simple -> typedScalar(value, descriptor.name, tagNestedDtoObjects)
+            is DeclaredType.ArrayType -> typedArray(value, descriptor.component, tagNestedDtoObjects)
             is DeclaredType.Parameterized -> when {
                 descriptor.rawType == JAVA_UTIL_LIST || descriptor.rawType == JAVA_UTIL_COLLECTION ->
-                    typedList(value, descriptor.arguments)
-                JavaParameterTypeContract.isSupportedMap(descriptor.rawType) -> typedMap(value, descriptor.arguments)
+                    typedList(value, descriptor.arguments, tagNestedDtoObjects)
+                JavaParameterTypeContract.isSupportedMap(descriptor.rawType) ->
+                    typedMap(value, descriptor.arguments, tagNestedDtoObjects)
                 else -> unsupportedValue()
             }
         }
@@ -431,31 +433,42 @@ internal object MyBatisValueConversion {
 
     private fun isObjectType(name: String): Boolean = name == "java.lang.Object" || name == "Object"
 
-    private fun typedScalar(value: InputValue, name: String): RuntimeValueResult {
+    private fun typedScalar(
+        value: InputValue,
+        name: String,
+        tagNestedDtoObjects: Boolean,
+    ): RuntimeValueResult {
         if (isObjectType(name)) {
-            return RuntimeValueResult.Ready(toUntypedRuntimeValue(value))
+            return RuntimeValueResult.Ready(toUntypedRuntimeValue(value, tagNestedDtoObjects))
         }
-        // Raw concrete maps previously accepted JSON objects without generic conversion.
-        // Keep the sandbox representation JDK-owned and never tag these entries as DTOs.
+        // A raw concrete Map leaves the types of its entries unknown.
         if (JavaParameterTypeContract.isConcreteMap(name)) {
-            if (value !is InputValue.MapValue && value !is InputValue.ObjectValue) return typeMismatch()
-            return structuredRuntimeValue(value, name, tagDtoObjects = false)
+            val entries = mapEntries(value) ?: return typeMismatch()
+            return RuntimeValueResult.Ready(untypedEntries(entries, tagNestedDtoObjects))
         }
         if (name == JAVA_UTIL_LIST || name == JAVA_UTIL_COLLECTION || JavaParameterTypeContract.isSupportedMap(name)) {
             return unsupportedValue()
         }
         val type = JavaTypeIdentity(name)
         if (resolveSafeJavaType(type) == null) return unsupportedValue()
-        return toRuntimeValue(value, type)
+        // The JSON codec validates the outer shape. Enforce scalar element types here.
+        return when (value) {
+            is InputValue.ObjectValue, is InputValue.MapValue, is InputValue.ListValue, is InputValue.ArrayValue -> typeMismatch()
+            else -> toRuntimeValue(value, type)
+        }
     }
 
-    private fun typedList(value: InputValue, arguments: List<DeclaredType>): RuntimeValueResult {
+    private fun typedList(
+        value: InputValue,
+        arguments: List<DeclaredType>,
+        tagNestedDtoObjects: Boolean,
+    ): RuntimeValueResult {
         val elementType = arguments.singleOrNull() ?: return typeMismatch()
         if (value !is InputValue.ListValue) return typeMismatch()
         val elements = value.elements
         val converted = ArrayList<Any?>(elements.size)
         for (element in elements) {
-            when (val item = toTypedRuntimeValue(element, elementType)) {
+            when (val item = toTypedRuntimeValue(element, elementType, tagNestedDtoObjects)) {
                 is RuntimeValueResult.Ready -> converted += item.value
                 is RuntimeValueResult.Failed -> return item
             }
@@ -463,19 +476,19 @@ internal object MyBatisValueConversion {
         return RuntimeValueResult.Ready(converted)
     }
 
-    private fun typedMap(value: InputValue, arguments: List<DeclaredType>): RuntimeValueResult {
+    private fun typedMap(
+        value: InputValue,
+        arguments: List<DeclaredType>,
+        tagNestedDtoObjects: Boolean,
+    ): RuntimeValueResult {
         val key = arguments.firstOrNull() as? DeclaredType.Simple ?: return typeMismatch()
         if (arguments.size != 2 || key.name !in setOf(JAVA_LANG_STRING, SHORT_STRING)) return typeMismatch()
         // The JSON codec adapts only the root. Interpret nested objects as maps only
         // where the declared generic signature proves a supported string-keyed map.
-        val entries = when (value) {
-            is InputValue.MapValue -> value.entries
-            is InputValue.ObjectValue -> value.entries
-            else -> return typeMismatch()
-        }
+        val entries = mapEntries(value) ?: return typeMismatch()
         val converted = linkedMapOf<String, Any?>()
         for ((name, entry) in entries) {
-            when (val item = toTypedRuntimeValue(entry, arguments[1])) {
+            when (val item = toTypedRuntimeValue(entry, arguments[1], tagNestedDtoObjects)) {
                 is RuntimeValueResult.Ready -> converted[name] = item.value
                 is RuntimeValueResult.Failed -> return item
             }
@@ -483,13 +496,17 @@ internal object MyBatisValueConversion {
         return RuntimeValueResult.Ready(converted)
     }
 
-    private fun typedArray(value: InputValue, component: DeclaredType): RuntimeValueResult {
+    private fun typedArray(
+        value: InputValue,
+        component: DeclaredType,
+        tagNestedDtoObjects: Boolean,
+    ): RuntimeValueResult {
         if (value !is InputValue.ArrayValue) return typeMismatch()
         val componentClass = runtimeClass(component) ?: return unsupportedValue()
         val elements = value.elements
         val target = ReflectArray.newInstance(componentClass, elements.size)
         for ((index, element) in elements.withIndex()) {
-            when (val converted = toTypedRuntimeValue(element, component)) {
+            when (val converted = toTypedRuntimeValue(element, component, tagNestedDtoObjects)) {
                 is RuntimeValueResult.Ready -> try {
                     ReflectArray.set(target, index, converted.value)
                 } catch (_: IllegalArgumentException) {
@@ -607,9 +624,18 @@ internal object MyBatisValueConversion {
         return RuntimeValueResult.Ready(target)
     }
 
+    private fun mapEntries(value: InputValue): Map<String, InputValue>? = when (value) {
+        is InputValue.MapValue -> value.entries
+        is InputValue.ObjectValue -> value.entries
+        else -> null
+    }
+
+    private fun untypedEntries(entries: Map<String, InputValue>, tagNestedDtoObjects: Boolean): Map<String, Any?> =
+        entries.mapValuesTo(linkedMapOf()) { toUntypedRuntimeValue(it.value, tagNestedDtoObjects) }
+
     private fun toUntypedRuntimeValue(
         value: InputValue,
-        tagNestedDtoObjects: Boolean = false,
+        tagNestedDtoObjects: Boolean,
     ): Any? = when (value) {
         InputValue.NullValue -> null
         is InputValue.Text -> value.value
@@ -624,18 +650,14 @@ internal object MyBatisValueConversion {
         is InputValue.OffsetDateTimeValue -> value.value
         is InputValue.UuidValue -> value.value
         is InputValue.ObjectValue -> {
-            val map = value.entries.mapValuesTo(linkedMapOf()) {
-                toUntypedRuntimeValue(it.value, tagNestedDtoObjects)
-            }
+            val map = untypedEntries(value.entries, tagNestedDtoObjects)
             if (tagNestedDtoObjects) {
                 AbstractMap.SimpleImmutableEntry(SANDBOX_AMBIGUOUS_DTO_ENVELOPE_MARKER, map)
             } else {
                 map
             }
         }
-        is InputValue.MapValue -> value.entries.mapValuesTo(linkedMapOf()) {
-            toUntypedRuntimeValue(it.value, tagNestedDtoObjects = false)
-        }
+        is InputValue.MapValue -> untypedEntries(value.entries, tagNestedDtoObjects)
         is InputValue.ListValue -> value.elements.mapTo(ArrayList(value.elements.size)) {
             toUntypedRuntimeValue(it, tagNestedDtoObjects)
         }

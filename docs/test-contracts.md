@@ -211,7 +211,10 @@ Stock MyBatis controls distinguish a Map subclass from a bean with a size field 
 that trim overrides can discard markers while keeping both mappings. Preparation tests exercise
 ambiguous XML-only roots, indexed keys, captured bean fields and active versus skipped trim branches.
 A parameter declared as `Object` also rejects ambiguous `size` access but permits an explicit
-indexed key. A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`.
+indexed key. The same rule applies to JSON objects in `Object` elements of lists and collections,
+in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain
+OGNL entry counts and indexed key access. A declared scalar element rejects structured input.
+A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`.
 The enum metadata test verifies that caller mutation cannot reorder captured ordinals.
 The Java annotation fixture follows a newly added parent in an uncommitted interface edit,
 checks inherited getter detection and verifies that editing the parent invalidates the capture.
