@@ -30,9 +30,11 @@ import java.io.StringReader
 import java.nio.charset.StandardCharsets
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
+import org.apache.ibatis.type.SimpleTypeRegistry
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
+import org.w3c.dom.Text
 import org.xml.sax.InputSource
 
 /**
@@ -441,6 +443,7 @@ object MyBatisInvocationContractFactory {
     )
 
     internal object XmlInvocationUsageScanner {
+        private const val VALUE = "value"
         private val bindLiteral = Regex(
             """null|true|false|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[lLfFdD]?|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"""",
         )
@@ -450,6 +453,14 @@ object MyBatisInvocationContractFactory {
             val rawUses: List<RawUse>,
             val objectEvidence: List<InputEvidence>,
         )
+
+        private fun hasDirectSimpleParameter(source: XmlMapperPreparationSource): Boolean {
+            val parameter = source.mapperMethod?.parameters?.filterNot(::isSpecialParameter)?.singleOrNull()
+                ?: return false
+            if (parameter.myBatisParamAlias != null || parameter.typeIdentity.value.trim().endsWith("[]")) return false
+            val type = MyBatisValueConversion.resolveSafeJavaType(parameter.typeIdentity) ?: return false
+            return SimpleTypeRegistry.isSimpleType(type.kotlin.javaObjectType)
+        }
 
         private fun positionalAliases(source: XmlMapperPreparationSource): Set<String> {
             val method = source.mapperMethod ?: return emptySet()
@@ -488,7 +499,7 @@ object MyBatisInvocationContractFactory {
             val rootDocument = documents.single { it.projected.rootStatementDocument }
             val rootStatement = directChildren(rootDocument.document.documentElement)
                 .single { it.tagName in setOf("select", "insert", "update", "delete") }
-            val scan = ScanState(positionalAliases(source))
+            val scan = ScanState(positionalAliases(source), hasDirectSimpleParameter(source))
             inspectNode(
                 node = rootStatement,
                 variables = emptyMap(),
@@ -526,7 +537,7 @@ object MyBatisInvocationContractFactory {
                             .filter { it.tagName == "property" }
                             .forEach { property ->
                                 val name = property.getAttribute("name")
-                                val value = substitute(property.getAttribute("value"), variables)
+                                val value = substitute(property.getAttribute(VALUE), variables)
                                 if (name.isNotEmpty()) childVariables[name] = value
                             }
                         val fragmentSource = fragment.document.sourceEvidence()
@@ -549,14 +560,14 @@ object MyBatisInvocationContractFactory {
                         val attributes = node.attributes
                         for (index in 0 until attributes.length) {
                             val attribute = attributes.item(index)
-                            inspectText(substitute(attribute.nodeValue.orEmpty(), variables), scan, source)
+                            inspectText(attribute, variables, scan, source)
                         }
                         scan.visitChildren(node) { child ->
                             inspectNode(child, variables, fragments, fragmentStack, source, scan)
                         }
                     }
                 }
-                else -> inspectText(substitute(node.nodeValue.orEmpty(), variables), scan, source)
+                else -> inspectText(node, variables, scan, source)
             }
         }
 
@@ -588,7 +599,7 @@ object MyBatisInvocationContractFactory {
                 }
                 "bind" -> {
                     val name = substitute(node.getAttribute("name"), variables).trim()
-                    val expression = substitute(node.getAttribute("value"), variables).trim()
+                    val expression = substitute(node.getAttribute(VALUE), variables).trim()
                     if (name.isNotEmpty()) scan.bind(name, expression)
                     if (expression.isNotEmpty() && !isSelfContainedBindLiteral(expression)) {
                         scan.requiresCallerObject = true
@@ -599,10 +610,12 @@ object MyBatisInvocationContractFactory {
         }
 
         private fun inspectText(
-            text: String,
+            node: Node,
+            variables: Map<String, String>,
             scan: ScanState,
             source: SourceEvidence,
         ) {
+            val text = substitute(node.nodeValue.orEmpty(), variables)
             boundPlaceholder.findAll(text).forEach { match ->
                 val expression = match.groupValues[1].substringBefore(',').trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
@@ -623,6 +636,7 @@ object MyBatisInvocationContractFactory {
                 val expression = match.groupValues[1].trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
                 if (expression.isEmpty()) return@forEach
+                if (node is Text) scan.beforeRawToken()
                 val uses = scan.rawOrigins(expression, root)
                 for (use in uses) {
                     scan.requiresCallerObject = true
@@ -709,7 +723,10 @@ object MyBatisInvocationContractFactory {
             val element: Element,
         )
 
-        private class ScanState(private val positionalAliases: Set<String>) {
+        private class ScanState(
+            private val positionalAliases: Set<String>,
+            private val directSimpleParameter: Boolean,
+        ) {
             var requiresCallerObject: Boolean = false
             val rawUses = mutableListOf<RawUse>()
             val objectEvidence = mutableListOf<InputEvidence>()
@@ -745,6 +762,14 @@ object MyBatisInvocationContractFactory {
                 scopes.asReversed().firstNotNullOfOrNull { it[name] }
 
             fun isLocal(name: String): Boolean = lookup(name)?.guaranteed == true
+
+            fun beforeRawToken() {
+                // TextSqlNode resets value before each raw token. Later binds see the reset,
+                // while aliases captured before this token keep their original origins.
+                if (directSimpleParameter && lookup(VALUE) != null) {
+                    scopes.last()[VALUE] = lookup("_parameter") ?: Binding(setOf(VALUE))
+                }
+            }
 
             fun rawOrigins(expression: String, root: String): Set<String> =
                 if (lookup(root) == null) setOf(expression) else callerRoots(expression)

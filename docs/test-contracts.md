@@ -227,6 +227,9 @@ position. Other elements use the generated ordinal observed during MyBatis itera
 OGNL membership tests compare DTOs and genuine maps to stock MyBatis and reject ambiguous
 nested objects. Raw interpolation via a bind alias requires preview. Tests track caller origins
 across reassignments and branches and verify that missing raw approval still blocks preparation.
+For a single unaliased simple parameter, MyBatis can overwrite a constant `value` bind
+before raw evaluation. `Pr2EndToEndRegressionTest` verifies the input requires explicit
+confirmation, cannot be retained, and reaches preparation only with raw approval.
 The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
 confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
 numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving

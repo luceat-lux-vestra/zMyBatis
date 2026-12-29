@@ -43,6 +43,10 @@ import com.algorist.zMyBatis.core.source.XmlMapperMethodCapture
 import com.algorist.zMyBatis.core.source.XmlStatementId
 import com.algorist.zMyBatis.input.ContractInputAdapter
 import com.algorist.zMyBatis.input.ContractInputAdapterResult
+import com.algorist.zMyBatis.input.ContractInputDraft
+import com.algorist.zMyBatis.input.ContractInputPresentationFactory
+import com.algorist.zMyBatis.input.ContractInputRetentionPolicy
+import com.algorist.zMyBatis.input.ContractInputSubmissionPolicy
 import com.algorist.zMyBatis.input.ContractInputTextEntry
 import com.algorist.zMyBatis.input.ContractInputTextOrigin
 import com.algorist.zMyBatis.mybatis.MyBatisInvocationContractFactory
@@ -930,6 +934,61 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals(setOf(LeapExecutionApprovalReason.RAW_INTERPOLATION), decision.reasons)
     }
 
+    fun testScalarValueOverwriteRequiresConfirmationBeforePreparation() {
+        val source = xmlSource(
+            body = """<select id="find"><bind name="value" value="'safe'"/>SELECT ${raw(PARAM_VALUE)}</select>""",
+            parameters = listOf(parameter(0, PARAM_COLUMN, JAVA_STRING, null)),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val field = ContractInputPresentationFactory.create(contract).fields.single()
+        assertTrue(field.requiresExplicitRawConfirmation)
+        assertEquals(ContractInputRetentionPolicy.NEVER_RETAIN, field.retentionPolicy)
+        val draft = ContractInputDraft(
+            field.requirementId, "caller_col", supplied = true, edited = true, retained = false, rawConfirmed = false,
+        )
+        val refused = ContractInputSubmissionPolicy.prepare(contract, listOf(draft), acceptRetained = false)
+        assertTrue(refused is ContractInputAdapterResult.Failure)
+
+        val accepted = ContractInputSubmissionPolicy.prepare(contract, listOf(draft.copy(rawConfirmed = true)), acceptRetained = false)
+            as ContractInputAdapterResult.Success
+        val pg = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val prepared = prepareXml(source, contract, accepted.environment, pg.effectiveDatabaseId)
+        assertEquals("SELECT caller_col", normalize(prepared.sqlWithPlaceholders))
+        assertEquals(field.requirementId, prepared.rawInterpolations.single().requirementId)
+        assertTrue(freeze(prepared, pg).safetyFlags.containsRawInterpolation)
+
+        // Runtime tracking must still reject caller input if the contract missed the overwrite.
+        val unapproved = withoutRawApproval(contract)
+        val inputs = environment(unapproved, listOf(field.requirementId to InputValue.Text(draft.text)))
+        val request = MyBatisPreparationRequest.create(source, unapproved, inputs, pg.effectiveDatabaseId) as PreparationRequestResult.Ready
+        val failure = (XmlMapperPreparationEngine.prepare(request.request) as PreparationResult.Failed).failure
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
+        assertEquals(CODE_RAW_INPUT_UNSUPPORTED, failure.code)
+    }
+
+    fun testScalarValueAssignmentRespectsAliasAndBindTiming() {
+        fun usesCaller(fragment: String, type: String = JAVA_STRING, alias: String? = null): Boolean {
+            val source = xmlSource(
+                body = """<select id="find"><bind name="value" value="'safe'"/>$fragment</select>""",
+                parameters = listOf(parameter(0, PARAM_COLUMN, type, alias)),
+            )
+            return MyBatisInvocationContractFactory.build(source).requirements.single().usesRawInterpolation
+        }
+        val direct = "SELECT " + raw(PARAM_VALUE)
+        assertTrue(usesCaller(direct, "int"))
+        assertTrue(usesCaller(direct, JAVA_LONG))
+        assertFalse(usesCaller(direct, alias = PARAM_COLUMN))
+        assertFalse(usesCaller(direct, TYPE_QUERY_DTO))
+        val copy = """<bind name="copy" value="value"/>"""
+        val fixed = """<bind name="fixed" value="'fixed'"/>"""
+        val token = raw("fixed")
+        val copied = raw("copy")
+        assertFalse(usesCaller("$copy SELECT $copied"))
+        assertFalse(usesCaller("SELECT $fixed$token"))
+        assertFalse(usesCaller("$fixed<!-- $token -->$copy SELECT $copied"))
+        assertTrue(usesCaller("SELECT $fixed$token $copy, $copied"))
+    }
+
     fun testValueParamAliasAndBindShadowingAndCallerDerivedBindRawApproval() {
         val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
 
@@ -1619,34 +1678,6 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue("Expected unapproved caller raw interpolation after </trim> to fail closed, got $trimScopeRes", trimScopeRes is PreparationResult.Failed)
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (trimScopeRes as PreparationResult.Failed).failure.kind)
         assertEquals(CODE_RAW_INPUT_UNSUPPORTED, trimScopeRes.failure.code)
-
-        // 3b. Single unannotated scalar parameter: TextSqlNode overwrites `value` with `_parameter`
-        //     even after `<bind name="value" value="'safe'"/>`, so unapproved caller `${value}` must
-        //     fail closed instead of being masked by the shadowed constant bind origin.
-        val syntheticValueOverwriteSrc = xmlSource(
-            body = """<select id="find"><bind name="value" value="'safe'"/>SELECT ${raw(PARAM_VALUE)}</select>""",
-            parameters = listOf(parameter(0, "rawCol", JAVA_STRING, null)),
-        )
-        val syntheticValueContract = MyBatisInvocationContractFactory.build(syntheticValueOverwriteSrc)
-        val syntheticValueEnv = environment(
-            syntheticValueContract,
-            listOf(syntheticValueContract.requirements.single().id to InputValue.Text("caller_col")),
-        )
-        val syntheticValueReq = (
-            MyBatisPreparationRequest.create(
-                syntheticValueOverwriteSrc,
-                syntheticValueContract,
-                syntheticValueEnv,
-                pgTarget.effectiveDatabaseId,
-            ) as PreparationRequestResult.Ready
-            ).request
-        val syntheticValueRes = XmlMapperPreparationEngine.prepare(syntheticValueReq)
-        assertTrue(
-            "Expected synthetic scalar `value` overwrite after <bind name=\"value\"> to fail closed, got $syntheticValueRes",
-            syntheticValueRes is PreparationResult.Failed,
-        )
-        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (syntheticValueRes as PreparationResult.Failed).failure.kind)
-        assertEquals(CODE_RAW_INPUT_UNSUPPORTED, syntheticValueRes.failure.code)
 
         // 4. Unproven equality/inequality and hashing (DTO map keys) fail closed, while same-reference
         //    alias, null comparisons, and DTOs as map values remain admitted
