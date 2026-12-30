@@ -251,6 +251,9 @@ public final class MyBatisSandboxAgent {
         if (hasCauseOfType(failure, SlotTrackingXmlScriptBuilder.TrimOverrideUnsupportedException.class)) {
             return failure("TRIM_OVERRIDE_UNSUPPORTED", null);
         }
+        if (hasCauseOfType(failure, SandboxDtoMap.DtoPropertyUnprovenException.class)) {
+            return failure("DTO_PROPERTY_UNPROVEN", null);
+        }
         if (hasDtoRawInterpolationFailure(failure)) {
             return failure("DTO_RAW_INTERPOLATION_UNSUPPORTED", null);
         }
@@ -305,6 +308,9 @@ public final class MyBatisSandboxAgent {
             mappings,
             foreachLocalKinds
         );
+        for (int i = 0; i < snapshots.size(); i++) {
+            snapshots.get(i).put("constantNullBinding", slotSession.isConstantNullSlot(i));
+        }
         return ready(
             extracted.sql(),
             XMLLanguageDriver.class.getName(),

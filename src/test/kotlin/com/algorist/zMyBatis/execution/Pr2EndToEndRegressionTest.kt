@@ -168,7 +168,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     dtoProperties = JavaDtoProperties(
                         mapOf(
                             PARAM_STATUS to JavaTypeIdentity(JAVA_STRING),
-                            "delta" to JavaTypeIdentity(BigInteger::class.java.name),
+                            PROP_DELTA to JavaTypeIdentity(BigInteger::class.java.name),
                             PROP_OWNER_ID to JavaTypeIdentity(ownerType),
                         ),
                     ),
@@ -178,19 +178,20 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val dtoInput = InputValue.ObjectValue(
             mapOf(
                 PARAM_STATUS to InputValue.Text("OPEN"),
-                "delta" to InputValue.IntegerValue(BigInteger.valueOf(-5)),
+                PROP_DELTA to InputValue.IntegerValue(BigInteger.valueOf(-5)),
                 PROP_OWNER_ID to InputValue.UuidValue(ownerId),
             ),
         )
+        val fullPrecision = "-" + "5".repeat(38)
         val expectations = listOf(
             Triple(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL,
                 "SELECT id FROM orders WHERE status = CAST(E'OPEN' AS varchar) AND balance = balance-CAST('-5' AS numeric) AND owner_id = CAST('$ownerId' AS uuid)"),
             Triple(ConventionalMyBatisDatabaseIds.MYSQL, SqlDialect.MYSQL,
                 "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-CAST('-5' AS DECIMAL(1, 0)) AND owner_id = '$ownerId'"),
             Triple(ConventionalMyBatisDatabaseIds.ORACLE, SqlDialect.ORACLE,
-                "SELECT id FROM orders WHERE status = CAST('OPEN' AS VARCHAR2(4000)) AND balance = balance-(-5) AND owner_id = '$ownerId'"),
+                "SELECT id FROM orders WHERE status = CAST('OPEN' AS VARCHAR2(4000)) AND balance = balance-(-5) AND owner_id = CAST('$ownerId' AS VARCHAR2(4000))"),
             Triple(ConventionalMyBatisDatabaseIds.MSSQL, SqlDialect.MSSQL,
-                "SELECT id FROM orders WHERE status = N'OPEN' AND balance = balance-CAST('-5' AS decimal(1, 0)) AND owner_id = CAST('$ownerId' AS uniqueidentifier)"),
+                "SELECT id FROM orders WHERE status = N'OPEN' AND balance = balance-CAST('$fullPrecision' AS decimal(38, 0)) AND owner_id = CAST('$ownerId' AS uniqueidentifier)"),
             Triple(ConventionalMyBatisDatabaseIds.H2, SqlDialect.H2,
                 "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-CAST('-5' AS NUMERIC(1, 0)) AND owner_id = CAST('$ownerId' AS uuid)"),
             Triple(ConventionalMyBatisDatabaseIds.SQLITE, SqlDialect.SQLITE,
@@ -212,18 +213,21 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             }
 
             val original = prepare(PARAM_STATUS, dtoInput)
-            if (dialect == SqlDialect.MYSQL || dialect == SqlDialect.MSSQL) {
+            if (dialect in setOf(SqlDialect.MYSQL, SqlDialect.ORACLE, SqlDialect.MSSQL)) {
                 val result = NativeExecutionPlanMaterializer.materialize(freeze(original, target), validator)
                 val rejected = result as PreparedPlanSqlMaterializationResult.Failed
                 assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, rejected.failure.kind)
             }
             val prepared = when (dialect) {
-                SqlDialect.MYSQL -> prepare(
+                SqlDialect.MYSQL, SqlDialect.ORACLE -> prepare(
                     PARAM_STATUS,
                     InputValue.ObjectValue(dtoInput.entries + (PROP_OWNER_ID to InputValue.Text(ownerId.toString()))),
                     JAVA_STRING,
                 )
-                SqlDialect.MSSQL -> prepare("status,javaType=java.lang.String,jdbcType=NVARCHAR", dtoInput)
+                SqlDialect.MSSQL -> prepare(
+                    "status,javaType=java.lang.String,jdbcType=NVARCHAR",
+                    InputValue.ObjectValue(dtoInput.entries + (PROP_DELTA to InputValue.IntegerValue(fullPrecision.toBigInteger()))),
+                )
                 else -> original
             }
             assertEquals(3, prepared.orderedBindings.size)
@@ -411,6 +415,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         for (expression in listOf("_parameter.size == 1", "_parameter.keys != null", "0 in _parameter")) {
             val result = prepare(expression) as PreparationResult.Failed
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, result.failure.kind)
+        }
+        for (expression in listOf("_parameter.missing == null", "missing == null")) {
+            val failure = (prepare(expression) as PreparationResult.Failed).failure
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
         }
         val indexed = prepare("_parameter['size'] == 0") as PreparationResult.Success
         assertEquals("SELECT 1 WHERE active = 1", normalize(indexed.execution.sqlWithPlaceholders))
@@ -2186,6 +2194,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         private const val PARAM_FIELD = "field"
         private const val PARAM_VALUE = "value"
         private const val PROP_NESTED = "nested"
+        private const val PROP_DELTA = "delta"
         private const val PROP_OWNER_ID = "ownerId"
         private const val PROP_ITEMS = "items"
         private const val TYPE_STRING_LIST = "java.util.List<java.lang.String>"

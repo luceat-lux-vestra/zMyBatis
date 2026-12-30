@@ -189,9 +189,11 @@ SHA-256 `fingerprint`.
      binding envelope. An explicit `java.lang.Object` property uses the untyped JSON path
      with ambiguous Map operations refused. A null reference can be tested in dynamic SQL
      without resolving an enum constant. Non-null enum fields require constant metadata
-     that DTO capture does not supply. A missing or null DTO binding is refused because the projected map
-     cannot distinguish an absent key from a declared nullable property. Generated bindings
-     without a unique caller require type evidence for every possible DTO input.
+     that DTO capture does not supply. Omitted declared references are present as null for
+     conditions. Reading an absent property fails preparation, including through a bare
+     name or the XML-only root. Active null DTO bindings remain unsupported. A direct
+     binding of a literal `null` declared by `<bind>` has independent per-slot evidence.
+     Other generated bindings require type evidence for every possible DTO input.
 2. **Unified `databaseId` Exact Matching:**
    - Replace `XmlMapperPreparationProjection`'s `.trim().ifEmpty { null }` / `.isBlank()` logic
      with `:core`'s canonical `selectDatabaseIdVariant()` exact matching (matching
@@ -344,15 +346,15 @@ rejects UUID objects while accepting caller-supplied strings.
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
 | **String / Char / Enum** | `CAST(E'...' AS varchar)` (reject NUL / unpaired UTF-16) | Mode-safe string literal (escaped `'`/`\` or safe concat/hex) | `'...'` (`''` escape, `CHR(...)` for control chars) | `NStringTypeHandler` only, `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |
-| **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (`(v)` when `< 0`) | `v` (`(v)` when `< 0`) | `CAST(v AS smallint/bigint)` or `(v)` | `v` (`(v)` when `< 0`) | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
-| **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)` | `v` (`(v)` when `< 0`, finite check) | `BigDecimal` within `NUMBER` bounds only. Float and Double require driver settings absent from the plan. | `CAST(v AS real/float)` or `CAST('v' AS decimal(p,s))` (exact `p ≤ 38`, `s`; refuse overflow) | `v` (`(v)` when `< 0`) | `Float` widened to `Double` and `Double`: `v` (`(v)` when `< 0`); `BigDecimal`: typed refusal (fail closed: SQLite has no lossless exact decimal literal class and rounds fractional literals to IEEE-754 `REAL`) |
+| **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (`(v)` when `< 0`) | `v` (`(v)` when `< 0`) | `CAST(v AS smallint/bigint)` or `(v)`. `BigInteger` requires exactly 38 digits | `v` (`(v)` when `< 0`) | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
+| **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)` | Finite numbers only. Refuse `Float` if its decimal text parses to a different double than the widened binary value | `BigDecimal` within `NUMBER` bounds only. Float and Double require driver settings absent from the plan. | `CAST(v AS float)` for widened `Float` and `Double`. `BigDecimal` requires computed precision 38 so both driver modes agree on `decimal(38,s)` | `v` (`(v)` when `< 0`) | `Float` widened to `Double` and `Double`: `v` (`(v)` when `< 0`); `BigDecimal`: typed refusal (fail closed: SQLite has no lossless exact decimal literal class and rounds fractional literals to IEEE-754 `REAL`) |
 | **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE` / `FALSE` | `1` / `0` |
 | **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | `0xhex` | `X'hex'` | `X'hex'` |
 | **LocalDate** | `DATE 'YYYY-MM-DD'` with year of era and optional ` BC` (4714-11-24 BC through 5874897-12-31 AD) | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults to `DateClass.INTEGER` milliseconds) |
 | **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven |
 | **LocalDateTime / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `LocalDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults `Date`/`Timestamp` to `INTEGER` milliseconds, which compares unequal to ISO text) |
 | **Instant / java.util.Date / OffsetDateTime** | `OffsetDateTime` only, `TIMESTAMPTZ 'ISO-8601'` | Typed refusal (fail closed: MySQL has no session-`time_zone`-independent timezone-aware literal, and `FROM_UNIXTIME` / local `TIMESTAMP` can collapse distinct instants across DST fallback unless UTC session state is proven) | `OffsetDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` | `OffsetDateTime` only, `CAST('...' AS datetimeoffset)` | `Instant` and `java.util.Date` refused without a verified session zone for JDBC `setTimestamp`. `OffsetDateTime` uses `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or `INTEGER`/`REAL` epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
-| **UUID** | `CAST('uuid' AS uuid)` | Typed refusal | `'uuid'` | `CAST('uuid' AS uniqueidentifier)` | `CAST('uuid' AS uuid)` | `'uuid'` |
+| **UUID** | `CAST('uuid' AS uuid)` | Typed refusal | Typed refusal | `CAST('uuid' AS uniqueidentifier)` | `CAST('uuid' AS uuid)` | `'uuid'` |
 | **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` within the string restrictions above | `NULL` | `NULL` |
 
 ---

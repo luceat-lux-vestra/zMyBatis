@@ -132,14 +132,7 @@ internal object SqlNumericLiteralRenderer {
         SqlLiteralSemanticType.LONG -> RenderResult.Ready(
             if (value == LONG_MIN) "CAST('$text' AS bigint)" else "CAST($text AS bigint)",
         )
-        SqlLiteralSemanticType.BIG_INTEGER -> {
-            val digits = value.abs().toString().length.coerceAtLeast(1)
-            if (digits > MSSQL_MAX_DECIMAL_PRECISION) {
-                RenderResult.ValueUnsupported
-            } else {
-                RenderResult.Ready("CAST('$text' AS decimal($digits, 0))")
-            }
-        }
+        SqlLiteralSemanticType.BIG_INTEGER -> renderMssqlExact(BigDecimal(value))
         else -> RenderResult.MetadataUnsupported
     }
 
@@ -246,17 +239,23 @@ internal object SqlNumericLiteralRenderer {
         semanticType: SqlLiteralSemanticType,
         value: BigDecimal,
     ): RenderResult = when (semanticType) {
-        SqlLiteralSemanticType.FLOAT -> RenderResult.Ready("CAST(${value.toFloat()} AS real)")
+        // The ordinary Microsoft driver declares setFloat as float and widens the REAL input.
+        SqlLiteralSemanticType.FLOAT -> RenderResult.Ready("CAST(${value.toFloat().toDouble()} AS float)")
         SqlLiteralSemanticType.DOUBLE -> RenderResult.Ready("CAST(${value.toDouble()} AS float)")
-        SqlLiteralSemanticType.BIG_DECIMAL -> {
-            val (formatted, precision, scale) = boundedDecimalFormat(
-                value,
-                maxPrecision = MSSQL_MAX_DECIMAL_PRECISION,
-                maxScale = MSSQL_MAX_DECIMAL_PRECISION,
-            ) ?: return RenderResult.ValueUnsupported
-            RenderResult.Ready("CAST('$formatted' AS decimal($precision, $scale))")
-        }
+        SqlLiteralSemanticType.BIG_DECIMAL -> renderMssqlExact(value)
         else -> RenderResult.MetadataUnsupported
+    }
+
+    private fun renderMssqlExact(value: BigDecimal): RenderResult {
+        val (formatted, precision, scale) = boundedDecimalFormat(
+            value,
+            maxPrecision = MSSQL_MAX_DECIMAL_PRECISION,
+            maxScale = MSSQL_MAX_DECIMAL_PRECISION,
+        ) ?: return RenderResult.ValueUnsupported
+        // setBigDecimal defaults to precision 38. The plan lacks calcBigDecimalPrecision,
+        // so only emit a cast when the calculated declaration agrees with that default.
+        if (precision != MSSQL_MAX_DECIMAL_PRECISION) return RenderResult.ValueUnsupported
+        return RenderResult.Ready("CAST('$formatted' AS decimal($precision, $scale))")
     }
 
     private fun renderH2Decimal(
@@ -281,7 +280,11 @@ internal object SqlNumericLiteralRenderer {
         value: BigDecimal,
     ): RenderResult = when (semanticType) {
         SqlLiteralSemanticType.FLOAT -> {
-            val token = approximateNumericToken(value.toFloat().toString())
+            // Client preparation sends decimal text. Server preparation sends binary32.
+            val number = value.toFloat()
+            val text = number.toString()
+            if (text.toDouble() != number.toDouble()) return RenderResult.ValueUnsupported
+            val token = approximateNumericToken(text)
             RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
         }
         SqlLiteralSemanticType.DOUBLE -> {

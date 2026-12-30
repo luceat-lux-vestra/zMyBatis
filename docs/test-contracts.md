@@ -206,7 +206,10 @@ SQL Server tests reject non-null Instant and java.util.Date and check OffsetDate
 They distinguish explicit national string nulls from nulls whose type depends on driver settings.
 Non-null SQL Server strings require the national string setter. Tests cover ordinary strings,
 characters, misleading JDBC hints and a DTO field mapped with the stock NStringTypeHandler.
-MySQL tests reject UUID objects and retain explicitly supplied UUID text.
+Oracle and MySQL tests reject UUID objects and retain explicitly supplied UUID text.
+MySQL Float tests cover client and server preparation agreement and refusal for both signs
+of 0.1f. SQL Server tests check the widened Float expression, the SQL emitted for a
+SQL_VARIANT_PROPERTY type probe and precision-mode agreement for BigDecimal and BigInteger.
 These tests do not establish cross-database runtime equivalence.
 
 Stock MyBatis controls distinguish a Map subclass from a bean with a size field and demonstrate
@@ -226,6 +229,9 @@ declared string-keyed maps. Decimal properties accept integral tokens, including
 large BigDecimal values. Float and Double retain their finite range checks. A null reference can skip a conditional
 binding, including an enum property with no captured constants. Primitive nulls, active null
 DTO bindings and non-null enum properties without constant metadata remain unsupported.
+Stock MyBatis comparisons cover bare and qualified reads of omitted declared references
+and absent properties. Generated null tests distinguish a direct constant from a DTO read
+even when the same name is rebound between placeholders.
 The binary binding tests exercise both Java byte array names (source and JVM descriptor),
 the unnamed array alias and explicit BLOB and VARBINARY nulls. The PostgreSQL differential
 compares the resulting oid and bytea types with stock MyBatis. The caller parity tests

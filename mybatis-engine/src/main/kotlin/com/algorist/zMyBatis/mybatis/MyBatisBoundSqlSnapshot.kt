@@ -33,6 +33,7 @@ internal data class MyBatisParameterMappingSnapshot(
     val parameterMode: String?,
     val numericScale: Int?,
     val capturedValue: Boolean = false,
+    val constantNullBinding: Boolean = false,
 )
 
 internal data class MyBatisForeachLocalSnapshot(

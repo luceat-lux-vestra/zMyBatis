@@ -32,6 +32,20 @@ final class SandboxDtoMap extends LinkedHashMap<String, Object> {
         return ambiguousMap;
     }
 
+    // Both the OGNL property accessor and DynamicContext's bare-name fallback use get.
+    // Declared but omitted references have explicit null entries from the source projection.
+    @Override
+    public Object get(Object key) {
+        if (!containsKey(key)) {
+            throw new DtoPropertyUnprovenException();
+        }
+        return super.get(key);
+    }
+
+    static final class DtoPropertyUnprovenException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
     @Override
     public String toString() {
         if (SlotTrackingSession.isDtoToStringDenied()) {

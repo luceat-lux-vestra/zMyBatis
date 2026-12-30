@@ -3,8 +3,10 @@ package com.algorist.zMyBatis.sandbox;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -48,6 +50,10 @@ final class SlotTrackingSession {
 
     SlotTracker newTracker() {
         return new SlotTracker(sentinels);
+    }
+
+    boolean isConstantNullSlot(int slot) {
+        return lastTracker != null && lastTracker.constantNullSlots.get(slot);
     }
 
     void recordExecutedTracker(SlotTracker tracker) {
@@ -185,6 +191,9 @@ final class SlotTrackingSession {
         private int remainingOriginEntries = MAX_ORIGIN_ENTRIES;
         private int remainingRawExpressionChars = MAX_RAW_EXPRESSION_CHARS;
         private final SlotSentinelAllocator.SlotSentinels sentinels;
+        private final Set<String> constantNullNames = new HashSet<>();
+        private final BitSet shadowedNulls = new BitSet();
+        private final BitSet constantNullSlots = new BitSet();
         private int nextSlot = 0;
         private boolean sentinelCollision = false;
         private final List<String> observedRawExpressions = new ArrayList<>();
@@ -201,6 +210,9 @@ final class SlotTrackingSession {
 
         void reset() {
             this.nextSlot = 0;
+            this.constantNullNames.clear();
+            this.shadowedNulls.clear();
+            this.constantNullSlots.clear();
             this.sentinelCollision = false;
             this.observedRawExpressions.clear();
             this.observedRawOrigins.clear();
@@ -234,7 +246,16 @@ final class SlotTrackingSession {
 
         void popScope() {
             if (!scopeStarts.isEmpty()) {
-                activeOrigins.subList(scopeStarts.pop(), activeOrigins.size()).clear();
+                int start = scopeStarts.pop();
+                for (int i = activeOrigins.size() - 2; i >= start; i -= 2) {
+                    String name = activeOrigins.get(i);
+                    if (shadowedNulls.get(i)) {
+                        constantNullNames.add(name);
+                    } else {
+                        constantNullNames.remove(name);
+                    }
+                }
+                activeOrigins.subList(start, activeOrigins.size()).clear();
             }
         }
 
@@ -253,8 +274,24 @@ final class SlotTrackingSession {
             if (size > MAX_ORIGIN_ENTRIES - 2) {
                 throw new OriginBudgetExceededException();
             }
+            shadowedNulls.set(size, constantNullNames.remove(name));
             activeOrigins.add(name);
             activeOrigins.add(normalized);
+        }
+
+        void recordBind(String name, String expression) {
+            recordLocal(name, expression);
+            // Stock OGNL has already evaluated this bind. Only its literal null proves
+            // independence from DTOs without evaluating an expression a second time.
+            if (name != null && !name.isEmpty() && "null".equals(expression.strip())) {
+                constantNullNames.add(name);
+            }
+        }
+
+        void recordNullMapping(String property) {
+            if (constantNullNames.contains(property)) {
+                constantNullSlots.set(nextSlot);
+            }
         }
 
         String allocateSentinel() {

@@ -312,6 +312,7 @@ internal object IsolatedMyBatisSandbox {
         "RAW_ORIGIN_BUDGET_EXCEEDED" to
             (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-raw-origin-budget-exceeded"),
         "TRIM_OVERRIDE_UNSUPPORTED" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-trim-override-unsupported"),
+        "DTO_PROPERTY_UNPROVEN" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-dto-property-type-unproven"),
         "DTO_RAW_INTERPOLATION_UNSUPPORTED" to
             (PreparationFailureKind.UNSUPPORTED_SEMANTIC to DTO_RAW_INTERPOLATION_UNSUPPORTED),
         "DTO_FOREACH_ITERATION_UNSUPPORTED" to
@@ -438,6 +439,7 @@ internal object IsolatedMyBatisSandbox {
             typeHandlerIdentity = entry["typeHandlerIdentity"] as? String,
             parameterMode = entry["parameterMode"] as? String,
             numericScale = entry["numericScale"] as? Int,
+            constantNullBinding = entry["constantNullBinding"] == true,
             capturedValue = entry["capturedValue"] as? Boolean ?: false,
         )
     }

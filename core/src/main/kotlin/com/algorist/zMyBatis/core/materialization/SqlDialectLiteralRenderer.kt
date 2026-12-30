@@ -240,9 +240,9 @@ internal object SqlDialectLiteralRenderer {
 
     private fun renderUuid(dialect: SqlDialect, uuid: String): RenderResult = when (dialect) {
         SqlDialect.POSTGRESQL, SqlDialect.H2 -> RenderResult.Ready("CAST('$uuid' AS uuid)")
-        // Connector/J setObject serializes UUID as binary, unlike a UUID string.
-        SqlDialect.MYSQL -> RenderResult.ValueUnsupported
-        SqlDialect.ORACLE, SqlDialect.SQLITE -> RenderResult.Ready("'$uuid'")
+        // Connector/J serializes UUID as binary. Oracle setObject may reject it.
+        SqlDialect.MYSQL, SqlDialect.ORACLE -> RenderResult.ValueUnsupported
+        SqlDialect.SQLITE -> RenderResult.Ready("'$uuid'")
         SqlDialect.MSSQL -> RenderResult.Ready("CAST('$uuid' AS uniqueidentifier)")
         SqlDialect.ANSI -> RenderResult.MetadataUnsupported
     }

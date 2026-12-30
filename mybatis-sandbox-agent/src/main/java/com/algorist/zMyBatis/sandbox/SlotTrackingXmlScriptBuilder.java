@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.ibatis.builder.ParameterMappingTokenHandler;
+import org.apache.ibatis.mapping.ParameterMapping;
 import org.apache.ibatis.parsing.GenericTokenParser;
 import org.apache.ibatis.parsing.TokenHandler;
 import org.apache.ibatis.parsing.XNode;
@@ -116,8 +117,9 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             String text,
             SlotTrackingSession.SlotTracker tracker) {
         tracker.checkForSentinelCollision(text);
+        List<ParameterMapping> mappings = context.getParameterMappings();
         ParameterMappingTokenHandler delegate = new ParameterMappingTokenHandler(
-            context.getParameterMappings(),
+            mappings,
             configuration,
             readField(CONTEXT_PARAM_OBJECT_FIELD, context),
             (Class<?>) readField(CONTEXT_PARAM_TYPE_FIELD, context),
@@ -129,6 +131,10 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             String replacement = delegate.handleToken(content);
             if (!"?".equals(replacement)) {
                 throw new IllegalStateException("mybatis-slot-tracking-unexpected-token-replacement");
+            }
+            ParameterMapping mapping = mappings.get(mappings.size() - 1);
+            if (mapping.hasValue() && mapping.getValue() == null) {
+                tracker.recordNullMapping(mapping.getProperty());
             }
             return tracker.allocateSentinel();
         };
@@ -203,7 +209,7 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
         @Override
         public boolean apply(DynamicContext context) {
             boolean applied = delegate.apply(context);
-            tracker.recordLocal(name, expression);
+            tracker.recordBind(name, expression);
             return applied;
         }
     }

@@ -81,7 +81,7 @@ internal object MyBatisInvocationBindingCapture {
                 is MyBatisRuntimeValueSnapshot.Failed -> onFailure(runtimeFailure(value, property))
             }
             val source = resolveSource(mapping, property, onFailure)
-            if (!hasDtoBindingType(source.caller, runtimeValue)) {
+            if (!hasDtoBindingType(source.caller, runtimeValue, mapping)) {
                 onFailure(failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "mybatis-dto-property-type-unproven"))
             }
             val handler = validatedHandler(mapping, runtimeValue, property, onFailure)
@@ -104,15 +104,18 @@ internal object MyBatisInvocationBindingCapture {
             )
         }
 
-        private fun hasDtoBindingType(caller: InputRequirement?, value: Any?): Boolean {
-            // A generated bind/foreach value has no unique caller. All possible DTO
-            // inputs must have been converted before OGNL evaluation in that case.
-            if (caller == null) {
-                return payload.untypedDtoIds.isEmpty() && (payload.dtoIds.isEmpty() || value != null)
+        private fun hasDtoBindingType(
+            caller: InputRequirement?,
+            value: Any?,
+            mapping: MyBatisParameterMappingSnapshot,
+        ): Boolean {
+            if (caller != null) {
+                return caller.id !in payload.dtoIds || (caller.id !in payload.untypedDtoIds && value != null)
             }
-            if (caller.id !in payload.dtoIds) return true
-            // A projected map also returns null for an absent property.
-            return caller.id !in payload.untypedDtoIds && value != null
+            // A generated binding has no unique caller. A captured constant cannot read
+            // a DTO property, even when another slot with the same name does.
+            if (value == null && mapping.constantNullBinding) return true
+            return payload.untypedDtoIds.isEmpty() && (payload.dtoIds.isEmpty() || value != null)
         }
 
         private inline fun resolveSource(
@@ -123,7 +126,7 @@ internal object MyBatisInvocationBindingCapture {
             val token = PropertyTokenizer(property)
             val root = token.name
             // A leading index such as [id] reads the direct parameter without an alias.
-            val generated = mapping.additionalParameter || mapping.foreachLocal != null
+            val generated = mapping.additionalParameter || mapping.foreachLocal != null || mapping.constantNullBinding
             val directIndex = root.isEmpty() && !token.index.isNullOrEmpty() && !generated
             if (root.isBlank() && !directIndex) onFailure(unresolved(property))
             val aliasId = payload.aliasToRequirementId[root]

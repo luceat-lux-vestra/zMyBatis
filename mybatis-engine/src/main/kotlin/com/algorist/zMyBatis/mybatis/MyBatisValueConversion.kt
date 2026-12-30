@@ -154,6 +154,13 @@ internal object MyBatisValueConversion {
                 is RuntimeValueResult.Failed -> return result
             }
         }
+        // Only a captured reference declaration proves an omitted property can read as null.
+        for ((name, type) in properties.types) {
+            if (name in converted) continue
+            if (JavaParameterTypeContract.expectedType(type, InputKind.BOUND).nullability != InputNullability.NON_NULL) {
+                converted[name] = null
+            }
+        }
         return RuntimeValueResult.Ready(AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, converted))
     }
 
@@ -164,7 +171,7 @@ internal object MyBatisValueConversion {
     ): RuntimeValueResult {
         val expected = JavaParameterTypeContract.expectedType(type, InputKind.BOUND)
         // A null reference needs no class or enum metadata for an OGNL null check.
-        // Binding capture still refuses null DTO paths that a missing key could also produce.
+        // Active null bindings still lack a proven handler for the declared property.
         if (entry == InputValue.NullValue) {
             return if (expected.nullability == InputNullability.NON_NULL) typeMismatch() else RuntimeValueResult.Ready(null)
         }

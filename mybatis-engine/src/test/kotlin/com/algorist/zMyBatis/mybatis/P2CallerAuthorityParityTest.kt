@@ -49,16 +49,20 @@ import com.algorist.zMyBatis.mybatis.parity.OracleParameterMapper
 import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Method
 import java.math.BigInteger
+import org.apache.ibatis.builder.BuilderException
 import org.apache.ibatis.reflection.ParamNameResolver
+import org.apache.ibatis.reflection.ReflectionException
 import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver
 import org.apache.ibatis.session.Configuration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private const val COLLECTION_ALIAS = "collection"
 private const val ARRAY_ALIAS = "array"
+private const val DTO_FIELD = "field"
 private const val ENABLED = "enabled"
 
 class P2CallerAuthorityParityTest {
@@ -196,12 +200,12 @@ class P2CallerAuthorityParityTest {
         assertTrue(byteArrayOf(42).contentEquals(wrapped[ARRAY_ALIAS] as ByteArray))
     }
 
-    private fun prepareDtoProperty(type: String, json: String, path: String = "field"): PreparationResult =
+    private fun prepareDtoProperty(type: String, json: String, path: String = DTO_FIELD): PreparationResult =
         prepareDtoSql(type, json, "SELECT #{$path}")
 
-    private fun prepareDtoSql(type: String, json: String, sql: String): PreparationResult {
+    private fun prepareDtoSql(type: String, json: String?, sql: String): PreparationResult {
         val dto = parameter(0, "query", "fixture.Query", null).copy(
-            dtoProperties = JavaDtoProperties(mapOf("field" to JavaTypeIdentity(type))),
+            dtoProperties = JavaDtoProperties(mapOf(DTO_FIELD to JavaTypeIdentity(type))),
         )
         val source = xmlSource(
             body = """<select id="find" parameterType="fixture.Query">$sql</select>""",
@@ -209,9 +213,49 @@ class P2CallerAuthorityParityTest {
         )
         val contract = MyBatisInvocationContractFactory.build(source)
         val requirement = contract.requirements.single()
-        val input = InputCodec.decode("""{"field":$json}""", requirement) as InputDecodeResult.Success
+        val input = InputCodec.decode(if (json == null) "{}" else """{"field":$json}""", requirement) as InputDecodeResult.Success
         val env = environment(contract, listOf(requirement.id to input.value))
         return XmlMapperPreparationEngine.prepare(request(source, contract, env))
+    }
+
+    private class NullableField(val field: String? = null)
+
+    @Test
+    fun omittedDeclaredDtoPropertyAndUnknownPropertyFollowStockConditions() {
+        val missing = mapOf("missing" to ReflectionException::class.java, "_parameter.missing" to BuilderException::class.java)
+        for (path in listOf(DTO_FIELD, "_parameter.field") + missing.keys) {
+            val sql = """SELECT 1 <if test="$path == null">WHERE active = 1</if>"""
+            val stock = XMLLanguageDriver().createSqlSource(Configuration(), "<script>$sql</script>", NullableField::class.java)
+            val prepared = prepareDtoSql(String::class.java.name, null, sql)
+            val exception = missing[path]
+            if (exception != null) {
+                assertThrows(exception) { stock.getBoundSql(NullableField()) }
+                assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (prepared as PreparationResult.Failed).failure.kind)
+            } else {
+                val expected = normalizeSql(stock.getBoundSql(NullableField()).sql)
+                assertEquals("SELECT 1 WHERE active = 1", expected)
+                assertEquals(expected, normalizeSql((prepared as PreparationResult.Success).execution.sqlWithPlaceholders))
+            }
+        }
+    }
+
+    @Test
+    fun constantNullProofBelongsToEachGeneratedMapping() {
+        val constant = """<bind name="n" value="null"/>"""
+        val dependent = """<bind name="n" value="field"/>"""
+        val sql = "SELECT #{n,jdbcType=VARCHAR}"
+        val type = String::class.java.name
+        val result = prepareDtoSql(type, "null", constant + sql) as PreparationResult.Success
+        val binding = result.execution.orderedBindings.single()
+        assertEquals(InputValue.NullValue, binding.value)
+        assertEquals("VARCHAR", binding.metadata.jdbcTypeIdentity)
+        val scoped = """<trim>$dependent</trim>"""
+        val restored = prepareDtoSql(type, "null", constant + scoped + sql) as PreparationResult.Success
+        assertEquals(InputValue.NullValue, restored.execution.orderedBindings.single().value)
+        for (body in listOf(dependent + sql, constant + dependent + sql, dependent + sql + constant + ", #{n}")) {
+            val failure = (prepareDtoSql(type, "null", body) as PreparationResult.Failed).failure
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
+        }
     }
 
     @Test

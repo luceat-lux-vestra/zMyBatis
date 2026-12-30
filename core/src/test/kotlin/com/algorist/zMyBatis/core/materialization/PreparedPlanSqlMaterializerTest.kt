@@ -312,10 +312,10 @@ class PreparedPlanSqlMaterializerTest {
             binding(5, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, effectiveJdbcType = java.sql.JDBCType.OTHER.name),
         )
 
-        val mysqlBindings = bindings.toMutableList().apply { this[2] = varchar(2, uuid.toString()) }
+        val uuidTextBindings = bindings.toMutableList().apply { this[2] = varchar(2, uuid.toString()) }
         val mysql = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan(SQL_SELECT_SIX_Q, mysqlBindings, databaseId = DB_MYSQL, sqlDialect = SqlDialect.MYSQL),
+                plan(SQL_SELECT_SIX_Q, uuidTextBindings, databaseId = DB_MYSQL, sqlDialect = SqlDialect.MYSQL),
                 acceptAllValidator,
             ),
         )
@@ -326,12 +326,12 @@ class PreparedPlanSqlMaterializerTest {
 
         val oracle = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan(SQL_SELECT_SIX_Q, bindings, databaseId = DB_ORACLE, sqlDialect = SqlDialect.ORACLE),
+                plan(SQL_SELECT_SIX_Q, uuidTextBindings, databaseId = DB_ORACLE, sqlDialect = SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
         )
         assertEquals(
-            "SELECT CAST('a\\b' AS VARCHAR2(4000)), 1, '$uuid', HEXTORAW('0a'), CAST('A' AS VARCHAR2(4000)), NULL",
+            "SELECT CAST('a\\b' AS VARCHAR2(4000)), 1, CAST('$uuid' AS VARCHAR2(4000)), HEXTORAW('0a'), CAST('A' AS VARCHAR2(4000)), NULL",
             oracle.executionSql,
         )
 
@@ -730,6 +730,55 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun mssqlExactNumbersRequireAgreementBetweenPrecisionModes() {
+        val digits = "9".repeat(38)
+        fun integer(value: BigInteger) = binding(0, InputValue.IntegerValue(value), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)
+        fun decimal(value: BigDecimal) = binding(0, InputValue.DecimalValue(value), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL)
+        for (candidate in listOf(integer(BigInteger.ONE), decimal(BigDecimal.ONE), decimal(BigDecimal("0.10")))) {
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, candidate))
+        }
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST('$digits' AS decimal(38, 0))"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, integer(digits.toBigInteger())),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST('0.$digits' AS decimal(38, 38))"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, decimal("0.$digits".toBigDecimal())),
+        )
+    }
+
+    @Test
+    fun floatRenderingAccountsForJdbcWideningAndPreparationMode() {
+        fun number(value: String) = binding(0, InputValue.DecimalValue(value.toBigDecimal()), JAVA_FLOAT, null, HANDLER_FLOAT)
+        for (text in listOf("0.1", "-0.1")) {
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan(SQL_SELECT_ONE_Q, listOf(number(text)), DB_MYSQL, SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                CODE_BINDING_VALUE_UNSUPPORTED,
+            )
+        }
+        for (text in listOf("1.0", "2.5")) {
+            assertEquals(
+                SqlDialectLiteralRenderer.RenderResult.Ready("${text}E0"),
+                SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, number(text)),
+            )
+        }
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(0.10000000149011612 AS float)"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, number("0.1")),
+        )
+        val sql = "SELECT SQL_VARIANT_PROPERTY(?, 'BaseType')"
+        val result = NativeExecutionPlanMaterializer.materialize(
+            plan(sql, listOf(number("1.0")), DB_MSSQL, SqlDialect.MSSQL),
+            acceptAllValidator,
+        )
+        assertEquals("SELECT SQL_VARIANT_PROPERTY(CAST(1.0 AS float), 'BaseType')", ready(result).executionSql)
+    }
+
+    @Test
     fun mssqlFloatingPointUsesScientificNotationAvoidingDecimalLiteralOverflow() {
         val largeDouble = binding(
             0,
@@ -751,7 +800,7 @@ class PreparedPlanSqlMaterializerTest {
                 acceptAllValidator,
             ),
         )
-        assertEquals("SELECT CAST(1.0E40 AS float), CAST(1.0E-35 AS real)", result.executionSql)
+        assertEquals("SELECT CAST(1.0E40 AS float), CAST(${1.0E-35f.toDouble()} AS float)", result.executionSql)
     }
 
     @Test
@@ -1425,7 +1474,9 @@ class PreparedPlanSqlMaterializerTest {
         val uuid = binding(0, InputValue.UuidValue(UUID(1, 2)), "java.util.UUID", null, HANDLER_OBJECT)
         val instant = InputValue.InstantValue(Instant.parse("2026-01-01T00:00:00Z"))
         val unsupported = SqlDialectLiteralRenderer.RenderResult.ValueUnsupported
-        assertEquals(unsupported, SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, uuid))
+        for (dialect in listOf(SqlDialect.MYSQL, SqlDialect.ORACLE)) {
+            assertEquals(unsupported, SqlDialectLiteralRenderer.render(dialect, uuid))
+        }
         for (binding in listOf(
             binding(0, instant, JAVA_INSTANT, null, HANDLER_INSTANT),
             binding(0, instant, java.util.Date::class.java.name, null, "org.apache.ibatis.type.DateTypeHandler"),
