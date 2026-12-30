@@ -63,6 +63,7 @@ import org.junit.Test
 
 private const val COLLECTION_ALIAS = "collection"
 private const val ARRAY_ALIAS = "array"
+private const val VALUE_ALIAS = "value"
 private const val DTO_FIELD = "field"
 private const val ENABLED = "enabled"
 
@@ -97,7 +98,7 @@ class P2CallerAuthorityParityTest {
     fun mapperMethodPayloadMatchesStockParamNameResolverForScalarMultiAndCollectionShapes() {
         val scalar = javaFixture(
             sql = "SELECT #{value,jdbcType=BIGINT}",
-            parameters = listOf(parameter(0, "value", "java.lang.Long", null)),
+            parameters = listOf(parameter(0, VALUE_ALIAS, "java.lang.Long", null)),
         )
         val scalarPayload = payload(scalar.source, mapOf(0 to integer(41)))
         val scalarMethod = method("scalar")
@@ -792,6 +793,66 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun rawTokenUnderCompositeParameterShadowKeepsConditionalValueOptional() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                    <foreach collection="{{1}}" item="_parameter">
+                        <if test="flag"><bind name="value" value="'local'"/></if>
+                        <bind name="fixed" value="1"/>
+                        SELECT ${rawOpen}fixed}
+                        <if test="true">, #{value}</if>
+                    </foreach>
+                </select>
+            """.trimIndent(),
+        )
+        val caller = MyBatisInvocationContractFactory.build(source).requirements.single()
+        val placeholders = caller.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+        assertEquals(listOf(VALUE_ALIAS), placeholders.map { it.expression })
+        assertFalse(caller.usesRawInterpolation)
+    }
+
+    private fun shadowedIndexSource(type: String) =
+        xmlSource(
+            body = """
+                <select id="find">
+                    <bind name="value" value="ids"/>
+                    <foreach collection="{{1}}" item="_parameter">
+                        <bind name="fixed" value="1"/>
+                        SELECT ${rawOpen}fixed}
+                        <foreach collection="value" item="row" index="ordinal">, ${rawOpen}ordinal}</foreach>
+                    </foreach>
+                </select>
+            """.trimIndent(),
+            mapperParameters = listOf(parameter(0, "ids", type, "ids")),
+        )
+
+    @Test
+    fun rawTokenUnderCompositeParameterShadowKeepsMapKeysCallerOwned() {
+        val source = shadowedIndexSource("java.util.Map<java.lang.String,java.lang.Long>")
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val ids = contract.requirements.single()
+        assertTrue(ids.usesRawInterpolation)
+        val env = environment(contract, listOf(ids.id to InputValue.MapValue(mapOf("columnName" to integer(8)))))
+        val prepared = xmlSuccess(request(source, contract, env))
+        assertEquals("SELECT 1 , columnName", normalizeSql(prepared.sqlWithPlaceholders))
+        assertTrue(prepared.rawInterpolations.any { it.requirementId == ids.id })
+    }
+
+    @Test
+    fun rawTokenUnderCompositeParameterShadowKeepsListIndexesGenerated() {
+        val source = shadowedIndexSource("java.util.List<java.lang.Long>")
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val ids = contract.requirements.single()
+        assertFalse(ids.usesRawInterpolation)
+        val env = environment(contract, listOf(ids.id to InputValue.ListValue(listOf(integer(8), integer(9)))))
+        val prepared = xmlSuccess(request(source, contract, env))
+        assertEquals("SELECT 1 , 0 , 1", normalizeSql(prepared.sqlWithPlaceholders))
+        assertTrue(prepared.rawInterpolations.isNotEmpty())
+        assertTrue(prepared.rawInterpolations.all { it.origin == ExecutionInputOrigin.RUNTIME_OBSERVED })
+    }
+
+    @Test
     fun foreachRestoresOuterBindingsAndExposesOnlyPostLoopCallerReferences() {
         val source = xmlSource(
             body = """
@@ -838,7 +899,7 @@ class P2CallerAuthorityParityTest {
                     <if test="value != null">, 1 AS enabled</if>
                 </script>
             """.trimIndent(),
-            parameters = listOf(parameter(0, "value", "java.lang.String", "value")),
+            parameters = listOf(parameter(0, VALUE_ALIAS, "java.lang.String", VALUE_ALIAS)),
         )
         val contract = MyBatisInvocationContractFactory.build(fixture.source)
         assertFalse(contract.isPreparationBlocked)

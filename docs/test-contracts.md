@@ -269,7 +269,9 @@ checks inherited getter detection and verifies that editing the parent invalidat
 The XML adapter fixture captures two successive parent additions from uncommitted documents
 in one invocation and checks the inherited getter and source snapshots.
 The raw interpolation tests preserve caller approval for value when a foreach item
-shadows _parameter with a list. A parser counter verifies that repeated assignments share
+shadows _parameter with a list. A raw token in that scope preserves conditional
+placeholder evidence and distinguishes generated list indexes from caller-supplied map keys.
+A parser counter verifies that repeated assignments share
 root extraction while each observation still resolves the active aliases independently.
 The bound enum test checks PostgreSQL materialization of the constant name even when a custom
 `toString()` prevents raw interpolation.

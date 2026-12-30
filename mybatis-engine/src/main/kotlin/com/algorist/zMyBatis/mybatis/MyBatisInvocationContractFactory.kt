@@ -769,9 +769,10 @@ object MyBatisInvocationContractFactory {
                 val previous = lookup(VALUE) ?: return
                 val shadow = lookup("_parameter")
                 if (shadow != null) {
-                    // A foreach item may be composite. Only a simple or null runtime
-                    // parameter resets value, so keep both possible caller origins.
-                    scopes.last()[VALUE] = Binding(previous.origins + shadow.origins)
+                    // A composite foreach item leaves value untouched. A scalar/null reset
+                    // adds possible origins but cannot supply a different iterable or
+                    // guarantee that value exists on every path.
+                    scopes.last()[VALUE] = previous.copy(origins = previous.origins + shadow.origins)
                 } else if (directSimpleParameter) {
                     scopes.last()[VALUE] = Binding(setOf(VALUE))
                 }

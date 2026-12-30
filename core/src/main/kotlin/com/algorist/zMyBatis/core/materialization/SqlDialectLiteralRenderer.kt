@@ -281,6 +281,8 @@ internal object SqlDialectLiteralRenderer {
 
     private fun renderMssqlNull(semanticType: SqlLiteralSemanticType, jdbcType: String?): RenderResult = when {
         jdbcType == SqlSemanticTypeResolver.JDBC_TINYINT -> castNull("tinyint")
+        // Microsoft JDBC 13.2 Parameter.getTypeDefinition uses FLOAT for a REAL
+        // null under ordinary unencrypted parameter binding (no Always Encrypted).
         jdbcType == SqlSemanticTypeResolver.JDBC_REAL -> castNull("float")
         // A fresh setNull(DECIMAL/NUMERIC) has scale zero. A Java exact-number
         // type with the default OTHER null does not prove a decimal declaration.
