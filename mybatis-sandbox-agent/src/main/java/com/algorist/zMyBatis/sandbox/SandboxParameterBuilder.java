@@ -3,10 +3,12 @@ package com.algorist.zMyBatis.sandbox;
 import java.lang.reflect.Array;
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.ibatis.binding.MapperMethod;
 
 /**
@@ -25,7 +27,7 @@ final class SandboxParameterBuilder {
     static final String KIND_MULTI = "MULTI";
     static final String DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__";
     static final String AMBIGUOUS_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__";
-    static final String ENUM_ENVELOPE_MARKER = "__zmybatis_sandbox_enum_v1__";
+    static final String ENUM_ENVELOPE_MARKER = "__zmybatis_sandbox_enum_v2__";
 
     private static final ClassLoader PLATFORM_LOADER = ClassLoader.getPlatformClassLoader();
 
@@ -113,22 +115,20 @@ final class SandboxParameterBuilder {
             Object original,
             Object payload,
             IdentityHashMap<Object, Object> memo) {
-        if (!(payload instanceof List<?> fields) || fields.size() != 6) {
+        if (!(payload instanceof List<?> fields) || fields.size() != 5) {
             throw new IllegalArgumentException("mybatis-sandbox-enum-envelope-invalid");
         }
         String enumType = requireEnumEnvelopeField(fields.get(0), String.class);
         String constantName = requireEnumEnvelopeField(fields.get(1), String.class);
         boolean overridesToString = requireEnumEnvelopeField(fields.get(2), Boolean.class);
         int ordinal = requireEnumEnvelopeField(fields.get(3), Integer.class);
-        boolean definesNameGetter = requireEnumEnvelopeField(fields.get(4), Boolean.class);
-        boolean definesOrdinalGetter = requireEnumEnvelopeField(fields.get(5), Boolean.class);
+        List<?> properties = requireEnumEnvelopeField(fields.get(4), List.class);
+        Set<String> propertyNames = new HashSet<>();
+        for (Object property : properties) {
+            propertyNames.add(requireEnumEnvelopeField(property, String.class));
+        }
         SandboxEnumValue enumValue = new SandboxEnumValue(
-            enumType,
-            constantName,
-            overridesToString,
-            ordinal,
-            definesNameGetter,
-            definesOrdinalGetter
+            enumType, constantName, overridesToString, ordinal, propertyNames
         );
         memo.put(original, enumValue);
         return enumValue;

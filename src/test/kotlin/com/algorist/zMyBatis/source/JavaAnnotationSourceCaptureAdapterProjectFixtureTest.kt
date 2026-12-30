@@ -532,7 +532,7 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         assertFalse(PsiDocumentManager.getInstance(project).isCommitted(labelsDoc))
         val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
         assertTrue(capture.additionalAuthoritySnapshots.any { it.fileId.value == "vfs:${parentFile.url}" })
-        assertEquals(true, capture.parameters.single().enumMetadata?.definesNamePropertyGetter)
+        assertEquals(true, capture.parameters.single().enumMetadata?.propertyNames?.contains("name"))
         val parentDoc = checkNotNull(documents.getDocument(parentFile))
         WriteCommandAction.runWriteCommandAction(project) {
             parentDoc.setText("package fixture; public interface Parent {}")
@@ -624,13 +624,12 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         assertEquals("fixture.CustomToStringStatus", second.typeIdentity.value)
         assertEquals(JavaEnumMetadata(listOf("OPEN"), overridesToString = true), second.enumMetadata)
         assertEquals("java.time.DayOfWeek", third.typeIdentity.value)
-        assertEquals(
-            JavaEnumMetadata(
-                listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"),
-                overridesToString = false,
-            ),
-            third.enumMetadata,
-        )
+        val week = checkNotNull(third.enumMetadata)
+        assertEquals(listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"), week.constantNames)
+        assertFalse(week.overridesToString)
+        assertFalse("name" in week.propertyNames)
+        assertFalse("ordinal" in week.propertyNames)
+        assertTrue(week.propertyNames.containsAll(week.constantNames))
         assertEquals("org.apache.ibatis.mapping.SqlCommandType", fourth.typeIdentity.value)
         assertTrue(fourth.enumMetadata?.constantNames?.contains("SELECT") == true)
         assertEquals(false, fourth.enumMetadata?.overridesToString)
@@ -639,8 +638,7 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
             JavaEnumMetadata(
                 listOf("OPEN", "CLOSED"),
                 overridesToString = false,
-                definesNamePropertyGetter = true,
-                definesOrdinalPropertyGetter = true,
+                declaredProperties = setOf("name", "ordinal"),
             ),
             fifth.enumMetadata,
         )

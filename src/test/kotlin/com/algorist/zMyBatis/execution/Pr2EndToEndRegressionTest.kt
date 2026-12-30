@@ -1751,8 +1751,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             enumMetadata = JavaEnumMetadata(
                 listOf("OPEN", ENUM_CLOSED),
                 overridesToString = false,
-                definesNamePropertyGetter = true,
-                definesOrdinalPropertyGetter = true,
+                declaredProperties = setOf("name", "ordinal"),
             ),
         )
         listOf(

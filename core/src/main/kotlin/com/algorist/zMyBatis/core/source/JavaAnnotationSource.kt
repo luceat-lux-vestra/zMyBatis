@@ -6,19 +6,18 @@ import java.util.Objects
 class JavaEnumMetadata(
     constantNames: List<String>,
     val overridesToString: Boolean = false,
-    val definesNamePropertyGetter: Boolean = false,
-    val definesOrdinalPropertyGetter: Boolean = false,
+    declaredProperties: Set<String> = emptySet(),
 ) {
     val constantNames: List<String> = Collections.unmodifiableList(ArrayList(constantNames))
 
+    // MyBatis also exposes enum constants as static fields through its bean reflector.
+    val propertyNames: Set<String> = Collections.unmodifiableSet(declaredProperties + this.constantNames)
+
     override fun equals(other: Any?): Boolean =
         other is JavaEnumMetadata && constantNames == other.constantNames &&
-            overridesToString == other.overridesToString &&
-            definesNamePropertyGetter == other.definesNamePropertyGetter &&
-            definesOrdinalPropertyGetter == other.definesOrdinalPropertyGetter
+            overridesToString == other.overridesToString && propertyNames == other.propertyNames
 
-    override fun hashCode(): Int =
-        Objects.hash(constantNames, overridesToString, definesNamePropertyGetter, definesOrdinalPropertyGetter)
+    override fun hashCode(): Int = Objects.hash(constantNames, overridesToString, propertyNames)
 
     init {
         require(this.constantNames.all { it.isNotBlank() }) { "Java enum constant names must not be blank" }

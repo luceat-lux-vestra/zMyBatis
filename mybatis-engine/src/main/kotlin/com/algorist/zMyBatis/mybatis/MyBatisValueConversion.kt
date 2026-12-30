@@ -100,7 +100,7 @@ internal object MyBatisValueConversion {
 
     internal const val SANDBOX_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__"
     internal const val SANDBOX_AMBIGUOUS_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__"
-    internal const val SANDBOX_ENUM_ENVELOPE_MARKER = "__zmybatis_sandbox_enum_v1__"
+    internal const val SANDBOX_ENUM_ENVELOPE_MARKER = "__zmybatis_sandbox_enum_v2__"
 
     fun invocationRuntimeValue(
         value: InputValue,
@@ -214,8 +214,7 @@ internal object MyBatisValueConversion {
             value.value,
             expectedType.enumOverridesToString,
             ordinal,
-            expectedType.enumDefinesNamePropertyGetter,
-            expectedType.enumDefinesOrdinalPropertyGetter,
+            ArrayList(expectedType.enumPropertyNames),
         )
         return RuntimeValueResult.Ready(AbstractMap.SimpleImmutableEntry(SANDBOX_ENUM_ENVELOPE_MARKER, fields))
     }

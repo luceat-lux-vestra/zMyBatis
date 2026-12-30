@@ -254,7 +254,9 @@ OGNL entry counts and indexed key access. A declared scalar element rejects stru
 A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`.
 For a single unnamed enum, stock MyBatis and sandbox tests compare conditional SQL for bare
 names that coincide with internal sandbox fields. Custom name and ordinal getters remain blocked.
-The enum metadata test verifies that caller mutation cannot reorder captured ordinals.
+The XML fixture rejects shadowed name and ordinal fields, including a constant-specific field,
+a private boolean, a getter and a constant reference. An unknown alias retains scalar fallback.
+Metadata tests verify that caller mutation cannot reorder ordinals or remove captured properties.
 The Java annotation fixture follows a newly added parent in an uncommitted interface edit,
 checks inherited getter detection and verifies that editing the parent invalidates the capture.
 The XML adapter fixture captures two successive parent additions from uncommitted documents

@@ -11,6 +11,7 @@ import com.algorist.zMyBatis.core.input.InputShape
 import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.input.ProvidedInput
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
+import com.algorist.zMyBatis.core.preparation.PreparationFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationRequestResult
 import com.algorist.zMyBatis.core.preparation.PreparationResult
 import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
@@ -631,6 +632,54 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
     }
 
+    fun testEnumPropertiesCannotSilentlyChangeConditionalSql() {
+        myFixture.addFileToProject(
+            "fixture/State.java",
+            """
+            package fixture;
+            public enum State {
+                OPEN { private final int ordinal = 92; }, CLOSED;
+                public final String name = "Open";
+                private final boolean active = false;
+                public boolean isArchived() { return false; }
+            }
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(ORDER_MAPPER_PATH, "package fixture; interface OrderMapper { Object find(State state); }")
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val statement = statementId(ORDER_MAPPER_CLASS, "find")
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statement))
+        fun prepare(expression: String): PreparationResult {
+            val xml = """
+                <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+                <mapper namespace="$ORDER_MAPPER_CLASS">
+                    <select id="find">SELECT 1 <if test="$expression">WHERE active = 1</if></select>
+                </mapper>
+            """.trimIndent()
+            val graph = StatementSourceGraph(
+                CapturedStatement(statement, StatementKind.SELECT, SourceRange(0, xml.length)),
+                listOf(SourceSnapshot(statement.sourceFileId, SourceRevision("enum-r1"), xml)),
+                emptyList(),
+            )
+            val source = XmlMapperPreparationSource(graph, mapperMethod = capture)
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val input = ProvidedInput(contract.requirements.single().id, InputValue.Text("OPEN"), ExecutionInputOrigin.USER_ENTERED)
+            val env = InputEnvironment.validate(contract, listOf(input)) as InputEnvironmentResult.Success
+            val request = MyBatisPreparationRequest.create(source, contract, env.environment) as PreparationRequestResult.Ready
+            return XmlMapperPreparationEngine.prepare(request.request)
+        }
+        val fallback = prepare("unknownAlias == _parameter") as PreparationResult.Success
+        assertTrue(fallback.execution.sqlWithPlaceholders.contains("WHERE active = 1"))
+        for (expression in listOf(
+            "name == 'Open'", "ordinal == 92", "_parameter.name == 'Open'", "_parameter.ordinal == 92",
+            "active", "archived", "CLOSED == _parameter",
+        )) {
+            val result = prepare(expression)
+            assertTrue("Unexpected acceptance of $expression", result is PreparationResult.Failed)
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (result as PreparationResult.Failed).failure.kind)
+        }
+    }
+
     fun testEnumHierarchyIsRediscoveredAfterUncommittedParentEdits() {
         val parent = myFixture.addFileToProject(
             "fixture/Parent.java",
@@ -655,7 +704,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         for (file in listOf(labels, middle, parent)) {
             assertTrue(capture.additionalSourceSnapshots.any { it.fileId.value == "vfs:${file.virtualFile.url}" })
         }
-        assertEquals(true, capture.parameters.single().enumMetadata?.definesNamePropertyGetter)
+        assertEquals(true, capture.parameters.single().enumMetadata?.propertyNames?.contains("name"))
     }
 
     fun testEnumParameterCapturesConstantMetadataAndPreparesWithoutClassloadingUserEnum() {

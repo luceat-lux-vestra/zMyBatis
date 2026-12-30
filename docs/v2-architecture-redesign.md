@@ -318,6 +318,9 @@ Under stock MyBatis 3.6.0, ordinary `#{id}` / `#{name}` placeholders leave
   plugin capture adapters (`src/main`: `XmlMapperMethodCaptureAdapter` /
   `JavaAnnotationSourceCaptureAdapter`), emitting pure `:core` scalar metadata so `:core` and
   `:mybatis-engine` remain completely free of IntelliJ PSI dependencies.
+  The adapters capture enum field and getter names, including constant-specific declarations.
+  Reads of these properties fail before execution because the sandbox cannot evaluate
+  application code. Unknown bare names still resolve to the single unnamed enum argument.
 
 PostgreSQL time and timestamp literals, including `OffsetDateTime`, must be exact
 to the microsecond. Materialization rejects finer values with `BINDING_VALUE_UNSUPPORTED` before

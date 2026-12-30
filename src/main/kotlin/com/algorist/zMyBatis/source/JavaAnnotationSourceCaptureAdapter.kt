@@ -532,16 +532,22 @@ object JavaAnnotationSourceCaptureAdapter {
         val constants = hierarchy.first().fields.filterIsInstance<PsiEnumConstant>()
         val types = hierarchy + constants.mapNotNull { it.initializingClass }
         // Read only declarations from the hierarchy whose editable sources were captured.
-        fun hasMethod(name: String, concreteOnly: Boolean = false): Boolean = types.any { type ->
-            type.findMethodsByName(name, false).any { method ->
-                method.parameterList.isEmpty && (!concreteOnly || !method.hasModifierProperty(PsiModifier.ABSTRACT))
+        val properties = mutableSetOf<String>()
+        var overridesToString = false
+        for (type in types) {
+            type.fields.mapTo(properties) { it.name }
+            for (method in type.methods) {
+                if (!method.parameterList.isEmpty || method.isConstructor) continue
+                if (method.name == "toString" && !method.hasModifierProperty(PsiModifier.ABSTRACT)) {
+                    overridesToString = true
+                }
+                mapperGetterProperty(method.name)?.let(properties::add)
             }
         }
         return JavaEnumMetadata(
             constantNames = constants.mapNotNull { it.name.takeIf(String::isNotBlank) }.distinct(),
-            overridesToString = hasMethod("toString", concreteOnly = true),
-            definesNamePropertyGetter = hasMethod("getName") || hasMethod("isName"),
-            definesOrdinalPropertyGetter = hasMethod("getOrdinal") || hasMethod("isOrdinal"),
+            overridesToString = overridesToString,
+            declaredProperties = properties,
         )
     }
 

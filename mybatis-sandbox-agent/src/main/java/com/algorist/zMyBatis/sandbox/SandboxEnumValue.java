@@ -1,6 +1,7 @@
 package com.algorist.zMyBatis.sandbox;
 
 import java.util.Objects;
+import java.util.Set;
 import org.apache.ibatis.reflection.MetaObject;
 import org.apache.ibatis.reflection.property.PropertyTokenizer;
 import org.apache.ibatis.reflection.wrapper.BeanWrapper;
@@ -31,16 +32,14 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
     private final String constantName;
     private final boolean overridesToString;
     private final int ordinal;
-    private final boolean definesNamePropertyGetter;
-    private final boolean definesOrdinalPropertyGetter;
+    private final Set<String> propertyNames;
 
     SandboxEnumValue(
             String enumType,
             String constantName,
             boolean overridesToString,
             int ordinal,
-            boolean definesNamePropertyGetter,
-            boolean definesOrdinalPropertyGetter) {
+            Set<String> propertyNames) {
         this.enumType = Objects.requireNonNull(enumType, "enumType");
         this.constantName = Objects.requireNonNull(constantName, "constantName");
         if (ordinal < -1) {
@@ -48,8 +47,7 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
         }
         this.overridesToString = overridesToString;
         this.ordinal = ordinal;
-        this.definesNamePropertyGetter = definesNamePropertyGetter;
-        this.definesOrdinalPropertyGetter = definesOrdinalPropertyGetter;
+        this.propertyNames = Set.copyOf(propertyNames);
     }
 
     String constantName() {
@@ -57,10 +55,13 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
     }
 
     Object readProperty(Object name) {
-        if ("name".equals(name) && !definesNamePropertyGetter) {
+        if (!(name instanceof String property) || propertyNames.contains(property)) {
+            throw new SecurityException("OGNL application enum property access denied");
+        }
+        if ("name".equals(property)) {
             return constantName;
         }
-        if ("ordinal".equals(name) && !definesOrdinalPropertyGetter && ordinal >= 0) {
+        if ("ordinal".equals(property) && ordinal >= 0) {
             return ordinal;
         }
         throw new SecurityException("OGNL enum property access denied");
@@ -80,7 +81,9 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
             return new BeanWrapper(meta, scalar) {
                 @Override
                 public boolean hasGetter(String name) {
-                    return "name".equals(name) || "ordinal".equals(name);
+                    // A declared field or getter must reach readProperty and fail closed.
+                    // Returning false here would silently replace it with the enum itself.
+                    return scalar.propertyNames.contains(name) || "name".equals(name) || "ordinal".equals(name);
                 }
 
                 @Override

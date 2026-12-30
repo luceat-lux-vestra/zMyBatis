@@ -50,18 +50,20 @@ internal fun declaredDtoProperties(type: PsiClass): JavaDtoProperties {
     val getters = mutableSetOf<String>()
     for (method in type.methods) {
         if (method.hasModifierProperty(PsiModifier.STATIC) || method.parameterList.parametersCount != 0) continue
-        val name = method.name
-        val suffix = when {
-            name.startsWith("get") -> name.drop(3)
-            name.startsWith("is") -> name.drop(2)
-            else -> continue
-        }
-        if (suffix.isEmpty()) continue
-        val property = java.beans.Introspector.decapitalize(suffix)
+        val property = mapperGetterProperty(method.name) ?: continue
         val identity = method.returnType?.mapperParameterTypeIdentity()
         if (getters.add(property) && identity != null) types[property] = identity else types.remove(property)
     }
     return JavaDtoProperties(types, defaultPrimitiveFields(type, getters))
+}
+
+internal fun mapperGetterProperty(name: String): String? {
+    val suffix = when {
+        name.startsWith("get") -> name.drop(3)
+        name.startsWith("is") -> name.drop(2)
+        else -> return null
+    }
+    return suffix.takeIf { it.isNotEmpty() }?.let(java.beans.Introspector::decapitalize)
 }
 
 // Another field initializer can also write the omitted field. Never infer a JVM

@@ -261,8 +261,9 @@ class P2CallerAuthorityParityTest {
             val env = environment(contract, listOf(contract.requirements.single().id to InputValue.Text(Status.OPEN.name)))
             return XmlMapperPreparationEngine.prepare(request(source, contract, env))
         }
+        // MyBatis ContextMap falls back to the scalar when there is no getter for a bare name.
         val expressions = listOf(
-            "overridesToString", "definesNamePropertyGetter", "definesOrdinalPropertyGetter",
+            "overridesToString", "definesNamePropertyGetter", "definesOrdinalPropertyGetter", "propertyNames == _parameter",
             "constantName == _parameter", "enumType == _parameter", "_parameter != null",
         )
         for (expression in expressions) {
@@ -273,7 +274,7 @@ class P2CallerAuthorityParityTest {
             val result = prepare(sql, metadata) as PreparationResult.Success
             assertEquals(expression, expected, normalizeSql(result.execution.sqlWithPlaceholders))
         }
-        val custom = JavaEnumMetadata(metadata.constantNames, definesNamePropertyGetter = true, definesOrdinalPropertyGetter = true)
+        val custom = JavaEnumMetadata(metadata.constantNames, declaredProperties = setOf("name", "ordinal"))
         for (property in listOf("name", "ordinal", "_parameter.name", "_parameter.ordinal")) {
             val result = prepare("""SELECT 1 <if test="$property != null">WHERE active = 1</if>""", custom)
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (result as PreparationResult.Failed).failure.kind)

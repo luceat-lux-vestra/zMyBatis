@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.mapping.BoundSql;
 import org.apache.ibatis.mapping.MappedStatement;
@@ -836,9 +837,9 @@ public class SlotTrackingLanguageDriverTest {
 
     @Test
     public void sandboxEnumValueValidatesOrdinalSentinelAndCrossTypeSemantics() {
-        SandboxEnumValue alphaUnknown = new SandboxEnumValue("com.acme.Status", "ALPHA", false, -1, false, false);
-        SandboxEnumValue zebraUnknown = new SandboxEnumValue("com.acme.Status", "ZEBRA", false, -1, false, false);
-        SandboxEnumValue otherType = new SandboxEnumValue("com.acme.Other", "ALPHA", false, 0, false, false);
+        SandboxEnumValue alphaUnknown = new SandboxEnumValue("com.acme.Status", "ALPHA", false, -1, Set.of());
+        SandboxEnumValue zebraUnknown = new SandboxEnumValue("com.acme.Status", "ZEBRA", false, -1, Set.of());
+        SandboxEnumValue otherType = new SandboxEnumValue("com.acme.Other", "ALPHA", false, 0, Set.of());
 
         assertTrue(alphaUnknown.compareTo(zebraUnknown) < 0);
         assertFalse(alphaUnknown.equals(otherType));
@@ -852,7 +853,7 @@ public class SlotTrackingLanguageDriverTest {
         }
 
         try {
-            new SandboxEnumValue("com.acme.Status", "ALPHA", false, -2, false, false);
+            new SandboxEnumValue("com.acme.Status", "ALPHA", false, -2, Set.of());
             fail("Expected ordinal < -1 to throw IllegalArgumentException");
         } catch (IllegalArgumentException expected) {
             // Expected invalid ordinal failure
