@@ -219,8 +219,10 @@ An XML-only DTO cannot derive the getter type for a date from JSON text. Direct 
 bind aliases fail before a plan is created. Tests also reject DTO stringification in `bind`
 and retain ordinary field binding on a mapper-backed DTO with captured property types.
 The XML project fixture reads a LocalDate getter and an int field from Java source, checks
-JSON conversion for direct and bind-alias values, rejects incomplete, malformed, unknown
-or out-of-range input and invalidates stale DTO snapshots. The Java annotation fixture
+JSON conversion for direct and bind-alias values, rejects missing active reference bindings,
+explicit primitive nulls, malformed, unknown or out-of-range input and invalidates stale DTO snapshots.
+Stock bean comparisons cover all eight primitive defaults and conditional SQL. Source fixtures
+exclude application constructors, instance initialization and computed getters from that proof. The Java annotation fixture
 checks getter type and source capture. Engine tests reject unproven DTO bindings without
 blocking an independent scalar argument. The PostgreSQL renderer test checks a DATE literal
 for a JSON date string after mapper-backed DTO preparation.
@@ -230,7 +232,8 @@ large BigDecimal values. Float and Double retain their finite range checks. A nu
 binding, including an enum property with no captured constants. Primitive nulls, active null
 DTO bindings and non-null enum properties without constant metadata remain unsupported.
 Stock MyBatis comparisons cover bare and qualified reads of omitted declared references
-and absent properties. Generated null tests distinguish a direct constant from a DTO read
+and absent properties. Stock MyBatis reports a captured value even for a literal null.
+Generated null tests distinguish a direct constant from a DTO read
 even when the same name is rebound between placeholders.
 The binary binding tests exercise both Java byte array names (source and JVM descriptor),
 the unnamed array alias and explicit BLOB and VARBINARY nulls. The PostgreSQL differential
@@ -238,7 +241,7 @@ compares the resulting oid and bytea types with stock MyBatis. The caller parity
 compare the root and SQL branch against the stock parameter resolver and language driver
 for null and populated arrays, lists and collections, including an explicitly named byte array.
 A parameter declared as `Object` also rejects ambiguous `size` access but permits an explicit
-indexed key. A DTO property declared as `java.lang.Object` supports scalar values and applies
+indexed key. Both qualified and simple Object property names support scalar values and apply
 the same ambiguity check to structured JSON. The same rule applies to JSON objects in `Object` elements of lists and collections,
 in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain
 OGNL entry counts and indexed key access. A declared scalar element rejects structured input.

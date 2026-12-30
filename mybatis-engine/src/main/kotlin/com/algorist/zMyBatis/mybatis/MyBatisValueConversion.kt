@@ -81,6 +81,10 @@ internal object MyBatisValueConversion {
         JAVA_UTIL_COLLECTION to Collection::class.java,
     )
 
+    // A single-element JVM array supplies the correctly boxed zero for each primitive.
+    private val primitiveDefaults = SAFE_JAVA_TYPES.filterValues { it.isPrimitive }
+        .mapValues { (_, type) -> ReflectArray.get(ReflectArray.newInstance(type, 1), 0) }
+
     fun resolveParameterType(parameterTypes: List<JavaTypeIdentity>): MyBatisParameterType? {
         val resolved = mutableListOf<Class<*>>()
         for (typeIdentity in parameterTypes) {
@@ -154,12 +158,11 @@ internal object MyBatisValueConversion {
                 is RuntimeValueResult.Failed -> return result
             }
         }
-        // Only a captured reference declaration proves an omitted property can read as null.
         for ((name, type) in properties.types) {
             if (name in converted) continue
-            if (JavaParameterTypeContract.expectedType(type, InputKind.BOUND).nullability != InputNullability.NON_NULL) {
-                converted[name] = null
-            }
+            val default = primitiveDefaults[type.declarationName]
+            // Unproven primitive reads remain absent and fail only if the mapper uses them.
+            if (default == null || name in properties.defaultPrimitiveFields) converted[name] = default
         }
         return RuntimeValueResult.Ready(AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, converted))
     }
@@ -178,7 +181,7 @@ internal object MyBatisValueConversion {
         if (expected.shape == InputShape.OBJECT) {
             // Only an explicit java.lang.Object permits an untyped value. Application
             // beans and enums without captured constants cannot be inferred from JSON.
-            if (type.declarationName != Any::class.java.name) return unsupportedValue()
+            if (!isObjectType(type.declarationName)) return unsupportedValue()
             return RuntimeValueResult.Ready(toUntypedRuntimeValue(entry, tagNestedDtoObjects = true))
         }
         val input = when {
@@ -496,7 +499,7 @@ internal object MyBatisValueConversion {
         }
     }
 
-    private fun isObjectType(name: String): Boolean = name == "java.lang.Object" || name == "Object"
+    internal fun isObjectType(name: String): Boolean = name == "java.lang.Object" || name == "Object"
 
     private fun typedScalar(
         value: InputValue,

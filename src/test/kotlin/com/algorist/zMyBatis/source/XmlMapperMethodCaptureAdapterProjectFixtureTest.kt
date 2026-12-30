@@ -550,6 +550,18 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
     }
 
+    fun testPrimitiveDefaultsRequirePlainFieldsWithoutApplicationInitialization() {
+        fun defaults(name: String, body: String) = declaredDtoProperties(
+            myFixture.addClass("package fixture; public class $name { public int id; $body }"),
+        ).defaultPrimitiveFields
+
+        assertEquals(setOf("id"), defaults("Plain", "static int count = 1;"))
+        assertTrue(defaults("Constructed", "public Constructed() { id = 7; }").isEmpty())
+        assertTrue(defaults("Initialized", "{ id = 7; }").isEmpty())
+        assertTrue(defaults("Sibling", "int other = (id = 7);").isEmpty())
+        assertTrue(defaults("Computed", "public int getId() { return 7; }").isEmpty())
+    }
+
     fun testDtoPropertyTypeSurvivesJsonAndBindAliasWithSourceFreshness() {
         val dto = myFixture.addFileToProject(
             "fixture/Query.java",
@@ -559,6 +571,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
                 private java.time.LocalDate day;
                 public java.time.LocalDate getDay() { return day; }
                 public int id;
+                public boolean enabled;
             }
             """.trimIndent(),
         )
@@ -573,6 +586,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
                 <select id="find" parameterType="fixture.Query">
                     <bind name="alias" value="day"/>
                     SELECT #{day}, #{alias}, #{id}
+                    <if test="!enabled and _parameter.id == 0">WHERE active = 0</if>
                 </select>
             </mapper>
         """.trimIndent()
@@ -597,6 +611,11 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
             listOf(day, day, InputValue.IntegerValue(java.math.BigInteger.valueOf(7))),
             result.execution.orderedBindings.map { it.value },
         )
+        assertFalse(result.execution.sqlWithPlaceholders.contains("WHERE active = 0"))
+        val omitted = prepare("""{"day":"2026-01-01"}""") as PreparationResult.Success
+        assertTrue(omitted.execution.sqlWithPlaceholders.contains("WHERE active = 0"))
+        assertEquals(InputValue.IntegerValue(java.math.BigInteger.ZERO), omitted.execution.orderedBindings.last().value)
+        assertTrue(prepare("""{"day":"2026-01-01","id":null}""") is PreparationResult.Failed)
         assertTrue(prepare("""{"day":"invalid","id":7}""") is PreparationResult.Failed)
         assertTrue(prepare("""{"id":7}""") is PreparationResult.Failed)
         assertTrue(prepare("""{"day":"2026-01-01","id":7,"other":"unknown"}""") is PreparationResult.Failed)

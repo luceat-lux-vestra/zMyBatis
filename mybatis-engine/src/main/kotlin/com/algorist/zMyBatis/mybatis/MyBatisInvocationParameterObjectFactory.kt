@@ -133,7 +133,8 @@ internal object MyBatisInvocationParameterObjectFactory {
         val untyped = linkedSetOf<InputRequirementId>()
         for (parameter in parameters) {
             val requirement = requirementsByIndex.getValue(parameter.index)
-            if (requirement.expectedType.shape != InputShape.OBJECT || parameter.typeIdentity.value == "java.lang.Object") continue
+            if (requirement.expectedType.shape != InputShape.OBJECT) continue
+            if (MyBatisValueConversion.isObjectType(parameter.typeIdentity.declarationName)) continue
             beans += requirement.id
             if (parameter.dtoProperties == null) untyped += requirement.id
         }

@@ -190,7 +190,10 @@ SHA-256 `fingerprint`.
      with ambiguous Map operations refused. A null reference can be tested in dynamic SQL
      without resolving an enum constant. Non-null enum fields require constant metadata
      that DTO capture does not supply. Omitted declared references are present as null for
-     conditions. Reading an absent property fails preparation, including through a bare
+     conditions. An omitted primitive field takes its JVM default only when the captured
+     class has no explicit constructor, instance initializer or instance field initializer
+     and no getter overrides the field. Explicit primitive nulls remain invalid.
+     Reading an absent or unproven property fails preparation, including through a bare
      name or the XML-only root. Active null DTO bindings remain unsupported. A direct
      binding of a literal `null` declared by `<bind>` has independent per-slot evidence.
      Other generated bindings require type evidence for every possible DTO input.

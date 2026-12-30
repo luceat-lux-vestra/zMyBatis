@@ -218,6 +218,31 @@ class P2CallerAuthorityParityTest {
         return XmlMapperPreparationEngine.prepare(request(source, contract, env))
     }
 
+    @Test
+    fun omittedPrimitiveFieldsMatchStockBeanValuesAndConditionalSql() {
+        val bean = OracleParameterMapper.PrimitiveFields()
+        val fields = bean.javaClass.fields.associate { it.name to JavaTypeIdentity(it.type.name) }
+        val dto = parameter(0, "criteria", bean.javaClass.name, null).copy(
+            dtoProperties = JavaDtoProperties(fields, fields.keys),
+        )
+        val sql = """SELECT 1 <if test="!enabled and count == 0">WHERE total = #{total}</if>"""
+        val stock = XMLLanguageDriver().createSqlSource(Configuration(), "<script>$sql</script>", bean.javaClass)
+        val source = xmlSource("""<select id="find">$sql</select>""", listOf(dto))
+        val empty = InputValue.ObjectValue(emptyMap())
+        val envelope = payload(source, mapOf(0 to empty)).parameterObject as Map.Entry<*, *>
+        val actual = envelope.value as Map<*, *>
+        val stockProperties = org.apache.ibatis.reflection.SystemMetaObject.forObject(bean)
+        for (name in fields.keys) {
+            assertEquals(name, stockProperties.getValue(name), actual[name])
+        }
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val env = environment(contract, listOf(contract.requirements.single().id to empty))
+        val prepared = xmlSuccess(request(source, contract, env))
+        assertEquals(normalizeSql(stock.getBoundSql(bean).sql), normalizeSql(prepared.sqlWithPlaceholders))
+        assertEquals(integer(0), prepared.orderedBindings.single().value)
+        assertTrue(prepareDtoSql("int", null, "SELECT #{field}") is PreparationResult.Failed)
+    }
+
     private class NullableField(val field: String? = null)
 
     @Test
@@ -245,6 +270,10 @@ class P2CallerAuthorityParityTest {
         val dependent = """<bind name="n" value="field"/>"""
         val sql = "SELECT #{n,jdbcType=VARCHAR}"
         val type = String::class.java.name
+        val stock = XMLLanguageDriver().createSqlSource(Configuration(), "<script>$constant$sql</script>", NullableField::class.java)
+        val mapping = stock.getBoundSql(NullableField()).parameterMappings.single()
+        assertTrue(mapping.hasValue())
+        assertEquals(null, mapping.value)
         val result = prepareDtoSql(type, "null", constant + sql) as PreparationResult.Success
         val binding = result.execution.orderedBindings.single()
         assertEquals(InputValue.NullValue, binding.value)
@@ -291,14 +320,16 @@ class P2CallerAuthorityParityTest {
 
     @Test
     fun declaredObjectPropertyPreservesScalarAndIndexedValuesButRejectsAmbiguousMapAccess() {
-        val type = Any::class.java.name
-        val scalar = prepareDtoProperty(type, "42") as PreparationResult.Success
-        assertEquals(integer(42), scalar.execution.orderedBindings.single().value)
         val json = """{"size":7}"""
-        val indexed = prepareDtoSql(type, json, """SELECT 1 <if test="field['size'] == 7">WHERE active = 1</if>""")
-        assertTrue((indexed as PreparationResult.Success).execution.sqlWithPlaceholders.contains("WHERE active = 1"))
-        val ambiguous = prepareDtoSql(type, json, """SELECT 1 <if test="field.size > 0">WHERE active = 1</if>""")
-        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (ambiguous as PreparationResult.Failed).failure.kind)
+        for (type in listOf(Any::class.java.name, Any::class.java.simpleName)) {
+            val scalar = prepareDtoProperty(type, "42") as PreparationResult.Success
+            assertEquals(integer(42), scalar.execution.orderedBindings.single().value)
+            val indexed = prepareDtoSql(type, json, """SELECT 1 <if test="field['size'] == 7">WHERE active = 1</if>""")
+            assertTrue((indexed as PreparationResult.Success).execution.sqlWithPlaceholders.contains("WHERE active = 1"))
+            val ambiguous = prepareDtoSql(type, json, """SELECT 1 <if test="field.size > 0">WHERE active = 1</if>""")
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (ambiguous as PreparationResult.Failed).failure.kind)
+        }
+        assertTrue(prepareDtoProperty("fixture.Object", "42") is PreparationResult.Failed)
         assertTrue(prepareDtoProperty("fixture.Nested", json, "field.size") is PreparationResult.Failed)
     }
 
