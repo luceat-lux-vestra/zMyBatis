@@ -1,6 +1,7 @@
 package com.algorist.zMyBatis.execution
 
 import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
+import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.ResolvedExecutionTarget
 import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.execution.TargetResolutionFailure
@@ -123,7 +124,7 @@ internal fun classifyDatabaseToolsSqlDialect(dbms: Dbms?): SqlDialect = when (db
 /** Derive both semantics from one metadata read, even when the datasource changes during resolution. */
 internal fun resolveDatabaseToolsTarget(
     descriptor: ExecutionTargetDescriptor,
-    fractionalSecondsLookup: () -> Boolean = { false },
+    bindingModesLookup: (Dbms) -> JdbcBindingModes = { JdbcBindingModes() },
     dbmsLookup: () -> Dbms?,
 ): ResolvedExecutionTarget {
     val dbms = readDataSourceMetadata(dbmsLookup)
@@ -131,14 +132,81 @@ internal fun resolveDatabaseToolsTarget(
         descriptor = descriptor,
         effectiveDatabaseId = classifyDatabaseToolsDatabaseId(dbms),
         sqlDialect = classifyDatabaseToolsSqlDialect(dbms),
-        mysqlFractionalSeconds = dbms == Dbms.MYSQL && readDataSourceMetadata(fractionalSecondsLookup) == true,
+        bindingModes = when (dbms) {
+            Dbms.MYSQL, Dbms.POSTGRES, Dbms.MSSQL, Dbms.AZURE, Dbms.MSSQL_LOCALDB ->
+                readDataSourceMetadata { bindingModesLookup(dbms) } ?: JdbcBindingModes()
+            else -> JdbcBindingModes()
+        },
     )
 }
 
-private fun mysqlFractionalSecondsSupported(dataSource: DbDataSource): Boolean {
-    val local = DbImplUtil.getMaybeLocalDataSource(dataSource) ?: return false
-    return mysqlFractionalSecondsSupported(
-        local.driverClass, local.exactDriverVersion, local.version, local.url, local.connectionProperties,
+private fun driverBindingModes(dbms: Dbms, dataSource: DbDataSource): JdbcBindingModes {
+    val local = DbImplUtil.getMaybeLocalDataSource(dataSource) ?: return JdbcBindingModes()
+    return driverBindingModes(
+        dbms, local.driverClass, local.exactDriverVersion, local.version, local.url, local.connectionProperties,
+    )
+}
+
+private val postgresUrl = Regex("""jdbc:postgresql://[A-Za-z0-9._-]+(?::[0-9]+)?/[A-Za-z0-9._-]+""")
+private val sqlServerUrl = Regex("""jdbc:sqlserver://[A-Za-z0-9._-]+(?::[0-9]+)?""")
+
+// Inspect plain single-host settings only. Keep no URLs, property values or credentials
+// in the plan. Every occurrence must agree, irrespective of URL/property precedence.
+internal fun driverBindingModes(
+    dbms: Dbms,
+    driverClass: String?,
+    driverVersion: Version,
+    serverVersion: Version,
+    url: String?,
+    properties: Properties,
+): JdbcBindingModes {
+    val unknown = JdbcBindingModes()
+    if (url == null || properties.any { it.key !is String || it.value !is String }) return unknown
+    return when (dbms) {
+        Dbms.MYSQL -> JdbcBindingModes(
+            mysqlFractionalSeconds = mysqlFractionalSecondsSupported(driverClass, driverVersion, serverVersion, url, properties),
+        )
+        Dbms.POSTGRES -> {
+            if (driverClass != "org.postgresql.Driver" || driverVersion[0] != 42 || driverVersion[1] != 7 ||
+                !postgresUrl.matches(url.substringBefore('?'))
+            ) return unknown
+            val settings = driverSettings(url.substringAfter('?', ""), '&', properties) ?: return unknown
+            JdbcBindingModes(postgresBinaryFloat4 = settings.all { (key, value) -> allowsBinaryFloat(key, value) })
+        }
+        Dbms.MSSQL, Dbms.AZURE, Dbms.MSSQL_LOCALDB -> {
+            if (driverClass != "com.microsoft.sqlserver.jdbc.SQLServerDriver" ||
+                driverVersion[0] != 13 || driverVersion[1] != 2 || serverVersion[0] < 10 || serverVersion == Version.INFINITY ||
+                !sqlServerUrl.matches(url.substringBefore(';'))
+            ) return unknown
+            val settings = driverSettings(url.substringAfter(';', ""), ';', properties) ?: return unknown
+            sqlServerModes(settings)
+        }
+        else -> unknown
+    }
+}
+
+private fun driverSettings(options: String, separator: Char, properties: Properties): List<Pair<String, String>>? {
+    val entries = options.split(separator).filter(String::isNotEmpty)
+    if (entries.any { !plainDriverOption.matches(it) }) return null
+    val keys = properties.stringPropertyNames()
+    if (keys.any { it != it.trim() }) return null
+    return entries.map { it.substringBefore('=') to it.substringAfter('=') } +
+        keys.map { it to properties.getProperty(it) }
+}
+
+private fun allowsBinaryFloat(key: String, value: String): Boolean = when (key.lowercase()) {
+    "binarytransfer" -> value.equals("true", ignoreCase = true)
+    "binarytransferdisable", "service" -> false
+    "preferquerymode" -> value == "extended"
+    else -> true
+}
+
+private fun sqlServerModes(settings: List<Pair<String, String>>): JdbcBindingModes {
+    val time = settings.filter { it.first.equals("sendTimeAsDatetime", ignoreCase = true) }
+    val timestamp = settings.filter { it.first.equals("datetimeParameterType", ignoreCase = true) }
+    return JdbcBindingModes(
+        mssqlTime = time.isNotEmpty() && time.all { it.second.equals("false", ignoreCase = true) },
+        mssqlDateTime2 = timestamp.all { it.second.equals("datetime2", ignoreCase = true) },
     )
 }
 
@@ -163,10 +231,10 @@ internal fun mysqlFractionalSecondsSupported(
 }
 
 private val plainMysqlUrl = Regex("""jdbc:mysql://[A-Za-z0-9._-]+(?::[0-9]+)?(?:/[A-Za-z0-9._-]*)?""")
-private val plainMysqlOption = Regex("""[A-Za-z0-9._-]+=[A-Za-z0-9._-]*""")
+private val plainDriverOption = Regex("""[A-Za-z0-9._-]+=[A-Za-z0-9._-]*""")
 
 private fun mysqlOptionSupported(option: String): Boolean =
-    plainMysqlOption.matches(option) && mysqlSettingSupported(option.substringBefore('='), option.substringAfter('='))
+    plainDriverOption.matches(option) && mysqlSettingSupported(option.substringBefore('='), option.substringAfter('='))
 
 private fun mysqlSettingSupported(key: String, value: String): Boolean = when (key.lowercase()) {
     "sendfractionalseconds", "sendfractionalsecondsfortime" -> value.equals("true", ignoreCase = true)
@@ -242,7 +310,7 @@ internal class DatabaseToolsTargetResolver(
             is ExactTargetSelectionResult.Success -> DatabaseToolsTargetResolution.Success(
                 resolvedTarget = resolveDatabaseToolsTarget(
                     selected.resolvedTarget.descriptor,
-                    fractionalSecondsLookup = { mysqlFractionalSecondsSupported(selected.dataSource) },
+                    bindingModesLookup = { driverBindingModes(it, selected.dataSource) },
                     dbmsLookup = { selected.dataSource.dbms },
                 ),
                 dataSource = selected.dataSource,

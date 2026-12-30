@@ -329,6 +329,21 @@ to the microsecond. Materialization rejects finer values with `BINDING_VALUE_UNS
 dispatch because PostgreSQL would round them. This also applies to supported MySQL time and
 datetime literals. SQL Server permits 100-nanosecond steps.
 
+Each plan freezes the verified JDBC binding modes and includes them in its fingerprint.
+Delivery checks them again. PostgreSQL non-null Float uses real only with pgjdbc 42.7
+and verified binary float4 transfer. Text transfer can select double precision even with
+a REAL hint. A disabled or unknown transfer mode blocks this binding.
+PostgreSQL and Oracle reject national text setters. The former lacks setNString and an
+ordinary Oracle VARCHAR2 literal can lose national characters during conversion.
+For MySQL and MariaDB, the outer CAST AS CHAR on decoded hex text applies the connection
+character set and collation.
+
+SQL Server 2008 or newer with Microsoft JDBC 13.2 requires sendTimeAsDatetime=false for
+LocalTime and datetimeParameterType=datetime2 (including its default) for LocalDateTime.
+The corresponding TIME and TIMESTAMP nulls require the same evidence. Ambiguous settings
+and unverified driver or server versions block these declarations. Non-null legacy
+java.sql.Time and java.sql.Timestamp remain unsupported.
+
 Fractional MySQL TIME and DATETIME values require a MySQL datasource with Connector/J 8
 or 9, server version 5.6.4 or newer and verified fractional-second settings. A plain
 single-host URL and the merged driver properties must leave sendFractionalSeconds and
@@ -366,9 +381,9 @@ rejects UUID objects while accepting caller-supplied strings.
 
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
-| **String / Char / Enum** | `CAST(E'...' AS varchar)` (reject NUL / unpaired UTF-16) | Mode-safe string literal (escaped `'`/`\` or safe concat/hex) | `'...'` (`''` escape, `CHR(...)` for control chars) | `NStringTypeHandler` only, `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |
-| **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (`(v)` when `< 0`) | `v` (`(v)` when `< 0`) | `CAST(v AS smallint/bigint)` or `(v)`. `BigInteger` requires exactly 38 digits | `v` (`(v)` when `< 0`) | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
-| **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)` | Finite numbers only. Refuse `Float` if its decimal text parses to a different double than the widened binary value | `BigDecimal` within `NUMBER` bounds only. Float and Double require driver settings absent from the plan. | `CAST(v AS float)` for widened `Float` and `Double`. `BigDecimal` requires computed precision 38 so both driver modes agree on `decimal(38,s)` | `v` (`(v)` when `< 0`) | `Float` widened to `Double` and `Double`: `v` (`(v)` when `< 0`); `BigDecimal`: typed refusal (fail closed: SQLite has no lossless exact decimal literal class and rounds fractional literals to IEEE-754 `REAL`) |
+| **String / Char / Enum** | `CAST(E'...' AS varchar)`. Reject NUL, unpaired UTF-16 and national setters | Quoted text or `CAST(CONVERT(X'...' USING utf8mb4) AS CHAR)` | `CAST(... AS VARCHAR2(4000))`. Reject national setters | `NStringTypeHandler` only, `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |
+| **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (parenthesize negatives), `BigInteger` uses `DECIMAL(p, 0)` | `v` (`(v)` when `< 0`) | `CAST(v AS smallint/bigint)` or `(v)`. `BigInteger` requires exactly 38 digits | Cast to `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` or `NUMERIC(p, 0)` | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
+| **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)`. `Float` requires binary float4 | Finite numbers only. Refuse `Float` if its decimal text parses to a different double than the widened binary value | `BigDecimal` within `NUMBER` bounds only. Float and Double require driver settings absent from the plan. | `CAST(v AS float)` for widened `Float` and `Double`. `BigDecimal` requires computed precision 38 so both driver modes agree on `decimal(38,s)` | Cast to `REAL`, `DOUBLE PRECISION` or `NUMERIC(p, s)` | `Float` widened to `Double` and `Double`: `v` (`(v)` when `< 0`); `BigDecimal`: typed refusal (fail closed: SQLite has no lossless exact decimal literal class and rounds fractional literals to IEEE-754 `REAL`) |
 | **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE` / `FALSE` | `1` / `0` |
 | **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | `0xhex` | `X'hex'` | `X'hex'` |
 | **LocalDate** | `DATE 'YYYY-MM-DD'` with year of era and optional ` BC` (4714-11-24 BC through 5874897-12-31 AD) | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults to `DateClass.INTEGER` milliseconds) |

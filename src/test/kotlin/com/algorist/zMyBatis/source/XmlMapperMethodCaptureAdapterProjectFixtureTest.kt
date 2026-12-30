@@ -551,6 +551,24 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
     }
 
+    fun testDtoFieldsAndGettersRespectMyBatisPropertyNames() {
+        val type = myFixture.addClass(
+            """
+            package fixture;
+            public class FilteredProperties {
+                public int id;
+                public long serialVersionUID;
+                public int ${'$'}internal;
+                public long getSerialVersionUID() { return 1L; }
+                public int get${'$'}hidden() { return 1; }
+            }
+            """.trimIndent(),
+        )
+        val properties = declaredDtoProperties(type)
+        assertEquals(setOf("id"), properties.types.keys)
+        assertEquals(setOf("id"), properties.defaultPrimitiveFields)
+    }
+
     fun testStaticGetterBlocksBothFieldAndPrimitiveDefault() {
         val type = myFixture.addClass("package fixture; public class StaticGetter { public int id; public static int getId() { return 7; } }")
         val properties = declaredDtoProperties(type)

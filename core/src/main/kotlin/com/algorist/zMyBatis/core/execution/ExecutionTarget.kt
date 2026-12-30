@@ -50,6 +50,14 @@ data class SourceTargetAssociation(
     val targetId: ExecutionTargetId,
 )
 
+/** Driver behavior established at target resolution. Unknown capabilities stay disabled. */
+data class JdbcBindingModes(
+    val mysqlFractionalSeconds: Boolean = false,
+    val postgresBinaryFloat4: Boolean = false,
+    val mssqlTime: Boolean = false,
+    val mssqlDateTime2: Boolean = false,
+)
+
 /**
  * Exact live target authority produced only after re-resolving a persisted descriptor.
  *
@@ -61,7 +69,7 @@ data class ResolvedExecutionTarget(
     val descriptor: ExecutionTargetDescriptor,
     val effectiveDatabaseId: MyBatisDatabaseId? = null,
     val sqlDialect: SqlDialect = SqlDialect.fromConventionalDatabaseId(effectiveDatabaseId),
-    val mysqlFractionalSeconds: Boolean = false,
+    val bindingModes: JdbcBindingModes = JdbcBindingModes(),
 ) {
     val targetId: ExecutionTargetId
         get() = descriptor.targetId

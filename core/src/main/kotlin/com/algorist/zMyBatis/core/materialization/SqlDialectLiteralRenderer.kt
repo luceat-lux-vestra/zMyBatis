@@ -1,5 +1,6 @@
 package com.algorist.zMyBatis.core.materialization
 
+import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.preparation.PreparedBinding
@@ -98,7 +99,7 @@ internal object SqlDialectLiteralRenderer {
         dialect: SqlDialect,
         binding: PreparedBinding,
         mysqlLimit: Boolean = false,
-        mysqlFractionalSeconds: Boolean = false,
+        bindingModes: JdbcBindingModes = JdbcBindingModes(),
     ): RenderResult {
         val metadata = binding.metadata
         if (metadata.parameterMode != "IN" || metadata.numericScale != null) {
@@ -109,9 +110,19 @@ internal object SqlDialectLiteralRenderer {
             ?: return RenderResult.MetadataUnsupported
 
         if (mysqlLimit) return SqlNumericLiteralRenderer.renderMysqlLimit(semanticType, binding)
+        // Microsoft JDBC changes parameter declarations for both setObject and setNull.
+        if (dialect == SqlDialect.MSSQL) {
+            if (semanticType == SqlLiteralSemanticType.LOCAL_TIME && !bindingModes.mssqlTime) return RenderResult.ValueUnsupported
+            if (semanticType == SqlLiteralSemanticType.LOCAL_DATE_TIME && !bindingModes.mssqlDateTime2) return RenderResult.ValueUnsupported
+        }
         if (binding.value == InputValue.NullValue) {
             return renderNull(dialect, semanticType, metadata.jdbcTypeIdentity ?: metadata.effectiveJdbcTypeIdentity)
         }
+
+        // pgjdbc setFloat sends float8 in text mode even for an explicit REAL hint.
+        if (dialect == SqlDialect.POSTGRESQL && semanticType == SqlLiteralSemanticType.FLOAT &&
+            !bindingModes.postgresBinaryFloat4
+        ) return RenderResult.ValueUnsupported
 
         // SQL Server setTime and setTimestamp depend on sendTimeAsDatetime and datetimeParameterType.
         val restrictLegacySetters = when (dialect) {
@@ -122,7 +133,7 @@ internal object SqlDialectLiteralRenderer {
         if (restrictLegacySetters && SqlSemanticTypeResolver.usesLegacyLocalSetter(semanticType, metadata)) {
             return RenderResult.ValueUnsupported
         }
-        return renderNonNull(dialect, semanticType, binding, mysqlFractionalSeconds)
+        return renderNonNull(dialect, semanticType, binding, bindingModes.mysqlFractionalSeconds)
     }
 
     private fun renderNonNull(
@@ -161,6 +172,17 @@ internal object SqlDialectLiteralRenderer {
         value: String,
     ): RenderResult {
         if (binding.metadata.typeHandlerIdentity == SqlSemanticTypeResolver.CHAR_HANDLER && value.length != 1) {
+            return RenderResult.ValueUnsupported
+        }
+        // pgjdbc has no setNString. An Oracle database character set need not
+        // represent national text. UnknownTypeHandler may select the national
+        // setter at runtime for a String with an explicit national JDBC type.
+        val metadata = binding.metadata
+        val national = metadata.typeHandlerIdentity == SqlSemanticTypeResolver.NSTRING_HANDLER ||
+            (metadata.typeHandlerIdentity == SqlSemanticTypeResolver.UNKNOWN_HANDLER &&
+                (metadata.jdbcTypeIdentity == SqlSemanticTypeResolver.JDBC_NCHAR ||
+                    metadata.jdbcTypeIdentity == SqlSemanticTypeResolver.JDBC_NVARCHAR))
+        if (national && (dialect == SqlDialect.POSTGRESQL || dialect == SqlDialect.ORACLE)) {
             return RenderResult.ValueUnsupported
         }
         if (!isWellFormedUtf16(value)) {
@@ -208,7 +230,9 @@ internal object SqlDialectLiteralRenderer {
             return RenderResult.Ready(singleQuoted(value))
         }
         val hex = bytesToHex(value.toByteArray(StandardCharsets.UTF_8))
-        return RenderResult.Ready("CONVERT(X'$hex' USING utf8mb4)")
+        // Decode the bytes first, then restore character_set_connection and
+        // collation_connection instead of retaining utf8mb4's default collation.
+        return RenderResult.Ready("CAST(CONVERT(X'$hex' USING utf8mb4) AS CHAR)")
     }
 
     private fun renderOracleString(value: String): RenderResult {

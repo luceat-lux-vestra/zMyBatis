@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.execution
 import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
+import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.execution.StableDataSourceId
 import com.algorist.zMyBatis.core.execution.TargetResolutionFailureKind
@@ -100,13 +101,48 @@ class DatabaseToolsTargetResolverTest {
     }
 
     @Test
+    fun postgresFloatRequiresKnownBinaryTransfer() {
+        fun modes(options: String = "", props: Properties = Properties()) = driverBindingModes(
+            Dbms.POSTGRES, "org.postgresql.Driver", Version.of(42, 7, 15), Version.of(18, 7),
+            "jdbc:postgresql://localhost/db$options", props,
+        )
+        assertTrue(modes().postgresBinaryFloat4)
+        for (option in listOf("?binaryTransfer=false", "?preferQueryMode=simple", "?binaryTransferDisable=float4", "?service=other", "?binaryTransfer%44isable=700")) {
+            assertFalse(modes(option).postgresBinaryFloat4)
+        }
+        val props = Properties().apply { setProperty("binaryTransferDisable", "700") }
+        assertFalse(modes("?binaryTransfer=true", props).postgresBinaryFloat4)
+    }
+
+    @Test
+    fun sqlServerModesRequireIndependentVerifiedParameterTypes() {
+        fun modes(options: String = "", props: Properties = Properties(), version: Version = Version.of(16, 0)) =
+            driverBindingModes(
+                Dbms.MSSQL, "com.microsoft.sqlserver.jdbc.SQLServerDriver", Version.of(13, 2), version,
+                "jdbc:sqlserver://localhost:1433$options", props,
+            )
+        assertEquals(JdbcBindingModes(mssqlDateTime2 = true), modes())
+        val both = ";sendTimeAsDatetime=false;datetimeParameterType=datetime2;"
+        assertEquals(JdbcBindingModes(mssqlTime = true, mssqlDateTime2 = true), modes(both))
+        assertEquals(JdbcBindingModes(), modes(both, version = Version.ZERO))
+        assertEquals(JdbcBindingModes(), modes(";datetimeParameterType=datetime"))
+        assertEquals(JdbcBindingModes(), modes(";datetimeParameterType=datetimeoffset"))
+        val props = Properties().apply {
+            setProperty("sendTimeAsDatetime", "true")
+            setProperty("datetimeParameterType", "datetime")
+        }
+        assertEquals(JdbcBindingModes(), modes(both, props))
+        assertEquals(JdbcBindingModes(), modes(";sendTimeAsDatetime={false}"))
+    }
+
+    @Test
     fun fractionalMetadataFailuresPreserveTargetAndControlFlow() {
         val descriptor = descriptor(DATA_SOURCE_ID, SCHEMA)
-        assertTrue(resolveDatabaseToolsTarget(descriptor, { true }) { Dbms.MYSQL }.mysqlFractionalSeconds)
+        assertTrue(resolveDatabaseToolsTarget(descriptor, { JdbcBindingModes(mysqlFractionalSeconds = true) }) { Dbms.MYSQL }.bindingModes.mysqlFractionalSeconds)
         val unknown = resolveDatabaseToolsTarget(descriptor, { error("metadata unavailable") }) { Dbms.MYSQL }
         assertEquals(SqlDialect.MYSQL, unknown.sqlDialect)
-        assertFalse(unknown.mysqlFractionalSeconds)
-        assertFalse(resolveDatabaseToolsTarget(descriptor, { throw AssertionError() }) { Dbms.MARIA }.mysqlFractionalSeconds)
+        assertFalse(unknown.bindingModes.mysqlFractionalSeconds)
+        assertFalse(resolveDatabaseToolsTarget(descriptor, { throw AssertionError() }) { Dbms.MARIA }.bindingModes.mysqlFractionalSeconds)
         assertThrows(CancellationException::class.java) {
             resolveDatabaseToolsTarget(descriptor, { throw CancellationException() }) { Dbms.MYSQL }
         }

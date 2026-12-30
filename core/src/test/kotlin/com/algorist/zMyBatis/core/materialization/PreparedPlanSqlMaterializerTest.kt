@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.core.materialization
 import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
+import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlan
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
@@ -200,6 +201,7 @@ class PreparedPlanSqlMaterializerTest {
                 ),
                 typedNull(13, JDBC_VARCHAR),
             ),
+            modes = JdbcBindingModes(postgresBinaryFloat4 = true),
         )
 
         val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
@@ -253,7 +255,7 @@ class PreparedPlanSqlMaterializerTest {
         )
         val artifact = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan(sql = "SELECT ?, ?, ?, ?, ?, ?, ?, ?", bindings = bindings),
+                plan(sql = "SELECT ?, ?, ?, ?, ?, ?, ?, ?", bindings = bindings, modes = JdbcBindingModes(postgresBinaryFloat4 = true)),
                 acceptAllValidator,
             ),
         )
@@ -320,7 +322,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
         assertEquals(
-            "SELECT CONVERT(X'615c62' USING utf8mb4), TRUE, '$uuid', X'0a', 'A', NULL",
+            "SELECT CAST(CONVERT(X'615c62' USING utf8mb4) AS CHAR), TRUE, '$uuid', X'0a', 'A', NULL",
             mysql.executionSql,
         )
 
@@ -817,6 +819,31 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun nationalSettersAndSessionCollationsHaveDistinctTextContracts() {
+        val value = nationalText(0, "한글")
+        for (dialect in listOf(SqlDialect.POSTGRESQL, SqlDialect.ORACLE)) {
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(dialect, value))
+        }
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(CONVERT(X'610062' USING utf8mb4) AS CHAR)"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, varchar(0, "a\u0000b")),
+        )
+    }
+
+    private val verifiedMssql = JdbcBindingModes(mssqlTime = true, mssqlDateTime2 = true)
+
+    @Test
+    fun unknownDriverModesRefuseUnprovenTypes() {
+        val number = binding(0, InputValue.DecimalValue(BigDecimal.ONE), JAVA_FLOAT, null, HANDLER_FLOAT)
+        val time = binding(0, InputValue.TimeValue(LocalTime.NOON), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME)
+        val timestamp = binding(0, InputValue.DateTimeValue(LocalDate.of(2026, 1, 1).atStartOfDay()), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME)
+        assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, number))
+        for (parameter in listOf(time, timestamp, typedNull(0, JDBC_TIMESTAMP))) {
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, parameter))
+        }
+    }
+
+    @Test
     fun mssqlRejectsConnectionDependentTimeAndTimestampSetters() {
         val date = LocalDate.of(2026, 1, 1)
         val time = LocalTime.of(12, 34, 56)
@@ -832,7 +859,7 @@ class PreparedPlanSqlMaterializerTest {
         }
         val sqlDate = binding(0, InputValue.DateValue(date), java.sql.Date::class.java.name, "DATE", "org.apache.ibatis.type.SqlDateTypeHandler")
         assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready("CAST('2026-01-01' AS date)"), SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, sqlDate))
-        assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS datetime2)"), SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, typedNull(0, JDBC_TIMESTAMP)))
+        assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS datetime2)"), SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, typedNull(0, JDBC_TIMESTAMP), bindingModes = verifiedMssql))
     }
 
     @Test
@@ -1231,7 +1258,7 @@ class PreparedPlanSqlMaterializerTest {
         val maxDateTime = binding(0, InputValue.DateTimeValue(LocalDateTime.of(9999, 12, 31, 23, 59, 59)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME)
         assertEquals(
             "SELECT CAST('9999-12-31T23:59:59' AS datetime2)",
-            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(maxDateTime), DB_MSSQL, SqlDialect.MSSQL), acceptAllValidator)).executionSql,
+            ready(NativeExecutionPlanMaterializer.materialize(plan(SQL_SELECT_ONE_Q, listOf(maxDateTime), DB_MSSQL, SqlDialect.MSSQL, modes = verifiedMssql), acceptAllValidator)).executionSql,
         )
 
         val maxInstant = binding(0, InputValue.InstantValue(Instant.parse("9999-12-31T23:59:59Z")), JAVA_INSTANT, null, HANDLER_INSTANT)
@@ -1513,7 +1540,7 @@ class PreparedPlanSqlMaterializerTest {
         )
         val readySql = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan(SQL_SELECT_THREE_Q, exactScale7, DB_MSSQL, SqlDialect.MSSQL),
+                plan(SQL_SELECT_THREE_Q, exactScale7, DB_MSSQL, SqlDialect.MSSQL, modes = verifiedMssql),
                 acceptAllValidator,
             ),
         ).executionSql
@@ -1531,7 +1558,7 @@ class PreparedPlanSqlMaterializerTest {
         excessPrecision.forEach { bad ->
             assertFailure(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan(SQL_SELECT_ONE_Q, listOf(bad), DB_MSSQL, SqlDialect.MSSQL),
+                    plan(SQL_SELECT_ONE_Q, listOf(bad), DB_MSSQL, SqlDialect.MSSQL, modes = verifiedMssql),
                     acceptAllValidator,
                 ),
                 PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
@@ -1801,6 +1828,7 @@ class PreparedPlanSqlMaterializerTest {
         sqlDialect: SqlDialect = SqlDialect.fromConventionalDatabaseId(databaseId?.let(::MyBatisDatabaseId)),
         bindMarkerOffsets: List<Int>? = defaultOffsetsFor(sql, bindings.size),
         mysqlFractionalSeconds: Boolean = false,
+        modes: JdbcBindingModes = JdbcBindingModes(mysqlFractionalSeconds = mysqlFractionalSeconds),
     ): PreparedExecutionPlan {
         val file = SourceFileId("vfs:/Mapper.xml")
         val prepared = PreparedExecution(
@@ -1828,7 +1856,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
             effectiveDatabaseId = databaseId?.let(::MyBatisDatabaseId),
             sqlDialect = sqlDialect,
-            mysqlFractionalSeconds = mysqlFractionalSeconds,
+            bindingModes = modes,
         )
         return when (val result = PreparedExecutionPlanner.freeze(prepared, target)) {
             is PreparedExecutionPlanResult.Ready -> result.plan

@@ -40,10 +40,14 @@ internal fun PsiClass.isDirectSourceDto(): Boolean =
     JavaAnnotationSourceCaptureAdapter.isEditableJavaSource(this) && !isInterface && !isRecord && !isEnum &&
         !hasTypeParameters() && extendsListTypes.isEmpty() && implementsListTypes.isEmpty()
 
+// org.apache.ibatis.reflection.Reflector.isValidPropertyName
+private fun isMapperProperty(name: String): Boolean =
+    !name.startsWith('$') && name != "serialVersionUID" && name != "class"
+
 internal fun declaredDtoProperties(type: PsiClass): JavaDtoProperties {
     val types = linkedMapOf<String, JavaTypeIdentity>()
     for (field in type.fields) {
-        if (field.hasModifierProperty(PsiModifier.STATIC)) continue
+        if (field.hasModifierProperty(PsiModifier.STATIC) || !isMapperProperty(field.name)) continue
         types[field.name] = field.type.mapperParameterTypeIdentity() ?: continue
     }
     // Stock MyBatis includes static getters. Never infer a field type or a
@@ -51,7 +55,7 @@ internal fun declaredDtoProperties(type: PsiClass): JavaDtoProperties {
     val getters = mutableMapOf<String, MutableList<PsiMethod>>()
     for (method in type.methods) {
         if (method.isConstructor || !method.parameterList.isEmpty) continue
-        val property = mapperGetterProperty(method.name) ?: continue
+        val property = mapperGetterProperty(method.name)?.takeIf(::isMapperProperty) ?: continue
         getters.getOrPut(property) { mutableListOf() }.add(method)
     }
     for ((property, candidates) in getters) {
@@ -87,5 +91,5 @@ private fun defaultPrimitiveFields(type: PsiClass, getters: Set<String>): Set<St
     }
     val fields = type.fields.filterNot { it.hasModifierProperty(PsiModifier.STATIC) }
     if (fields.any { it.hasInitializer() }) return emptySet()
-    return fields.filter { it.type is PsiPrimitiveType && it.name !in getters }.mapTo(mutableSetOf()) { it.name }
+    return fields.filter { it.type is PsiPrimitiveType && isMapperProperty(it.name) && it.name !in getters }.mapTo(mutableSetOf()) { it.name }
 }

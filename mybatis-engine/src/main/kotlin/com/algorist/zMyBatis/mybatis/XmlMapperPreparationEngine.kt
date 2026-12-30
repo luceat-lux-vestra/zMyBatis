@@ -121,7 +121,7 @@ object XmlMapperPreparationEngine {
             validateDynamicBoundTokenTopology(dynamicDocuments)?.let { return it to true }
         }
         val usage = MyBatisInvocationContractFactory.XmlInvocationUsageScanner.scan(projection, source)
-        rawSourceFailureP2(usage.rawUses, request)?.let { return it to dynamicDocuments.isNotEmpty() }
+        rawSourceFailureP2(source, usage.rawUses, request)?.let { return it to dynamicDocuments.isNotEmpty() }
         return null to dynamicDocuments.isNotEmpty()
     }
 
@@ -203,33 +203,27 @@ object XmlMapperPreparationEngine {
     }
 
     private fun rawSourceFailureP2(
+        source: XmlMapperPreparationSource,
         rawUses: List<MyBatisInvocationContractFactory.RawUse>,
         request: MyBatisPreparationRequest,
     ): PreparationFailure? {
-        val expected = rawUses
-            .groupingBy { it.source.sourceFileId to it.expression.trim() }
-            .eachCount()
-        val proven = request.parameterContract.requirements
-            .asSequence()
-            .filter { it.usesRawInterpolation }
-            .flatMap { it.provenance.evidence.asSequence() }
-            .filterIsInstance<InputEvidence.Placeholder>()
-            .filter { it.kind == InputKind.RAW_INTERPOLATION }
-            .map { it.source.sourceFileId to it.expression.trim() }
-            .groupingBy { it }
-            .eachCount()
-        if (expected == proven) return null
-        // Parameterless `${...}` expressions (zero OGNL root identifiers, e.g. `${'1'}`) on
-        // 0-parameter statements cannot attach to a caller requirement in the contract, but are
-        // still recorded unconditionally at runtime by RuntimeRawInterpolationRecorder.
-        if (proven.keys.any { key -> key !in expected || proven.getValue(key) != expected.getValue(key) }) {
-            return rawInputUnsupported()
+        val expected = MyBatisInvocationContractFactory.xmlRawEvidence(source, rawUses)
+        val proven = request.parameterContract.requirements.filter { it.usesRawInterpolation }
+        if (proven.map { it.id }.toSet() != expected.keys) return rawInputUnsupported()
+        // A zero-argument mapper has no approval control for a constant expression.
+        // The runtime recorder still validates and records every observed interpolation.
+        if (expected.isEmpty() && rawUses.any {
+                StaticOgnlAstParser.extractRootIdentifiers(it.expression)?.isEmpty() != true
+            }
+        ) return rawInputUnsupported()
+        for (requirement in proven) {
+            val actual = requirement.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+                .filter { it.kind == InputKind.RAW_INTERPOLATION }
+                .groupingBy { MyBatisInvocationContractFactory.RawUse(it.expression.trim(), it.source) }
+                .eachCount()
+            if (actual != expected.getValue(requirement.id).groupingBy { it }.eachCount()) return rawInputUnsupported()
         }
-        val unaccounted = expected.keys - proven.keys
-        val allParameterless = unaccounted.all { (_, expression) ->
-            StaticOgnlAstParser.extractRootIdentifiers(expression)?.isEmpty() == true
-        }
-        return if (allParameterless) null else rawInputUnsupported()
+        return null
     }
 
     private fun rawInputUnsupported(): PreparationFailure = PreparationFailure(

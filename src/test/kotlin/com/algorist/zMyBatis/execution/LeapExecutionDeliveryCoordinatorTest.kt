@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.execution
 import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
+import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlan
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
@@ -12,6 +13,7 @@ import com.algorist.zMyBatis.core.execution.TargetResolutionFailure
 import com.algorist.zMyBatis.core.execution.TargetResolutionFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationMetadata
 import com.algorist.zMyBatis.core.preparation.PreparedExecution
+import com.algorist.zMyBatis.core.source.ConventionalMyBatisDatabaseIds
 import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
 import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.core.source.SourceRevision
@@ -141,11 +143,20 @@ class LeapExecutionDeliveryCoordinatorTest {
     }
 
     @Test
-    fun mysqlFractionalSecondsMustRemainVerifiedThroughDelivery() {
-        val target = resolvedTarget("MySQL").copy(mysqlFractionalSeconds = true)
-        val plan = plan(target)
-        assertTrue(planMatchesResolvedTarget(plan, target))
-        assertFalse(planMatchesResolvedTarget(plan, target.copy(mysqlFractionalSeconds = false)))
+    fun driverBindingModesMustRemainVerifiedThroughDelivery() {
+        for ((db, modes) in listOf(
+            "MySQL" to JdbcBindingModes(mysqlFractionalSeconds = true),
+            ConventionalMyBatisDatabaseIds.POSTGRESQL to JdbcBindingModes(postgresBinaryFloat4 = true),
+            ConventionalMyBatisDatabaseIds.MSSQL to JdbcBindingModes(mssqlTime = true),
+            ConventionalMyBatisDatabaseIds.MSSQL to JdbcBindingModes(mssqlDateTime2 = true),
+        )) {
+            val original = resolvedTarget(db)
+            val verified = original.copy(bindingModes = modes)
+            val frozen = plan(verified)
+            assertTrue(planMatchesResolvedTarget(frozen, verified))
+            assertFalse(planMatchesResolvedTarget(frozen, original))
+            assertTrue(frozen.fingerprint != plan(original).fingerprint)
+        }
     }
 
     @Test

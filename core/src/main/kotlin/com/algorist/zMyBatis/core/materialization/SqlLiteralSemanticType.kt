@@ -71,7 +71,7 @@ internal object SqlSemanticTypeResolver {
     private const val JDBC_TIMESTAMP_WITH_TIMEZONE = "TIMESTAMP_WITH_TIMEZONE"
     private const val JDBC_OTHER = "OTHER"
 
-    private const val UNKNOWN_HANDLER = "org.apache.ibatis.type.UnknownTypeHandler"
+    const val UNKNOWN_HANDLER = "org.apache.ibatis.type.UnknownTypeHandler"
     private const val OBJECT_HANDLER = "org.apache.ibatis.type.ObjectTypeHandler"
     private const val BYTE_HANDLER = "org.apache.ibatis.type.ByteTypeHandler"
     private const val SHORT_HANDLER = "org.apache.ibatis.type.ShortTypeHandler"

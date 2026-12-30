@@ -69,7 +69,7 @@ class PreparedExecutionPlan internal constructor(
     val executionTargetId: ExecutionTargetId,
     val databaseId: String?,
     val sqlDialect: SqlDialect,
-    val mysqlFractionalSeconds: Boolean,
+    val bindingModes: JdbcBindingModes,
     val sqlWithPlaceholders: String,
     orderedBindings: List<PreparedBinding>,
     rawInterpolations: List<PreparedRawInterpolation>,
@@ -140,7 +140,7 @@ class PreparedExecutionPlan internal constructor(
             executionTargetId == other.executionTargetId &&
             databaseId == other.databaseId &&
             sqlDialect == other.sqlDialect &&
-            mysqlFractionalSeconds == other.mysqlFractionalSeconds &&
+            bindingModes == other.bindingModes &&
             sqlWithPlaceholders == other.sqlWithPlaceholders &&
             bindingSnapshot == other.bindingSnapshot &&
             rawInterpolationSnapshot == other.rawInterpolationSnapshot &&
@@ -157,7 +157,7 @@ class PreparedExecutionPlan internal constructor(
         result = 31 * result + executionTargetId.hashCode()
         result = 31 * result + databaseId.hashCode()
         result = 31 * result + sqlDialect.hashCode()
-        result = 31 * result + mysqlFractionalSeconds.hashCode()
+        result = 31 * result + bindingModes.hashCode()
         result = 31 * result + sqlWithPlaceholders.hashCode()
         result = 31 * result + bindingSnapshot.hashCode()
         result = 31 * result + rawInterpolationSnapshot.hashCode()
@@ -201,7 +201,7 @@ object PreparedExecutionPlanner {
                 executionTargetId = target.targetId,
                 databaseId = databaseId,
                 sqlDialect = target.sqlDialect,
-                mysqlFractionalSeconds = target.mysqlFractionalSeconds,
+                bindingModes = target.bindingModes,
                 sqlWithPlaceholders = prepared.sqlWithPlaceholders,
                 orderedBindings = prepared.orderedBindings,
                 rawInterpolations = prepared.rawInterpolations,
@@ -240,7 +240,10 @@ private fun fingerprint(
     digest.field(target.targetId.schema.value)
     digest.nullableField(target.effectiveDatabaseId?.value)
     digest.field(target.sqlDialect.name)
-    digest.field(target.mysqlFractionalSeconds.toString())
+    digest.field(target.bindingModes.mysqlFractionalSeconds.toString())
+    digest.field(target.bindingModes.postgresBinaryFloat4.toString())
+    digest.field(target.bindingModes.mssqlTime.toString())
+    digest.field(target.bindingModes.mssqlDateTime2.toString())
 
     digest.field(prepared.sqlWithPlaceholders)
 

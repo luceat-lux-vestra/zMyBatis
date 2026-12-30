@@ -189,6 +189,12 @@ A separate nullable Integer control compares stock default JDBC OTHER and the ma
 plain NULL inside COALESCE with a text alternative. For PostgreSQL, CHAR and BLOB nulls use
 character and oid respectively. VARCHAR and VARBINARY continue to use varchar and bytea.
 Renderer tests also cover pgjdbc's unspecified temporal nulls and rejection of national character nulls.
+PostgreSQL and Oracle reject the national string setter. MySQL artifacts restore the
+connection collation after decoding backslash and NUL bytes. The PostgreSQL differential
+also verifies that disabling binary transfer changes the setFloat parameter type to
+double precision. Target tests reject unknown, disabled and conflicting driver modes.
+SQL Server LocalTime and LocalDateTime require verified time and datetime2 declarations.
+The plan fingerprint and delivery tests cover changes to these settings after approval.
 The PostgreSQL timestamp-cast regression rejects non-null Instant and java.util.Date where
 a zoned literal would change the time. Conversely, casts to zoned types reject JDBC Date, Time
 and Timestamp where a local literal would lose the driver offset. OffsetDateTime retains
@@ -258,6 +264,10 @@ indexed key. Both qualified and simple Object property names support scalar valu
 the same ambiguity check to structured JSON. The same rule applies to JSON objects in `Object` elements of lists and collections,
 in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain
 OGNL entry counts and indexed key access. A declared scalar element rejects structured input.
+The XML capture fixture excludes serialVersionUID, class and dollar-prefixed properties
+from DTO type and primitive-default inference. Caller tests cover a nullable direct Map
+resetting a local value before raw interpolation. A shared expression repeated twice needs
+both occurrences for each attributed caller. Removing one occurrence blocks preparation.
 A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`.
 For a single unnamed enum, stock MyBatis and sandbox tests compare conditional SQL for bare
 names that coincide with internal sandbox fields. Custom name and ordinal getters remain blocked.

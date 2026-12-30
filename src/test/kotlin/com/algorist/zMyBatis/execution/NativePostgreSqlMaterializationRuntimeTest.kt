@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.execution
 import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
+import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
 import com.algorist.zMyBatis.core.execution.ResolvedExecutionTarget
@@ -305,6 +306,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
     // Observe uncast server types and values using independent stock parameter
     // resolution. Keep the existing native/session and BIGINT regression tests.
     fun testUncastScalarBindingsMatchStockMyBatisJdbcSemantics() {
+        val doublePrecision = "double precision"
         val cases = listOf(
             ScalarDifferentialCase("byte-min", "java.lang.Byte", "TINYINT", Byte.MIN_VALUE,
                 InputValue.IntegerValue(BigInteger.valueOf(Byte.MIN_VALUE.toLong())), "smallint"),
@@ -327,9 +329,9 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
             ScalarDifferentialCase("real-rounding", "java.lang.Float", "REAL", 0.1f,
                 InputValue.DecimalValue(BigDecimal("0.1")), "real"),
             ScalarDifferentialCase("double-fraction", "java.lang.Double", "DOUBLE", 12.5,
-                InputValue.DecimalValue(BigDecimal("12.5")), "double precision"),
+                InputValue.DecimalValue(BigDecimal("12.5")), doublePrecision),
             ScalarDifferentialCase("double-rounding", "java.lang.Double", "DOUBLE", 0.1,
-                InputValue.DecimalValue(BigDecimal("0.1")), "double precision"),
+                InputValue.DecimalValue(BigDecimal("0.1")), doublePrecision),
             ScalarDifferentialCase("decimal-integral", "java.math.BigDecimal", "DECIMAL", BigDecimal("42"),
                 InputValue.DecimalValue(BigDecimal("42")), "numeric"),
             ScalarDifferentialCase("decimal-scale", "java.math.BigDecimal", "DECIMAL", BigDecimal("13.7500"),
@@ -343,7 +345,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
             ScalarDifferentialCase("real-null", "java.lang.Float", "REAL", null,
                 InputValue.NullValue, "real"),
             ScalarDifferentialCase("double-null", "java.lang.Double", "DOUBLE", null,
-                InputValue.NullValue, "double precision"),
+                InputValue.NullValue, doublePrecision),
             ScalarDifferentialCase("decimal-null", "java.math.BigDecimal", "DECIMAL", null,
                 InputValue.NullValue, "numeric"),
             ScalarDifferentialCase("char-null", String::class.java.name, "CHAR", null,
@@ -360,6 +362,12 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
             val databaseId = MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.POSTGRESQL)
             val target = materializationTarget(resolveDbDataSource(project, fixture.dataSource))
             val divergences = mutableListOf<String>()
+            withOracleConnection(checkNotNull(fixture.dataSource.url) + "&binaryTransfer=false") { connection ->
+                connection.prepareStatement("SELECT pg_typeof(?)::text").use { statement ->
+                    statement.setFloat(1, 0.1f)
+                    assertEquals(doublePrecision, singleTextResult(statement))
+                }
+            }
             withOracleConnection(checkNotNull(fixture.dataSource.url)) { connection ->
                 assertUnspecifiedIntegerNull(connection, target, databaseId)
                 // Independent controls prove that pg_typeof observes literal inference,
@@ -701,6 +709,8 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 ),
                 dataSourceDisplayName = "native materialization runtime fixture",
             ),
+            // Both fixture connections use pinned pgjdbc with default binary transfer.
+            bindingModes = JdbcBindingModes(postgresBinaryFloat4 = true),
             effectiveDatabaseId = MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.POSTGRESQL),
         )
 

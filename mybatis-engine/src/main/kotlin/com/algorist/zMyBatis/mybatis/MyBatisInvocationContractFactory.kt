@@ -374,6 +374,19 @@ object MyBatisInvocationContractFactory {
         source = source,
     )
 
+    // A single expression can require approval from several callers. Preserve repeated
+    // occurrences independently for each owner, including identical includes.
+    internal fun xmlRawEvidence(
+        source: XmlMapperPreparationSource,
+        uses: List<RawUse>,
+    ): Map<InputRequirementId, List<RawUse>> {
+        if (uses.isEmpty()) return emptyMap()
+        val method = source.mapperMethod ?: return mapOf(InputRequirementId(XML_PARAMETER_OBJECT_ID) to uses)
+        val active = method.parameters.filterNot(::isSpecialParameter)
+        val ids = active.associate { it.index to methodParameterId(it) }
+        return rawUsesByParameter(active, uses).mapKeys { ids.getValue(it.key) }
+    }
+
     private fun rawUsesByParameter(
         parameters: List<JavaMethodParameterMetadata>,
         rawUses: List<RawUse>,
@@ -454,12 +467,16 @@ object MyBatisInvocationContractFactory {
             val objectEvidence: List<InputEvidence>,
         )
 
-        private fun hasDirectSimpleParameter(source: XmlMapperPreparationSource): Boolean {
+        private enum class ValueReset { NEVER, POSSIBLE, ALWAYS }
+
+        private fun valueReset(source: XmlMapperPreparationSource): ValueReset {
             val parameter = source.mapperMethod?.parameters?.filterNot(::isSpecialParameter)?.singleOrNull()
-                ?: return false
-            if (parameter.myBatisParamAlias != null || parameter.typeIdentity.declarationName.endsWith("[]")) return false
-            val type = MyBatisValueConversion.resolveSafeJavaType(parameter.typeIdentity) ?: return false
-            return SimpleTypeRegistry.isSimpleType(type.kotlin.javaObjectType)
+                ?: return ValueReset.NEVER
+            if (parameter.myBatisParamAlias != null) return ValueReset.NEVER
+            val type = MyBatisValueConversion.resolveSafeJavaType(parameter.typeIdentity)
+            return if (type != null && !parameter.typeIdentity.declarationName.endsWith("[]") &&
+                SimpleTypeRegistry.isSimpleType(type.kotlin.javaObjectType)
+            ) ValueReset.ALWAYS else ValueReset.POSSIBLE
         }
 
         private fun positionalAliases(source: XmlMapperPreparationSource): Set<String> {
@@ -499,7 +516,7 @@ object MyBatisInvocationContractFactory {
             val rootDocument = documents.single { it.projected.rootStatementDocument }
             val rootStatement = directChildren(rootDocument.document.documentElement)
                 .single { it.tagName in setOf("select", "insert", "update", "delete") }
-            val scan = ScanState(positionalAliases(source), hasDirectSimpleParameter(source))
+            val scan = ScanState(positionalAliases(source), valueReset(source))
             inspectNode(
                 node = rootStatement,
                 variables = emptyMap(),
@@ -725,7 +742,7 @@ object MyBatisInvocationContractFactory {
 
         private class ScanState(
             private val positionalAliases: Set<String>,
-            private val directSimpleParameter: Boolean,
+            private val reset: ValueReset,
         ) {
             var requiresCallerObject: Boolean = false
             val rawUses = mutableListOf<RawUse>()
@@ -773,8 +790,11 @@ object MyBatisInvocationContractFactory {
                     // adds possible origins but cannot supply a different iterable or
                     // guarantee that value exists on every path.
                     scopes.last()[VALUE] = previous.copy(origins = previous.origins + shadow.origins)
-                } else if (directSimpleParameter) {
+                } else if (reset == ValueReset.ALWAYS) {
                     scopes.last()[VALUE] = Binding(setOf(VALUE))
+                } else if (reset == ValueReset.POSSIBLE) {
+                    // A direct null argument resets value even for a composite declaration.
+                    scopes.last()[VALUE] = previous.copy(origins = previous.origins + VALUE)
                 }
             }
 

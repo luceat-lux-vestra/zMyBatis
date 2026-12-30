@@ -18,6 +18,7 @@ import com.algorist.zMyBatis.core.input.InputDecodeResult
 import com.algorist.zMyBatis.core.input.InputEnvironment
 import com.algorist.zMyBatis.core.input.InputEnvironmentResult
 import com.algorist.zMyBatis.core.input.InputEvidence
+import com.algorist.zMyBatis.core.input.InputProvenance
 import com.algorist.zMyBatis.core.input.InputRequirementId
 import com.algorist.zMyBatis.core.input.InputShape
 import com.algorist.zMyBatis.core.input.InputUsageKind
@@ -790,6 +791,51 @@ class P2CallerAuthorityParityTest {
             listOf("partial", "partial"),
             evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
         )
+    }
+
+    @Test
+    fun nullableDirectMapMayResetTheValueBindBeforeInterpolation() {
+        val source = xmlSource(
+            body = """<select id="find"><bind name="value" value="'safe'"/>SELECT '${rawOpen}value}'</select>""",
+            mapperParameters = listOf(parameter(0, "row", "java.util.Map<java.lang.String,java.lang.String>", null)),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val caller = contract.requirements.single()
+        assertTrue(caller.usesRawInterpolation)
+        for ((argument, sql) in listOf(InputValue.NullValue to "SELECT ''", InputValue.MapValue(emptyMap()) to "SELECT 'safe'")) {
+            val env = environment(contract, listOf(caller.id to argument))
+            val execution = xmlSuccess(request(source, contract, env))
+            assertEquals(sql, normalizeSql(execution.sqlWithPlaceholders))
+            assertEquals(caller.id, execution.rawInterpolations.single().requirementId)
+        }
+    }
+
+    @Test
+    fun repeatedSharedRawEvidenceIsCountedPerRequirement() {
+        val source = xmlSource(
+            body = """<select id="find"><bind name="x" value="_parameter.a"/>SELECT ${rawOpen}x}, ${rawOpen}x}</select>""",
+            mapperParameters = listOf(
+                parameter(0, "a", String::class.java.name, "a"),
+                parameter(1, "b", String::class.java.name, "b"),
+            ),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val env = environment(contract, contract.requirements.mapIndexed { i, r -> r.id to InputValue.Text((i + 1).toString()) })
+        val execution = xmlSuccess(request(source, contract, env))
+        assertEquals("SELECT 1, 1", normalizeSql(execution.sqlWithPlaceholders))
+        assertEquals(contract.requirements.map { it.id }, execution.rawInterpolations
+            .filter { it.origin != ExecutionInputOrigin.RUNTIME_OBSERVED }.map { it.requirementId })
+
+        // Keep both approvals but drop only the last occurrence for one owner.
+        val (first, second) = contract.requirements
+        val partial = ParameterContract(
+            contract.statementId,
+            listOf(first, second.copy(provenance = InputProvenance(second.provenance.evidence.dropLast(1)))),
+            contract.aliases, contract.internalBindings, contract.blockingProblems, contract.sourceRevisions,
+        )
+        val inputs = environment(partial, partial.requirements.map { it.id to InputValue.Text("1") })
+        val failure = XmlMapperPreparationEngine.prepare(request(source, partial, inputs)) as PreparationResult.Failed
+        assertEquals("xml-preparation-raw-input-unsupported", failure.failure.code)
     }
 
     @Test

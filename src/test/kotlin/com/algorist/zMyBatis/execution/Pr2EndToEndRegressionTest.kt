@@ -1165,6 +1165,22 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals(CODE_RAW_INPUT_UNSUPPORTED, failure.code)
     }
 
+    fun testDirectDtoValueResetMatchesNullAndPresentArguments() {
+        val source = xmlSource(
+            body = """<select id="find"><bind name="value" value="'safe'"/>SELECT '${raw(PARAM_VALUE)}'</select>""",
+            parameters = listOf(parameter(0, PARAM_COLUMN, TYPE_QUERY_DTO, null)),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val caller = contract.requirements.single()
+        val cases = listOf(InputValue.NullValue to "SELECT ''", InputValue.ObjectValue(emptyMap()) to "SELECT 'safe'")
+        for ((argument, expected) in cases) {
+            val env = environment(contract, listOf(caller.id to argument))
+            val prepared = prepareXml(source, contract, env, null)
+            assertEquals(expected, normalize(prepared.sqlWithPlaceholders))
+            assertEquals(caller.id, prepared.rawInterpolations.single().requirementId)
+        }
+    }
+
     fun testScalarValueAssignmentRespectsAliasAndBindTiming() {
         fun usesCaller(fragment: String, type: String = JAVA_STRING, alias: String? = null): Boolean {
             val source = xmlSource(
@@ -1177,7 +1193,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertTrue(usesCaller(direct, "int"))
         assertTrue(usesCaller(direct, JAVA_LONG))
         assertFalse(usesCaller(direct, alias = PARAM_COLUMN))
-        assertFalse(usesCaller(direct, TYPE_QUERY_DTO))
+        // An aliased DTO is always wrapped in ParamMap. The direct argument can
+        // instead be null, which makes TextSqlNode reset the constant binding.
+        assertFalse(usesCaller(direct, TYPE_QUERY_DTO, PARAM_COLUMN))
+        assertTrue(usesCaller(direct, TYPE_QUERY_DTO))
         val copy = """<bind name="copy" value="value"/>"""
         val fixed = """<bind name="fixed" value="'fixed'"/>"""
         val token = raw("fixed")

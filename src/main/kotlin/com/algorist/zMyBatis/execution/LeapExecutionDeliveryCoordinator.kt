@@ -337,7 +337,7 @@ internal fun planMatchesResolvedTarget(
     plan.executionTargetId == target.targetId &&
         plan.databaseId == target.effectiveDatabaseId?.value &&
         plan.sqlDialect == target.sqlDialect &&
-        plan.mysqlFractionalSeconds == target.mysqlFractionalSeconds
+        plan.bindingModes == target.bindingModes
 
 internal sealed interface LeapExecutionDeliveryFailure {
     data object InvocationInvalidated : LeapExecutionDeliveryFailure
