@@ -324,14 +324,21 @@ class PreparedPlanSqlMaterializerTest {
             mysql.executionSql,
         )
 
+        val oracleOther = plan(SQL_SELECT_SIX_Q, uuidTextBindings, DB_ORACLE, SqlDialect.ORACLE)
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(oracleOther, acceptAllValidator),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
+            CODE_BINDING_METADATA_UNSUPPORTED,
+        )
+        val oracleBindings = uuidTextBindings.dropLast(1) + typedNull(5, java.sql.JDBCType.INTEGER.name)
         val oracle = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan(SQL_SELECT_SIX_Q, uuidTextBindings, databaseId = DB_ORACLE, sqlDialect = SqlDialect.ORACLE),
+                plan(SQL_SELECT_SIX_Q, oracleBindings, databaseId = DB_ORACLE, sqlDialect = SqlDialect.ORACLE),
                 acceptAllValidator,
             ),
         )
         assertEquals(
-            "SELECT CAST('a\\b' AS VARCHAR2(4000)), 1, CAST('$uuid' AS VARCHAR2(4000)), HEXTORAW('0a'), CAST('A' AS VARCHAR2(4000)), NULL",
+            "SELECT CAST('a\\b' AS VARCHAR2(4000)), 1, CAST('$uuid' AS VARCHAR2(4000)), HEXTORAW('0a'), CAST('A' AS VARCHAR2(4000)), CAST(NULL AS NUMBER)",
             oracle.executionSql,
         )
 
@@ -584,7 +591,7 @@ class PreparedPlanSqlMaterializerTest {
             )
             val mysql = ready(
                 NativeExecutionPlanMaterializer.materialize(
-                    plan(SQL_SELECT_ONE_Q, listOf(bindings[0]), DB_MYSQL, SqlDialect.MYSQL),
+                    plan(SQL_SELECT_ONE_Q, listOf(bindings[0]), DB_MYSQL, SqlDialect.MYSQL, mysqlFractionalSeconds = true),
                     acceptAllValidator,
                 ),
             )
@@ -727,6 +734,63 @@ class PreparedPlanSqlMaterializerTest {
                 CODE_BINDING_VALUE_UNSUPPORTED,
             )
         }
+    }
+
+    @Test
+    fun mssqlExplicitNullDeclarationsMatchDriverTypes() {
+        val sql = "SELECT SQL_VARIANT_PROPERTY(ISNULL(?, 0), 'BaseType')"
+        for ((jdbc, type) in mapOf(java.sql.JDBCType.TINYINT to "tinyint", java.sql.JDBCType.REAL to "float")) {
+            val effective = binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, jdbc.name)
+            for (parameter in listOf(typedNull(0, jdbc.name), effective)) {
+                val plan = plan(sql, listOf(parameter), DB_MSSQL, SqlDialect.MSSQL)
+                val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
+                assertEquals(sql.replace("?", "CAST(NULL AS $type)"), artifact.executionSql)
+            }
+        }
+    }
+
+    @Test
+    fun oracleRefusesDefaultOtherEvenWithKnownJavaType() {
+        val other = java.sql.JDBCType.OTHER.name
+        for (parameter in listOf(
+            binding(0, InputValue.NullValue, JAVA_INTEGER, null, HANDLER_INTEGER, other),
+            binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, other),
+        )) {
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.MetadataUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.ORACLE, parameter))
+        }
+        val typed = typedNull(0, java.sql.JDBCType.INTEGER.name)
+        assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS NUMBER)"), SqlDialectLiteralRenderer.render(SqlDialect.ORACLE, typed))
+    }
+
+    @Test
+    fun mysqlFractionalTimesRequireVerifiedTargetSettings() {
+        val time = LocalTime.of(12, 34, 56, 123_456_000)
+        val parameters = listOf(
+            binding(0, InputValue.TimeValue(time), JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
+            binding(1, InputValue.DateTimeValue(LocalDate.of(2026, 1, 2).atTime(time)), JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
+        )
+        for (parameter in parameters) {
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, parameter))
+        }
+        val sql = "SELECT ?, ?"
+        val verified = plan(sql, parameters, DB_MYSQL, SqlDialect.MYSQL, mysqlFractionalSeconds = true)
+        val unverified = plan(sql, parameters, DB_MYSQL, SqlDialect.MYSQL)
+        assertTrue(verified.fingerprint != unverified.fingerprint)
+        assertFailure(
+            NativeExecutionPlanMaterializer.materialize(unverified, acceptAllValidator),
+            PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+            CODE_BINDING_VALUE_UNSUPPORTED,
+        )
+        val artifact = ready(NativeExecutionPlanMaterializer.materialize(verified, acceptAllValidator))
+        assertEquals("SELECT TIME '12:34:56.123456', TIMESTAMP '2026-01-02 12:34:56.123456'", artifact.executionSql)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("TIME '12:34:56'"),
+            SqlTemporalLiteralRenderer.renderTime(SqlDialect.MYSQL, time.withNano(0)),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+            SqlTemporalLiteralRenderer.renderTime(SqlDialect.MYSQL, time.withNano(1), mysqlFractionalSeconds = true),
+        )
     }
 
     @Test
@@ -1736,6 +1800,7 @@ class PreparedPlanSqlMaterializerTest {
         databaseId: String? = DB_POSTGRESQL,
         sqlDialect: SqlDialect = SqlDialect.fromConventionalDatabaseId(databaseId?.let(::MyBatisDatabaseId)),
         bindMarkerOffsets: List<Int>? = defaultOffsetsFor(sql, bindings.size),
+        mysqlFractionalSeconds: Boolean = false,
     ): PreparedExecutionPlan {
         val file = SourceFileId("vfs:/Mapper.xml")
         val prepared = PreparedExecution(
@@ -1763,6 +1828,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
             effectiveDatabaseId = databaseId?.let(::MyBatisDatabaseId),
             sqlDialect = sqlDialect,
+            mysqlFractionalSeconds = mysqlFractionalSeconds,
         )
         return when (val result = PreparedExecutionPlanner.freeze(prepared, target)) {
             is PreparedExecutionPlanResult.Ready -> result.plan

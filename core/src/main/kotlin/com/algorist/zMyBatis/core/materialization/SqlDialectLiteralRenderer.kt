@@ -94,7 +94,12 @@ internal object SqlDialectLiteralRenderer {
         SqlLiteralSemanticType.UUID to "uniqueidentifier",
     )
 
-    fun render(dialect: SqlDialect, binding: PreparedBinding, mysqlLimit: Boolean = false): RenderResult {
+    fun render(
+        dialect: SqlDialect,
+        binding: PreparedBinding,
+        mysqlLimit: Boolean = false,
+        mysqlFractionalSeconds: Boolean = false,
+    ): RenderResult {
         val metadata = binding.metadata
         if (metadata.parameterMode != "IN" || metadata.numericScale != null) {
             return RenderResult.MetadataUnsupported
@@ -117,13 +122,14 @@ internal object SqlDialectLiteralRenderer {
         if (restrictLegacySetters && SqlSemanticTypeResolver.usesLegacyLocalSetter(semanticType, metadata)) {
             return RenderResult.ValueUnsupported
         }
-        return renderNonNull(dialect, semanticType, binding)
+        return renderNonNull(dialect, semanticType, binding, mysqlFractionalSeconds)
     }
 
     private fun renderNonNull(
         dialect: SqlDialect,
         semanticType: SqlLiteralSemanticType,
         binding: PreparedBinding,
+        mysqlFractionalSeconds: Boolean,
     ): RenderResult = when (val value = binding.value) {
         is InputValue.IntegerValue -> SqlNumericLiteralRenderer.renderInteger(dialect, semanticType, binding, value.value)
         is InputValue.DecimalValue -> SqlNumericLiteralRenderer.renderDecimal(dialect, semanticType, value.value)
@@ -131,8 +137,8 @@ internal object SqlDialectLiteralRenderer {
         is InputValue.Text -> renderString(dialect, binding, value.value)
         is InputValue.ArrayValue -> renderBinary(dialect, value)
         is InputValue.DateValue -> SqlTemporalLiteralRenderer.renderDate(dialect, value.value)
-        is InputValue.TimeValue -> SqlTemporalLiteralRenderer.renderTime(dialect, value.value)
-        is InputValue.DateTimeValue -> SqlTemporalLiteralRenderer.renderDateTime(dialect, value.value)
+        is InputValue.TimeValue -> SqlTemporalLiteralRenderer.renderTime(dialect, value.value, mysqlFractionalSeconds)
+        is InputValue.DateTimeValue -> SqlTemporalLiteralRenderer.renderDateTime(dialect, value.value, mysqlFractionalSeconds)
         is InputValue.InstantValue -> SqlTemporalLiteralRenderer.renderInstant(dialect)
         is InputValue.OffsetDateTimeValue -> SqlTemporalLiteralRenderer.renderOffsetDateTime(dialect, value.value)
         is InputValue.UuidValue -> renderUuid(dialect, value.value.toString())
@@ -274,6 +280,8 @@ internal object SqlDialectLiteralRenderer {
     }
 
     private fun renderMssqlNull(semanticType: SqlLiteralSemanticType, jdbcType: String?): RenderResult = when {
+        jdbcType == SqlSemanticTypeResolver.JDBC_TINYINT -> castNull("tinyint")
+        jdbcType == SqlSemanticTypeResolver.JDBC_REAL -> castNull("float")
         // A fresh setNull(DECIMAL/NUMERIC) has scale zero. A Java exact-number
         // type with the default OTHER null does not prove a decimal declaration.
         jdbcType == SqlSemanticTypeResolver.JDBC_DECIMAL || jdbcType == SqlSemanticTypeResolver.JDBC_NUMERIC ->

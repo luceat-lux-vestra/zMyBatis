@@ -13,8 +13,10 @@ import com.intellij.database.psi.DbDataSource
 import com.intellij.database.psi.DbPsiFacade
 import com.intellij.database.util.DasUtil
 import com.intellij.database.util.DbImplUtil
+import com.intellij.database.util.Version
 import com.intellij.openapi.diagnostic.ControlFlowException
 import com.intellij.openapi.project.Project
+import java.util.Properties
 import java.util.concurrent.CancellationException
 
 internal data class DataSourceCandidate<D>(
@@ -121,6 +123,7 @@ internal fun classifyDatabaseToolsSqlDialect(dbms: Dbms?): SqlDialect = when (db
 /** Derive both semantics from one metadata read, even when the datasource changes during resolution. */
 internal fun resolveDatabaseToolsTarget(
     descriptor: ExecutionTargetDescriptor,
+    fractionalSecondsLookup: () -> Boolean = { false },
     dbmsLookup: () -> Dbms?,
 ): ResolvedExecutionTarget {
     val dbms = readDataSourceMetadata(dbmsLookup)
@@ -128,7 +131,47 @@ internal fun resolveDatabaseToolsTarget(
         descriptor = descriptor,
         effectiveDatabaseId = classifyDatabaseToolsDatabaseId(dbms),
         sqlDialect = classifyDatabaseToolsSqlDialect(dbms),
+        mysqlFractionalSeconds = dbms == Dbms.MYSQL && readDataSourceMetadata(fractionalSecondsLookup) == true,
     )
+}
+
+private fun mysqlFractionalSecondsSupported(dataSource: DbDataSource): Boolean {
+    val local = DbImplUtil.getMaybeLocalDataSource(dataSource) ?: return false
+    return mysqlFractionalSecondsSupported(
+        local.driverClass, local.exactDriverVersion, local.version, local.url, local.connectionProperties,
+    )
+}
+
+// Connector/J enables fractional seconds by default. Only accept plain single-host
+// settings whose URL and driver properties agree. Never retain the URL or properties.
+internal fun mysqlFractionalSecondsSupported(
+    driverClass: String?,
+    driverVersion: Version,
+    serverVersion: Version,
+    url: String?,
+    properties: Properties,
+): Boolean {
+    if (driverClass != "com.mysql.cj.jdbc.Driver" || driverVersion[0] !in 8..9 ||
+        !serverVersion.isOrGreater(5, 6, 4) || serverVersion == Version.INFINITY
+    ) return false
+    if (url == null || !plainMysqlUrl.matches(url.substringBefore('?'))) return false
+    val options = url.substringAfter('?', "")
+    if (options.isNotEmpty() && options.split('&').any { !mysqlOptionSupported(it) }) return false
+    return properties.stringPropertyNames().all { key ->
+        mysqlSettingSupported(key, properties.getProperty(key))
+    }
+}
+
+private val plainMysqlUrl = Regex("""jdbc:mysql://[A-Za-z0-9._-]+(?::[0-9]+)?(?:/[A-Za-z0-9._-]*)?""")
+private val plainMysqlOption = Regex("""[A-Za-z0-9._-]+=[A-Za-z0-9._-]*""")
+
+private fun mysqlOptionSupported(option: String): Boolean =
+    plainMysqlOption.matches(option) && mysqlSettingSupported(option.substringBefore('='), option.substringAfter('='))
+
+private fun mysqlSettingSupported(key: String, value: String): Boolean = when (key.lowercase()) {
+    "sendfractionalseconds", "sendfractionalsecondsfortime" -> value.equals("true", ignoreCase = true)
+    "useconfigs", "propertiestransform" -> false
+    else -> true
 }
 
 internal fun databaseToolsStableDataSourceId(dataSource: DbDataSource): String? = readDataSourceMetadata {
@@ -197,9 +240,11 @@ internal class DatabaseToolsTargetResolver(
             )
         ) {
             is ExactTargetSelectionResult.Success -> DatabaseToolsTargetResolution.Success(
-                resolvedTarget = resolveDatabaseToolsTarget(selected.resolvedTarget.descriptor) {
-                    selected.dataSource.dbms
-                },
+                resolvedTarget = resolveDatabaseToolsTarget(
+                    selected.resolvedTarget.descriptor,
+                    fractionalSecondsLookup = { mysqlFractionalSecondsSupported(selected.dataSource) },
+                    dbmsLookup = { selected.dataSource.dbms },
+                ),
                 dataSource = selected.dataSource,
                 schema = selected.schema,
             )

@@ -1114,6 +1114,25 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals(setOf(LeapExecutionApprovalReason.RAW_INTERPOLATION), decision.reasons)
     }
 
+    fun testForeachParameterShadowPreservesCallerApprovalForValue() {
+        val source = xmlSource(
+            body = """
+                <select id="find">
+                  <bind name="saved" value="_parameter"/>
+                  <foreach collection="{{1}}" item="_parameter">
+                    <bind name="value" value="saved"/>
+                    SELECT ${raw(PARAM_VALUE)}
+                  </foreach>
+                </select>
+            """.trimIndent(),
+            parameters = listOf(parameter(0, PARAM_COLUMN, JAVA_STRING, null)),
+        )
+        val field = ContractInputPresentationFactory.create(MyBatisInvocationContractFactory.build(source)).fields.single()
+        assertTrue(field.requiresExplicitRawConfirmation)
+        val column = "caller_col"
+        assertForeachRawApproval(source, InputValue.Text(column), column)
+    }
+
     fun testScalarValueOverwriteRequiresConfirmationBeforePreparation() {
         val source = xmlSource(
             body = """<select id="find"><bind name="value" value="'safe'"/>SELECT ${raw(PARAM_VALUE)}</select>""",

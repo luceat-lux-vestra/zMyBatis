@@ -69,6 +69,7 @@ class PreparedExecutionPlan internal constructor(
     val executionTargetId: ExecutionTargetId,
     val databaseId: String?,
     val sqlDialect: SqlDialect,
+    val mysqlFractionalSeconds: Boolean,
     val sqlWithPlaceholders: String,
     orderedBindings: List<PreparedBinding>,
     rawInterpolations: List<PreparedRawInterpolation>,
@@ -139,6 +140,7 @@ class PreparedExecutionPlan internal constructor(
             executionTargetId == other.executionTargetId &&
             databaseId == other.databaseId &&
             sqlDialect == other.sqlDialect &&
+            mysqlFractionalSeconds == other.mysqlFractionalSeconds &&
             sqlWithPlaceholders == other.sqlWithPlaceholders &&
             bindingSnapshot == other.bindingSnapshot &&
             rawInterpolationSnapshot == other.rawInterpolationSnapshot &&
@@ -155,6 +157,7 @@ class PreparedExecutionPlan internal constructor(
         result = 31 * result + executionTargetId.hashCode()
         result = 31 * result + databaseId.hashCode()
         result = 31 * result + sqlDialect.hashCode()
+        result = 31 * result + mysqlFractionalSeconds.hashCode()
         result = 31 * result + sqlWithPlaceholders.hashCode()
         result = 31 * result + bindingSnapshot.hashCode()
         result = 31 * result + rawInterpolationSnapshot.hashCode()
@@ -198,6 +201,7 @@ object PreparedExecutionPlanner {
                 executionTargetId = target.targetId,
                 databaseId = databaseId,
                 sqlDialect = target.sqlDialect,
+                mysqlFractionalSeconds = target.mysqlFractionalSeconds,
                 sqlWithPlaceholders = prepared.sqlWithPlaceholders,
                 orderedBindings = prepared.orderedBindings,
                 rawInterpolations = prepared.rawInterpolations,
@@ -236,6 +240,7 @@ private fun fingerprint(
     digest.field(target.targetId.schema.value)
     digest.nullableField(target.effectiveDatabaseId?.value)
     digest.field(target.sqlDialect.name)
+    digest.field(target.mysqlFractionalSeconds.toString())
 
     digest.field(prepared.sqlWithPlaceholders)
 

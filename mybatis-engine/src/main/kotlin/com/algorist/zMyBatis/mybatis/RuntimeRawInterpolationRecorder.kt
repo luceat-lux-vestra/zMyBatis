@@ -93,6 +93,7 @@ internal object RuntimeRawInterpolationRecorder {
             .initialCustomToStringTrackingState()
         val enumOrigins = initialCustomEnumState.takeIf { it.hasEnums }?.let { EnumOrigins(it) }
 
+        val callerOrigins = CallerOrigins()
         for ((index, rawExpression) in observedRawExpressions.withIndex()) {
             val trimmed = rawExpression.trim()
             if (trimmed.isEmpty()) {
@@ -105,7 +106,7 @@ internal object RuntimeRawInterpolationRecorder {
             }
 
             val activeLocals = observedRawOrigins.getOrElse(index) { emptyList() }
-            val resolvedRoots = resolveEffectiveCallerRoots(trimmed, activeLocals)
+            val resolvedRoots = callerOrigins.resolve(trimmed, activeLocals)
                 ?: return Result.Failed(
                     PreparationFailure(
                         PreparationFailureKind.PREPARATION_INVARIANT,
@@ -168,23 +169,24 @@ internal object RuntimeRawInterpolationRecorder {
      * consumes `x` without adding caller roots; a caller-derived local (`<bind name="x" value="a + b"/>`)
      * replaces `x` with its caller roots `a`, `b`.
      */
-    private fun resolveEffectiveCallerRoots(
-        expression: String,
-        activeLocals: List<Pair<String, String>>,
-    ): Set<String>? {
-        val roots = StaticOgnlAstParser.extractRootIdentifiers(expression)?.toMutableSet()
-            ?: return null
-        for (i in activeLocals.lastIndex downTo 0) {
-            if (roots.isEmpty()) break
-            val (localName, localOriginExpr) = activeLocals[i]
-            if (localName in roots) {
-                roots.remove(localName)
-                val originRoots = StaticOgnlAstParser.extractRootIdentifiers(localOriginExpr)
-                    ?: return null
-                roots.addAll(originRoots)
+    internal class CallerOrigins(
+        private val parse: (String) -> Set<String>? = StaticOgnlAstParser::extractRootIdentifiers,
+    ) {
+        // Only syntax is shared within this record call. Effective roots depend on the local stack.
+        private val parsed = mutableMapOf<String, Set<String>>()
+
+        private fun identifiers(expression: String): Set<String>? =
+            parsed[expression] ?: parse(expression)?.also { parsed[expression] = it }
+
+        fun resolve(expression: String, activeLocals: List<Pair<String, String>>): Set<String>? {
+            val roots = identifiers(expression)?.toMutableSet() ?: return null
+            for (i in activeLocals.lastIndex downTo 0) {
+                if (roots.isEmpty()) break
+                val (name, origin) = activeLocals[i]
+                if (roots.remove(name)) roots.addAll(identifiers(origin) ?: return null)
             }
+            return roots
         }
-        return roots
     }
 
     private fun referencedRequirementIds(

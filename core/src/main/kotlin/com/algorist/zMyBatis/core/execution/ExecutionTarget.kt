@@ -61,6 +61,7 @@ data class ResolvedExecutionTarget(
     val descriptor: ExecutionTargetDescriptor,
     val effectiveDatabaseId: MyBatisDatabaseId? = null,
     val sqlDialect: SqlDialect = SqlDialect.fromConventionalDatabaseId(effectiveDatabaseId),
+    val mysqlFractionalSeconds: Boolean = false,
 ) {
     val targetId: ExecutionTargetId
         get() = descriptor.targetId

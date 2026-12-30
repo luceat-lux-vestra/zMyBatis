@@ -52,10 +52,12 @@ internal object SqlTemporalLiteralRenderer {
         }
     }
 
-    fun renderTime(dialect: SqlDialect, value: LocalTime): RenderResult = when (dialect) {
+    fun renderTime(dialect: SqlDialect, value: LocalTime, mysqlFractionalSeconds: Boolean = false): RenderResult = when (dialect) {
         SqlDialect.H2 -> RenderResult.Ready("TIME '${formatLocalTime(value)}'")
         SqlDialect.POSTGRESQL, SqlDialect.MYSQL -> {
-            if (value.nano % NANOS_PER_MICROSECOND != 0) return RenderResult.ValueUnsupported
+            if (value.nano % NANOS_PER_MICROSECOND != 0 ||
+                (dialect == SqlDialect.MYSQL && value.nano != 0 && !mysqlFractionalSeconds)
+            ) return RenderResult.ValueUnsupported
             RenderResult.Ready("TIME '${formatLocalTime(value)}'")
         }
         SqlDialect.MSSQL -> {
@@ -65,13 +67,19 @@ internal object SqlTemporalLiteralRenderer {
         SqlDialect.ORACLE, SqlDialect.SQLITE, SqlDialect.ANSI -> RenderResult.MetadataUnsupported
     }
 
-    fun renderDateTime(dialect: SqlDialect, value: LocalDateTime): RenderResult {
+    fun renderDateTime(
+        dialect: SqlDialect,
+        value: LocalDateTime,
+        mysqlFractionalSeconds: Boolean = false,
+    ): RenderResult {
         val datePart = DateTimeFormatter.ISO_LOCAL_DATE.format(value.toLocalDate())
         return when (dialect) {
             SqlDialect.H2 -> timestampLiteral(datePart, formatLocalTime(value.toLocalTime()))
             SqlDialect.POSTGRESQL -> renderPostgresTimestamp(value, zoned = false)
             SqlDialect.MYSQL -> {
-                if (value.nano % NANOS_PER_MICROSECOND != 0 || !isSupportedMysqlYear(value.year)) {
+                if (!isSupportedMysqlYear(value.year) || value.nano % NANOS_PER_MICROSECOND != 0 ||
+                    (value.nano != 0 && !mysqlFractionalSeconds)
+                ) {
                     return RenderResult.ValueUnsupported
                 }
                 timestampLiteral(datePart, formatLocalTime(value.toLocalTime()))

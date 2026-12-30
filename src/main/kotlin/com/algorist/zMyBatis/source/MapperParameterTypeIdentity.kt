@@ -7,6 +7,7 @@ import com.intellij.psi.CommonClassNames
 import com.intellij.psi.PsiArrayType
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
+import com.intellij.psi.PsiMethod
 import com.intellij.psi.PsiModifier
 import com.intellij.psi.PsiPrimitiveType
 import com.intellij.psi.PsiType
@@ -45,16 +46,28 @@ internal fun declaredDtoProperties(type: PsiClass): JavaDtoProperties {
         if (field.hasModifierProperty(PsiModifier.STATIC)) continue
         types[field.name] = field.type.mapperParameterTypeIdentity() ?: continue
     }
-    // MyBatis prefers a getter to its backing field. Never fall back to a field
-    // when there are competing getters or an unresolved return type.
-    val getters = mutableSetOf<String>()
+    // Stock MyBatis includes static getters. Never infer a field type or a
+    // primitive default when its getter needs application code or is ambiguous.
+    val getters = mutableMapOf<String, MutableList<PsiMethod>>()
     for (method in type.methods) {
-        if (method.hasModifierProperty(PsiModifier.STATIC) || method.parameterList.parametersCount != 0) continue
+        if (method.isConstructor || !method.parameterList.isEmpty) continue
         val property = mapperGetterProperty(method.name) ?: continue
-        val identity = method.returnType?.mapperParameterTypeIdentity()
-        if (getters.add(property) && identity != null) types[property] = identity else types.remove(property)
+        getters.getOrPut(property) { mutableListOf() }.add(method)
     }
-    return JavaDtoProperties(types, defaultPrimitiveFields(type, getters))
+    for ((property, candidates) in getters) {
+        val identity = dtoGetter(candidates)?.returnType?.mapperParameterTypeIdentity()
+        if (identity == null) types.remove(property) else types[property] = identity
+    }
+    return JavaDtoProperties(types, defaultPrimitiveFields(type, getters.keys))
+}
+
+private fun dtoGetter(candidates: List<PsiMethod>): PsiMethod? {
+    if (candidates.any { it.hasModifierProperty(PsiModifier.STATIC) }) return null
+    candidates.singleOrNull()?.let { return it }
+    // MyBatis prefers isX to getX for primitive boolean only.
+    if (candidates.size != 2 || candidates.any { it.returnType != com.intellij.psi.PsiTypes.booleanType() }) return null
+    val preferred = candidates.singleOrNull { it.name.startsWith("is") } ?: return null
+    return preferred.takeIf { candidates.any { method -> method.name == "get" + preferred.name.drop(2) } }
 }
 
 internal fun mapperGetterProperty(name: String): String? {

@@ -195,7 +195,9 @@ SHA-256 `fingerprint`.
      that DTO capture does not supply. Omitted declared references are present as null for
      conditions. An omitted primitive field takes its JVM default only when the captured
      class has no explicit constructor, instance initializer or instance field initializer
-     and no getter overrides the field. Explicit primitive nulls remain invalid.
+     and no getter overrides the field. A static getter blocks the property. A primitive
+     boolean isX getter takes precedence over getX. Ambiguous boxed pairs and explicit
+     primitive nulls remain invalid.
      Reading an absent or unproven property fails preparation, including through a bare
      name or the XML-only root. Active null DTO bindings remain unsupported. A direct
      binding of a literal `null` declared by `<bind>` has independent per-slot evidence.
@@ -327,6 +329,14 @@ to the microsecond. Materialization rejects finer values with `BINDING_VALUE_UNS
 dispatch because PostgreSQL would round them. This also applies to supported MySQL time and
 datetime literals. SQL Server permits 100-nanosecond steps.
 
+Fractional MySQL TIME and DATETIME values require a MySQL datasource with Connector/J 8
+or 9, server version 5.6.4 or newer and verified fractional-second settings. A plain
+single-host URL and the merged driver properties must leave sendFractionalSeconds and
+sendFractionalSecondsForTime enabled or at their default. Disabled options, indirect
+configuration and unknown metadata block fractional values. Whole seconds remain available.
+The plan stores only the resulting capability and rechecks it before delivery.
+The shared MariaDB and Aurora dialect classification alone cannot establish that capability.
+
 For non-null Instant and java.util.Date, stock MyBatis uses setTimestamp. The pinned pgjdbc
 driver sends an unspecified parameter. An explicit TIMESTAMPTZ literal can shift a cast to
 timestamp or date when the JVM and session zones differ. PostgreSQL materialization rejects
@@ -344,6 +354,8 @@ the surrounding expression, including mixed-type COALESCE.
 Microsoft JDBC 13.2 uses JVM-local calendar fields for setTimestamp without a Calendar.
 SQL Server rejects non-null Instant and java.util.Date because a UTC datetimeoffset can change
 a date cast. The driver's sendStringParametersAsUnicode setting affects even setNull.
+Explicit JDBC TINYINT and REAL nulls use tinyint and float respectively.
+Oracle refuses effective JDBC OTHER nulls because driver acceptance is unproven.
 Explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver defaults.
 Other string nulls fail closed without connection evidence. For non-null text, only the stock
 `NStringTypeHandler` proves `setNString`. The ordinary string and character setters depend on

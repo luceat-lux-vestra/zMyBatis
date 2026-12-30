@@ -766,8 +766,14 @@ object MyBatisInvocationContractFactory {
             fun beforeRawToken() {
                 // TextSqlNode resets value before each raw token. Later binds see the reset,
                 // while aliases captured before this token keep their original origins.
-                if (directSimpleParameter && lookup(VALUE) != null) {
-                    scopes.last()[VALUE] = lookup("_parameter") ?: Binding(setOf(VALUE))
+                val previous = lookup(VALUE) ?: return
+                val shadow = lookup("_parameter")
+                if (shadow != null) {
+                    // A foreach item may be composite. Only a simple or null runtime
+                    // parameter resets value, so keep both possible caller origins.
+                    scopes.last()[VALUE] = Binding(previous.origins + shadow.origins)
+                } else if (directSimpleParameter) {
+                    scopes.last()[VALUE] = Binding(setOf(VALUE))
                 }
             }
 

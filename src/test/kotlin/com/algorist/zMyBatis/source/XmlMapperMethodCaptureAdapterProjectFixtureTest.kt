@@ -551,6 +551,32 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
     }
 
+    fun testStaticGetterBlocksBothFieldAndPrimitiveDefault() {
+        val type = myFixture.addClass("package fixture; public class StaticGetter { public int id; public static int getId() { return 7; } }")
+        val properties = declaredDtoProperties(type)
+        assertFalse("id" in properties.types)
+        assertFalse("id" in properties.defaultPrimitiveFields)
+    }
+
+    fun testPrimitiveBooleanGetterPairIsUnambiguous() {
+        val type = myFixture.addClass(
+            """
+            package fixture;
+            public class BooleanPair {
+                public boolean enabled;
+                public boolean getEnabled() { return false; }
+                public boolean isEnabled() { return true; }
+                public Boolean isBoxed() { return true; }
+                public Boolean getBoxed() { return false; }
+            }
+            """.trimIndent(),
+        )
+        val properties = declaredDtoProperties(type)
+        assertEquals("boolean", properties.types["enabled"]?.value)
+        assertFalse("enabled" in properties.defaultPrimitiveFields)
+        assertFalse("boxed" in properties.types)
+    }
+
     fun testPrimitiveDefaultsRequirePlainFieldsWithoutApplicationInitialization() {
         fun defaults(name: String, body: String) = declaredDtoProperties(
             myFixture.addClass("package fixture; public class $name { public int id; $body }"),

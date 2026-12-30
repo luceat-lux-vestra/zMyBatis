@@ -141,6 +141,14 @@ class LeapExecutionDeliveryCoordinatorTest {
     }
 
     @Test
+    fun mysqlFractionalSecondsMustRemainVerifiedThroughDelivery() {
+        val target = resolvedTarget("MySQL").copy(mysqlFractionalSeconds = true)
+        val plan = plan(target)
+        assertTrue(planMatchesResolvedTarget(plan, target))
+        assertFalse(planMatchesResolvedTarget(plan, target.copy(mysqlFractionalSeconds = false)))
+    }
+
+    @Test
     fun coordinatorComposesMaintainedDeliveryBoundaries() {
         val coordinator = sourceText(
             "src/main/kotlin/com/algorist/zMyBatis/execution/LeapExecutionDeliveryCoordinator.kt",

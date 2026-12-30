@@ -46,12 +46,12 @@ internal object SqlSemanticTypeResolver {
     private const val OFFSET_DATETIME_TYPE = "java.time.OffsetDateTime"
     private const val UUID_TYPE = "java.util.UUID"
 
-    private const val JDBC_TINYINT = "TINYINT"
+    const val JDBC_TINYINT = "TINYINT"
     private const val JDBC_SMALLINT = "SMALLINT"
     private const val JDBC_INTEGER = "INTEGER"
     const val JDBC_NUMERIC = "NUMERIC"
     const val JDBC_DECIMAL = "DECIMAL"
-    private const val JDBC_REAL = "REAL"
+    const val JDBC_REAL = "REAL"
     private const val JDBC_FLOAT = "FLOAT"
     private const val JDBC_DOUBLE = "DOUBLE"
     private const val JDBC_BOOLEAN = "BOOLEAN"
@@ -338,6 +338,8 @@ internal object SqlSemanticTypeResolver {
             return null
         }
         if (binding.value == InputValue.NullValue) {
+            // Oracle drivers can reject setNull(Types.OTHER) before executing the statement.
+            if (dialect == SqlDialect.ORACLE && (declaredJdbc ?: effectiveJdbc) == JDBC_OTHER) return null
             val explicitJdbc = declaredJdbc ?: effectiveJdbc?.takeIf { it != JDBC_OTHER }
             val semantic = resolveNull(
                 explicitJdbc = explicitJdbc,

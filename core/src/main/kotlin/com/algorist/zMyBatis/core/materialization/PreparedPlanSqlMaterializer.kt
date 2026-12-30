@@ -93,7 +93,7 @@ object NativeExecutionPlanMaterializer {
         val literals = ArrayList<String>(plan.orderedBindings.size)
         for ((index, binding) in plan.orderedBindings.withIndex()) {
             val mysqlLimit = dialect == SqlDialect.MYSQL && validation.isMysqlLimit(markers[index])
-            when (val rendered = SqlDialectLiteralRenderer.render(dialect, binding, mysqlLimit)) {
+            when (val rendered = SqlDialectLiteralRenderer.render(dialect, binding, mysqlLimit, plan.mysqlFractionalSeconds)) {
                 is SqlDialectLiteralRenderer.RenderResult.Ready -> literals += rendered.literal
                 SqlDialectLiteralRenderer.RenderResult.MetadataUnsupported ->
                     return failed(

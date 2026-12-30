@@ -8,6 +8,24 @@ import org.junit.Test
 
 class P2OgnlSafetyAdmissionTest {
     @Test
+    fun repeatedRawOriginsParseOnceWithoutSharingResolvedScopes() {
+        val counts = mutableMapOf<String, Int>()
+        val origins = RuntimeRawInterpolationRecorder.CallerOrigins { expression ->
+            counts[expression] = counts.getOrDefault(expression, 0) + 1
+            StaticOgnlAstParser.extractRootIdentifiers(expression)
+        }
+        val literal = "'" + "a".repeat(32_768) + "'"
+        val constant = listOf("x" to literal)
+        val caller = "caller"
+        repeat(512) {
+            assertEquals(emptySet<String>(), origins.resolve("x", constant))
+            assertEquals(setOf(caller), origins.resolve("x", listOf("x" to caller)))
+        }
+        assertEquals(mapOf("x" to 1, literal to 1, caller to 1), counts)
+        assertNull(origins.resolve("x", listOf("x" to "(")))
+    }
+
+    @Test
     fun rawEnumTrackingReusesPrefixesAndRestoresShadowedAliases() {
         val enumName = "status"
         val sibling = "other"

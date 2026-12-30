@@ -8,9 +8,12 @@ import com.algorist.zMyBatis.core.execution.StableDataSourceId
 import com.algorist.zMyBatis.core.execution.TargetResolutionFailureKind
 import com.algorist.zMyBatis.core.source.ConventionalMyBatisDatabaseIds
 import com.intellij.database.Dbms
+import com.intellij.database.util.Version
 import com.intellij.openapi.progress.ProcessCanceledException
+import java.util.Properties
 import java.util.concurrent.CancellationException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -68,6 +71,45 @@ class DatabaseToolsTargetResolverTest {
         assertEquals(SqlDialect.SQLITE, classifyDatabaseToolsSqlDialect(Dbms.SQLITE))
         assertEquals(SqlDialect.ANSI, classifyDatabaseToolsSqlDialect(Dbms.UNKNOWN))
         assertEquals(SqlDialect.ANSI, classifyDatabaseToolsSqlDialect(null))
+    }
+
+    @Test
+    fun mysqlFractionsRequireKnownConnectorDefaultsOrExplicitSupport() {
+        val url = "jdbc:mysql://localhost:3306/demo"
+        val driver = "com.mysql.cj.jdbc.Driver"
+        fun supports(
+            suffix: String = "",
+            options: Properties = Properties(),
+            driverClass: String = driver,
+            driverVersion: Version = Version.of(9, 4, 0),
+            server: Version = Version.of(8, 4, 0),
+        ) = mysqlFractionalSecondsSupported(driverClass, driverVersion, server, url + suffix, options)
+
+        assertTrue(supports())
+        assertTrue(supports("?sslMode=REQUIRED&sendFractionalSeconds=true"))
+        assertFalse(supports("?sendFractionalSeconds=false"))
+        assertFalse(supports("?sendFractionalSeconds=true&sendFractionalSeconds=false"))
+        assertFalse(supports("?sendFractional%53econds=false"))
+        assertFalse(supports("?useConfigs=custom"))
+        assertFalse(supports(driverClass = "other.Driver"))
+        assertFalse(supports(driverVersion = Version.ZERO))
+        assertFalse(supports(server = Version.of(5, 6, 3)))
+        for (key in listOf("sendFractionalSeconds", "sendFractionalSecondsForTime", "propertiesTransform")) {
+            assertFalse(supports(options = Properties().apply { setProperty(key, "false") }))
+        }
+    }
+
+    @Test
+    fun fractionalMetadataFailuresPreserveTargetAndControlFlow() {
+        val descriptor = descriptor(DATA_SOURCE_ID, SCHEMA)
+        assertTrue(resolveDatabaseToolsTarget(descriptor, { true }) { Dbms.MYSQL }.mysqlFractionalSeconds)
+        val unknown = resolveDatabaseToolsTarget(descriptor, { error("metadata unavailable") }) { Dbms.MYSQL }
+        assertEquals(SqlDialect.MYSQL, unknown.sqlDialect)
+        assertFalse(unknown.mysqlFractionalSeconds)
+        assertFalse(resolveDatabaseToolsTarget(descriptor, { throw AssertionError() }) { Dbms.MARIA }.mysqlFractionalSeconds)
+        assertThrows(CancellationException::class.java) {
+            resolveDatabaseToolsTarget(descriptor, { throw CancellationException() }) { Dbms.MYSQL }
+        }
     }
 
     @Test

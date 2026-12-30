@@ -206,7 +206,12 @@ SQL Server tests reject non-null Instant and java.util.Date and check OffsetDate
 They reject non-null legacy Time and Timestamp setters with connection-dependent SQL types.
 For ISNULL with a fractional fallback, tests check decimal(38, 0) for supported DECIMAL and
 NUMERIC nulls and reject exact-number nulls with only a Java type and JDBC OTHER.
-They distinguish explicit national string nulls from nulls whose type depends on driver settings.
+SQL_VARIANT_PROPERTY fixtures check TINYINT and REAL null declarations for declared and
+effective JDBC types. Oracle rejects JDBC OTHER nulls even with an Integer mapping.
+MySQL tests cover default, enabled, disabled and unknown fractional-second settings,
+including URL overrides, unavailable metadata and a change between approval and dispatch.
+They also check whole seconds, exact microseconds and excess precision.
+SQL Server tests distinguish explicit national string nulls from nulls whose type depends on driver settings.
 Non-null SQL Server strings require the national string setter. Tests cover ordinary strings,
 characters, misleading JDBC hints and a DTO field mapped with the stock NStringTypeHandler.
 Oracle and MySQL tests reject UUID objects and retain explicitly supplied UUID text.
@@ -224,6 +229,8 @@ and retain ordinary field binding on a mapper-backed DTO with captured property 
 Active mappings reject a normalized XML class name that differs from the mapper DTO.
 Tests convert JSON arrays in primitive array fields and lists of string arrays, with negative
 controls for primitive nulls, overflow and incompatible element types.
+DTO capture refuses a static getter that shadows a defaultable field. It accepts primitive
+boolean get/is pairs and rejects ambiguous boxed pairs.
 The XML project fixture reads a LocalDate getter and an int field from Java source, checks
 JSON conversion for direct and bind-alias values, rejects missing active reference bindings,
 explicit primitive nulls, malformed, unknown or out-of-range input and invalidates stale DTO snapshots.
@@ -261,6 +268,9 @@ The Java annotation fixture follows a newly added parent in an uncommitted inter
 checks inherited getter detection and verifies that editing the parent invalidates the capture.
 The XML adapter fixture captures two successive parent additions from uncommitted documents
 in one invocation and checks the inherited getter and source snapshots.
+The raw interpolation tests preserve caller approval for value when a foreach item
+shadows _parameter with a list. A parser counter verifies that repeated assignments share
+root extraction while each observation still resolves the active aliases independently.
 The bound enum test checks PostgreSQL materialization of the constant name even when a custom
 `toString()` prevents raw interpolation.
 
