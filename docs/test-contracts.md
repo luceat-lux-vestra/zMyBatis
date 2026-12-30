@@ -223,13 +223,17 @@ blocking an independent scalar argument. The PostgreSQL renderer test checks a D
 for a JSON date string after mapper-backed DTO preparation.
 The engine rejects structured JSON for scalar and temporal properties while preserving
 declared string-keyed maps. Decimal properties accept integral tokens, including exact
-large BigDecimal values. Float and Double retain their finite range checks. Enum properties
-without captured constants remain unsupported even when the supplied name happens to exist.
+large BigDecimal values. Float and Double retain their finite range checks. A null reference can skip a conditional
+binding, including an enum property with no captured constants. Primitive nulls, active null
+DTO bindings and non-null enum properties without constant metadata remain unsupported.
 The binary binding tests exercise both Java byte array names (source and JVM descriptor),
 the unnamed array alias and explicit BLOB and VARBINARY nulls. The PostgreSQL differential
-compares the resulting oid and bytea types with stock MyBatis.
+compares the resulting oid and bytea types with stock MyBatis. The caller parity tests
+compare the root and SQL branch against the stock parameter resolver and language driver
+for null and populated arrays, lists and collections, including an explicitly named byte array.
 A parameter declared as `Object` also rejects ambiguous `size` access but permits an explicit
-indexed key. The same rule applies to JSON objects in `Object` elements of lists and collections,
+indexed key. A DTO property declared as `java.lang.Object` supports scalar values and applies
+the same ambiguity check to structured JSON. The same rule applies to JSON objects in `Object` elements of lists and collections,
 in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain
 OGNL entry counts and indexed key access. A declared scalar element rejects structured input.
 A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`.

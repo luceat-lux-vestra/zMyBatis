@@ -13,4 +13,6 @@ public interface OracleParameterMapper {
     Object list(List<Long> ids);
     Object collection(Collection<Long> ids);
     Object array(Long[] ids);
+    Object bytes(byte[] ids);
+    Object namedBytes(@Param("ids") byte[] ids);
 }

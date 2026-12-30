@@ -149,23 +149,40 @@ internal object MyBatisValueConversion {
         val converted = linkedMapOf<String, Any?>()
         for ((name, entry) in value.entries) {
             val type = properties.types[name] ?: return unsupportedValue()
-            val expected = JavaParameterTypeContract.expectedType(type, InputKind.BOUND)
-            if (expected.shape == InputShape.OBJECT) return unsupportedValue()
-            if (entry == InputValue.NullValue && expected.nullability == InputNullability.NON_NULL) return typeMismatch()
-            val input = when {
-                entry is InputValue.Text && (expected.shape == InputShape.TEMPORAL || expected.scalarType == InputScalarType.UUID) -> {
-                    val field = requirement.copy(kind = InputKind.BOUND, expectedType = expected)
-                    (InputCodec.decode(entry.value, field) as? InputDecodeResult.Success)?.value ?: return typeMismatch()
-                }
-                entry is InputValue.ArrayValue && expected.shape == InputShape.LIST -> InputValue.ListValue(entry.elements)
-                else -> entry
-            }
-            when (val result = invocationRuntimeValue(input, expected, tagDtoObjects = true)) {
+            when (val result = dtoPropertyRuntimeValue(entry, type, requirement)) {
                 is RuntimeValueResult.Ready -> converted[name] = result.value
                 is RuntimeValueResult.Failed -> return result
             }
         }
         return RuntimeValueResult.Ready(AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, converted))
+    }
+
+    private fun dtoPropertyRuntimeValue(
+        entry: InputValue,
+        type: JavaTypeIdentity,
+        requirement: InputRequirement,
+    ): RuntimeValueResult {
+        val expected = JavaParameterTypeContract.expectedType(type, InputKind.BOUND)
+        // A null reference needs no class or enum metadata for an OGNL null check.
+        // Binding capture still refuses null DTO paths that a missing key could also produce.
+        if (entry == InputValue.NullValue) {
+            return if (expected.nullability == InputNullability.NON_NULL) typeMismatch() else RuntimeValueResult.Ready(null)
+        }
+        if (expected.shape == InputShape.OBJECT) {
+            // Only an explicit java.lang.Object permits an untyped value. Application
+            // beans and enums without captured constants cannot be inferred from JSON.
+            if (type.declarationName != Any::class.java.name) return unsupportedValue()
+            return RuntimeValueResult.Ready(toUntypedRuntimeValue(entry, tagNestedDtoObjects = true))
+        }
+        val input = when {
+            entry is InputValue.Text && (expected.shape == InputShape.TEMPORAL || expected.scalarType == InputScalarType.UUID) -> {
+                val field = requirement.copy(kind = InputKind.BOUND, expectedType = expected)
+                (InputCodec.decode(entry.value, field) as? InputDecodeResult.Success)?.value ?: return typeMismatch()
+            }
+            entry is InputValue.ArrayValue && expected.shape == InputShape.LIST -> InputValue.ListValue(entry.elements)
+            else -> entry
+        }
+        return invocationRuntimeValue(input, expected, tagDtoObjects = true)
     }
 
     private fun enumRuntimeValue(

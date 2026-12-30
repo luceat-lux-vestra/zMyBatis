@@ -50,12 +50,14 @@ import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Method
 import java.math.BigInteger
 import org.apache.ibatis.reflection.ParamNameResolver
+import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver
 import org.apache.ibatis.session.Configuration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private const val COLLECTION_ALIAS = "collection"
 private const val ARRAY_ALIAS = "array"
 private const val ENABLED = "enabled"
 
@@ -127,14 +129,14 @@ class P2CallerAuthorityParityTest {
             declaredType = "java.util.List<java.lang.Long>",
             value = InputValue.ListValue(listOf(integer(1), integer(2))),
             runtimeValue = listOf(1L, 2L),
-            requiredAliases = setOf("collection", "list"),
+            requiredAliases = setOf(COLLECTION_ALIAS, "list"),
         )
         collectionCase(
-            methodName = "collection",
+            methodName = COLLECTION_ALIAS,
             declaredType = "java.util.Collection<java.lang.Long>",
             value = InputValue.ListValue(listOf(integer(3), integer(4))),
             runtimeValue = listOf(3L, 4L),
-            requiredAliases = setOf("collection"),
+            requiredAliases = setOf(COLLECTION_ALIAS),
         )
         collectionCase(
             methodName = "array",
@@ -143,6 +145,40 @@ class P2CallerAuthorityParityTest {
             runtimeValue = arrayOf(5L, 6L),
             requiredAliases = setOf(ARRAY_ALIAS),
         )
+    }
+
+    @Test
+    fun nullableArrayAndCollectionRootsMatchStockResolverAndDynamicSql() {
+        val script = """<script>SELECT 1 <if test="_parameter != null">WHERE 1 = 0</if></script>"""
+        val configuration = Configuration()
+        for (name in listOf("bytes", "namedBytes", ARRAY_ALIAS, "list", COLLECTION_ALIAS)) {
+            val method = method(name)
+            val declared = method.genericParameterTypes.single()
+            val type = if (name == "bytes") ByteArray::class.java.name else declared.typeName
+            val alias = if (name == "namedBytes") "ids" else null
+            val parameter = parameter(0, method.parameters.single().name, type, alias)
+            val source = javaFixture(script, listOf(parameter)).source
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val resolver = ParamNameResolver(configuration, method, method.declaringClass)
+            val oracle = XMLLanguageDriver().createSqlSource(configuration, script, method.parameterTypes.single())
+            val (provided, runtime) = when (name) {
+                "list", COLLECTION_ALIAS -> InputValue.ListValue(listOf(integer(1))) to listOf(1L)
+                ARRAY_ALIAS -> InputValue.ArrayValue(listOf(integer(1))) to arrayOf(1L)
+                else -> InputValue.ArrayValue(listOf(integer(1))) to byteArrayOf(1)
+            }
+            for ((input, argument) in listOf(InputValue.NullValue to null, provided to runtime)) {
+                val stock = resolver.getNamedParams(arrayOf<Any?>(argument))
+                val actual = payload(source, mapOf(0 to input)).parameterObject
+                assertEquals(name, stock == null, actual == null)
+                val env = environment(contract, listOf(contract.requirements.single().id to input))
+                val prepared = MyBatisPreparationEngine.prepare(request(source, contract, env)) as PreparationResult.Success
+                assertEquals(
+                    name,
+                    normalizeSql(oracle.getBoundSql(stock).sql),
+                    normalizeSql(prepared.execution.sqlWithPlaceholders),
+                )
+            }
+        }
     }
 
     @Test
@@ -160,12 +196,15 @@ class P2CallerAuthorityParityTest {
         assertTrue(byteArrayOf(42).contentEquals(wrapped[ARRAY_ALIAS] as ByteArray))
     }
 
-    private fun prepareDtoProperty(type: String, json: String, path: String = "field"): PreparationResult {
+    private fun prepareDtoProperty(type: String, json: String, path: String = "field"): PreparationResult =
+        prepareDtoSql(type, json, "SELECT #{$path}")
+
+    private fun prepareDtoSql(type: String, json: String, sql: String): PreparationResult {
         val dto = parameter(0, "query", "fixture.Query", null).copy(
             dtoProperties = JavaDtoProperties(mapOf("field" to JavaTypeIdentity(type))),
         )
         val source = xmlSource(
-            body = """<select id="find" parameterType="fixture.Query">SELECT #{$path}</select>""",
+            body = """<select id="find" parameterType="fixture.Query">$sql</select>""",
             mapperParameters = listOf(dto),
         )
         val contract = MyBatisInvocationContractFactory.build(source)
@@ -204,6 +243,30 @@ class P2CallerAuthorityParityTest {
             val result = prepareDtoProperty(type, "9".repeat(320)) as PreparationResult.Failed
             assertEquals("java-parameter-value-out-of-range", result.failure.code)
         }
+    }
+
+    @Test
+    fun declaredObjectPropertyPreservesScalarAndIndexedValuesButRejectsAmbiguousMapAccess() {
+        val type = Any::class.java.name
+        val scalar = prepareDtoProperty(type, "42") as PreparationResult.Success
+        assertEquals(integer(42), scalar.execution.orderedBindings.single().value)
+        val json = """{"size":7}"""
+        val indexed = prepareDtoSql(type, json, """SELECT 1 <if test="field['size'] == 7">WHERE active = 1</if>""")
+        assertTrue((indexed as PreparationResult.Success).execution.sqlWithPlaceholders.contains("WHERE active = 1"))
+        val ambiguous = prepareDtoSql(type, json, """SELECT 1 <if test="field.size > 0">WHERE active = 1</if>""")
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (ambiguous as PreparationResult.Failed).failure.kind)
+        assertTrue(prepareDtoProperty("fixture.Nested", json, "field.size") is PreparationResult.Failed)
+    }
+
+    @Test
+    fun nullReferencePropertyCanSkipEnumBindingWithoutAssumingItsConstants() {
+        val type = java.time.DayOfWeek::class.java.name
+        val sql = """SELECT 1 <if test="field != null">WHERE day = #{field}</if>"""
+        val skipped = prepareDtoSql(type, "null", sql) as PreparationResult.Success
+        assertEquals("SELECT 1", normalizeSql(skipped.execution.sqlWithPlaceholders))
+        val active = prepareDtoProperty(type, "null") as PreparationResult.Failed
+        assertEquals("mybatis-dto-property-type-unproven", active.failure.code)
+        assertTrue(prepareDtoSql("int", "null", sql) is PreparationResult.Failed)
     }
 
     @Test

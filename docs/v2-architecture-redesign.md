@@ -186,7 +186,10 @@ SHA-256 `fingerprint`.
      checks. The engine converts supplied properties to supported declared types before OGNL
      evaluates aliases or loops. It does not load the application class or invoke its getters.
      Records, inherited or compiled DTO types and unproven nested beans are outside this
-     binding envelope. A missing or null DTO binding is refused because the projected map
+     binding envelope. An explicit `java.lang.Object` property uses the untyped JSON path
+     with ambiguous Map operations refused. A null reference can be tested in dynamic SQL
+     without resolving an enum constant. Non-null enum fields require constant metadata
+     that DTO capture does not supply. A missing or null DTO binding is refused because the projected map
      cannot distinguish an absent key from a declared nullable property. Generated bindings
      without a unique caller require type evidence for every possible DTO input.
 2. **Unified `databaseId` Exact Matching:**

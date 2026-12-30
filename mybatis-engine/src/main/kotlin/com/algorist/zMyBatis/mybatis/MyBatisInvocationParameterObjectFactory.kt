@@ -193,7 +193,8 @@ internal object MyBatisInvocationParameterObjectFactory {
         value: Any?,
         resolvedParameterType: MyBatisParameterType?,
     ): Result {
-        val wrapper = singleCollectionWrapper(parameter, value)
+        // ParamNameResolver wraps collection instances, never a null argument.
+        val wrapper = value?.let { singleCollectionWrapper(parameter, it) }
         if (wrapper == null) {
             val singleType = resolvedParameterType
                 ?: if (parameter.enumMetadata != null) {
@@ -223,7 +224,7 @@ internal object MyBatisInvocationParameterObjectFactory {
 
     private fun singleCollectionWrapper(
         parameter: JavaMethodParameterMetadata,
-        value: Any?,
+        value: Any,
     ): LinkedHashMap<String, Any?>? {
         val rawType = parameter.typeIdentity.value.substringBefore('<').trim()
         return when {
