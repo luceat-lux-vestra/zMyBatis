@@ -177,6 +177,7 @@ public final class MyBatisSandboxAgent {
             String databaseId,
             SlotTrackingSession slotSession) {
         Configuration configuration = new Configuration();
+        configuration.setObjectWrapperFactory(new SandboxEnumValue.WrapperFactory());
         configuration.getTypeHandlerRegistry().register(UUID.class, ObjectTypeHandler.INSTANCE);
         configuration.getTypeHandlerRegistry().register(
             SandboxEnumValue.class,

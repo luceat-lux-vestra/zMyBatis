@@ -730,6 +730,48 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun mssqlExactNullsPreserveTheJdbcScaleForFractionalIsNullFallbacks() {
+        val sql = "SELECT ISNULL(?, 1.5)"
+        val decimal = binding(0, InputValue.NullValue, JAVA_BIG_DECIMAL, JDBC_DECIMAL, HANDLER_BIG_DECIMAL)
+        for (candidate in listOf(decimal, typedNull(0, JDBC_DECIMAL), typedNull(0, java.sql.JDBCType.NUMERIC.name))) {
+            val plan = plan(sql, listOf(candidate), DB_MSSQL, SqlDialect.MSSQL)
+            val result = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
+            assertEquals("SELECT ISNULL(CAST(NULL AS decimal(38, 0)), 1.5)", result.executionSql)
+        }
+        // MyBatis defaults to OTHER without a JDBC type. Java type alone cannot prove a decimal setter.
+        for (candidate in listOf(
+            binding(0, InputValue.NullValue, JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER, java.sql.JDBCType.OTHER.name),
+            binding(0, InputValue.NullValue, JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL, java.sql.JDBCType.OTHER.name),
+        )) {
+            val plan = plan(sql, listOf(candidate), DB_MSSQL, SqlDialect.MSSQL)
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                CODE_BINDING_VALUE_UNSUPPORTED,
+            )
+        }
+    }
+
+    @Test
+    fun mssqlRejectsConnectionDependentTimeAndTimestampSetters() {
+        val date = LocalDate.of(2026, 1, 1)
+        val time = LocalTime.of(12, 34, 56)
+        val timestamp = InputValue.DateTimeValue(date.atTime(time))
+        val setters = listOf(
+            binding(0, InputValue.TimeValue(time), java.sql.Time::class.java.name, "TIME", "org.apache.ibatis.type.SqlTimeTypeHandler"),
+            binding(0, timestamp, java.sql.Timestamp::class.java.name, JDBC_TIMESTAMP, "org.apache.ibatis.type.SqlTimestampTypeHandler"),
+        )
+        for (direct in setters) {
+            for (candidate in listOf(direct, unknownTemporalHandler(direct))) {
+                assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, candidate))
+            }
+        }
+        val sqlDate = binding(0, InputValue.DateValue(date), java.sql.Date::class.java.name, "DATE", "org.apache.ibatis.type.SqlDateTypeHandler")
+        assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready("CAST('2026-01-01' AS date)"), SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, sqlDate))
+        assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS datetime2)"), SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, typedNull(0, JDBC_TIMESTAMP)))
+    }
+
+    @Test
     fun mssqlExactNumbersRequireAgreementBetweenPrecisionModes() {
         val digits = "9".repeat(38)
         fun integer(value: BigInteger) = binding(0, InputValue.IntegerValue(value), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)

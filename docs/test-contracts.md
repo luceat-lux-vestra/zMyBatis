@@ -203,6 +203,9 @@ handlers and UnknownTypeHandler resolution, including positive controls for java
 values and plain NULL for typed parameters in mixed-type COALESCE. H2 also retains OffsetDateTime
 and external markers after ARRAY constructors.
 SQL Server tests reject non-null Instant and java.util.Date and check OffsetDateTime at scale seven.
+They reject non-null legacy Time and Timestamp setters with connection-dependent SQL types.
+For ISNULL with a fractional fallback, tests check decimal(38, 0) for supported DECIMAL and
+NUMERIC nulls and reject exact-number nulls with only a Java type and JDBC OTHER.
 They distinguish explicit national string nulls from nulls whose type depends on driver settings.
 Non-null SQL Server strings require the national string setter. Tests cover ordinary strings,
 characters, misleading JDBC hints and a DTO field mapped with the stock NStringTypeHandler.
@@ -218,6 +221,9 @@ ambiguous XML-only roots, indexed keys, captured bean fields and active versus s
 An XML-only DTO cannot derive the getter type for a date from JSON text. Direct bindings and
 bind aliases fail before a plan is created. Tests also reject DTO stringification in `bind`
 and retain ordinary field binding on a mapper-backed DTO with captured property types.
+Active mappings reject a normalized XML class name that differs from the mapper DTO.
+Tests convert JSON arrays in primitive array fields and lists of string arrays, with negative
+controls for primitive nulls, overflow and incompatible element types.
 The XML project fixture reads a LocalDate getter and an int field from Java source, checks
 JSON conversion for direct and bind-alias values, rejects missing active reference bindings,
 explicit primitive nulls, malformed, unknown or out-of-range input and invalidates stale DTO snapshots.
@@ -246,6 +252,8 @@ the same ambiguity check to structured JSON. The same rule applies to JSON objec
 in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain
 OGNL entry counts and indexed key access. A declared scalar element rejects structured input.
 A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`.
+For a single unnamed enum, stock MyBatis and sandbox tests compare conditional SQL for bare
+names that coincide with internal sandbox fields. Custom name and ordinal getters remain blocked.
 The enum metadata test verifies that caller mutation cannot reorder captured ordinals.
 The Java annotation fixture follows a newly added parent in an uncommitted interface edit,
 checks inherited getter detection and verifies that editing the parent invalidates the capture.

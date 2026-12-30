@@ -178,13 +178,16 @@ SHA-256 `fingerprint`.
      `com.acme.OrderSearchDto`), strip/normalize `parameterType` to `map` during statement
      projection rather than failing with `CLASS_LOADING_UNSUPPORTED`. Keep `parameterMap`, `lang`,
      `selectKey`, custom `typeHandler`, and arbitrary `#{..., javaType=...}` strictly refused.
+   - For active bindings the original normalized class name must match the single captured
+     mapper DTO exactly. A short alias or a different package cannot establish getter types.
    - For an XML-only DTO the projected map has no declared property types. Preparation refuses
      active bound mappings, including aliases, before creating an execution plan. An unselected
      branch with no active mappings does not require a property binding.
    - XML mapper methods and Java annotations capture direct instance field and getter types
      from plain, non-generic Java classes in source. The DTO source participates in freshness
      checks. The engine converts supplied properties to supported declared types before OGNL
-     evaluates aliases or loops. It does not load the application class or invoke its getters.
+     evaluates aliases or loops. Nested JSON arrays use the declared component type and
+     range checks at every array level. It does not load the application class or invoke its getters.
      Records, inherited or compiled DTO types and unproven nested beans are outside this
      binding envelope. An explicit `java.lang.Object` property uses the untyped JSON path
      with ambiguous Map operations refused. A null reference can be tested in dynamic SQL
@@ -354,11 +357,11 @@ rejects UUID objects while accepting caller-supplied strings.
 | **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE` / `FALSE` | `1` / `0` |
 | **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | `0xhex` | `X'hex'` | `X'hex'` |
 | **LocalDate** | `DATE 'YYYY-MM-DD'` with year of era and optional ` BC` (4714-11-24 BC through 5874897-12-31 AD) | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults to `DateClass.INTEGER` milliseconds) |
-| **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven |
-| **LocalDateTime / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `LocalDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults `Date`/`Timestamp` to `INTEGER` milliseconds, which compares unequal to ISO text) |
+| **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `LocalTime` only, `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven |
+| **LocalDateTime / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `LocalDateTime` only, `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `LocalDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults `Date`/`Timestamp` to `INTEGER` milliseconds, which compares unequal to ISO text) |
 | **Instant / java.util.Date / OffsetDateTime** | `OffsetDateTime` only, `TIMESTAMPTZ 'ISO-8601'` | Typed refusal (fail closed: MySQL has no session-`time_zone`-independent timezone-aware literal, and `FROM_UNIXTIME` / local `TIMESTAMP` can collapse distinct instants across DST fallback unless UTC session state is proven) | `OffsetDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` | `OffsetDateTime` only, `CAST('...' AS datetimeoffset)` | `Instant` and `java.util.Date` refused without a verified session zone for JDBC `setTimestamp`. `OffsetDateTime` uses `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or `INTEGER`/`REAL` epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
 | **UUID** | `CAST('uuid' AS uuid)` | Typed refusal | Typed refusal | `CAST('uuid' AS uniqueidentifier)` | `CAST('uuid' AS uuid)` | `'uuid'` |
-| **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` within the string restrictions above | `NULL` | `NULL` |
+| **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` within the string restrictions above. Supported DECIMAL and NUMERIC nulls use `decimal(38, 0)`. Exact-number nulls with JDBC OTHER are refused. | `NULL` | `NULL` |
 
 ---
 

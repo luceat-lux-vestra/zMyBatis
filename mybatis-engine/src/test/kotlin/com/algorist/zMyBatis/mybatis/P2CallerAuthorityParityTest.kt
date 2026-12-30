@@ -33,6 +33,7 @@ import com.algorist.zMyBatis.core.preparation.XmlMapperPreparationSource
 import com.algorist.zMyBatis.core.source.CapturedStatement
 import com.algorist.zMyBatis.core.source.JavaAnnotationStatementCapture
 import com.algorist.zMyBatis.core.source.JavaDtoProperties
+import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
 import com.algorist.zMyBatis.core.source.JavaStatementId
 import com.algorist.zMyBatis.core.source.JavaTypeIdentity
@@ -203,12 +204,12 @@ class P2CallerAuthorityParityTest {
     private fun prepareDtoProperty(type: String, json: String, path: String = DTO_FIELD): PreparationResult =
         prepareDtoSql(type, json, "SELECT #{$path}")
 
-    private fun prepareDtoSql(type: String, json: String?, sql: String): PreparationResult {
+    private fun prepareDtoSql(type: String, json: String?, sql: String, xmlType: String = "fixture.Query"): PreparationResult {
         val dto = parameter(0, "query", "fixture.Query", null).copy(
             dtoProperties = JavaDtoProperties(mapOf(DTO_FIELD to JavaTypeIdentity(type))),
         )
         val source = xmlSource(
-            body = """<select id="find" parameterType="fixture.Query">$sql</select>""",
+            body = """<select id="find" parameterType="$xmlType">$sql</select>""",
             mapperParameters = listOf(dto),
         )
         val contract = MyBatisInvocationContractFactory.build(source)
@@ -219,6 +220,67 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun normalizedXmlParameterTypeMustIdentifyTheMapperDtoForActiveBindings() {
+        val sql = "SELECT #{field}"
+        val dateType = java.time.LocalDate::class.java.name
+        val json = """"2026-01-01""""
+        for (xmlType in listOf("other.Query", "Query")) {
+            val mismatch = prepareDtoSql(dateType, json, sql, xmlType) as PreparationResult.Failed
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, mismatch.failure.kind)
+            assertEquals("xml-preparation-dto-property-type-unproven", mismatch.failure.code)
+        }
+        val ready = prepareDtoSql(dateType, json, sql) as PreparationResult.Success
+        assertEquals(InputValue.DateValue(java.time.LocalDate.of(2026, 1, 1)), ready.execution.orderedBindings.single().value)
+    }
+
+    @Test
+    fun dtoJsonArraysRetainTheirComponentTypeAtEachNestingLevel() {
+        val arrayType = IntArray::class.java.typeName
+        val direct = prepareDtoProperty(arrayType, "[1,2]", "field[1]") as PreparationResult.Success
+        assertEquals(integer(2), direct.execution.orderedBindings.single().value)
+        val nestedType = "java.util.List<java.lang.String[]>"
+        val nested = prepareDtoSql(nestedType, """[["a"]]""", """<foreach collection="field" item="row">SELECT #{row[0]}</foreach>""")
+        assertEquals(InputValue.Text("a"), (nested as PreparationResult.Success).execution.orderedBindings.single().value)
+        assertTrue(prepareDtoProperty(arrayType, "[null]") is PreparationResult.Failed)
+        assertTrue(prepareDtoProperty(arrayType, "[2147483648]") is PreparationResult.Failed)
+        assertTrue(prepareDtoProperty(nestedType, "[[1]]") is PreparationResult.Failed)
+    }
+
+    private fun stockScript(sql: String, type: Class<*>) =
+        XMLLanguageDriver().createSqlSource(Configuration(), "<script>$sql</script>", type)
+
+    private enum class Status { OPEN, CLOSED }
+
+    @Test
+    fun bareEnumLookupDoesNotExposeSandboxFields() {
+        val metadata = JavaEnumMetadata(Status.entries.map { it.name })
+        val parameter = parameter(0, "status", Status::class.java.name, null)
+        fun prepare(sql: String, enum: JavaEnumMetadata): PreparationResult {
+            val source = xmlSource("""<select id="find">$sql</select>""", listOf(parameter.copy(enumMetadata = enum)))
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val env = environment(contract, listOf(contract.requirements.single().id to InputValue.Text(Status.OPEN.name)))
+            return XmlMapperPreparationEngine.prepare(request(source, contract, env))
+        }
+        val expressions = listOf(
+            "overridesToString", "definesNamePropertyGetter", "definesOrdinalPropertyGetter",
+            "constantName == _parameter", "enumType == _parameter", "_parameter != null",
+        )
+        for (expression in expressions) {
+            val sql = """SELECT 1 <if test="$expression">WHERE active = 1</if>"""
+            val stock = stockScript(sql, Status::class.java)
+            val expected = normalizeSql(stock.getBoundSql(Status.OPEN).sql)
+            assertEquals("SELECT 1 WHERE active = 1", expected)
+            val result = prepare(sql, metadata) as PreparationResult.Success
+            assertEquals(expression, expected, normalizeSql(result.execution.sqlWithPlaceholders))
+        }
+        val custom = JavaEnumMetadata(metadata.constantNames, definesNamePropertyGetter = true, definesOrdinalPropertyGetter = true)
+        for (property in listOf("name", "ordinal", "_parameter.name", "_parameter.ordinal")) {
+            val result = prepare("""SELECT 1 <if test="$property != null">WHERE active = 1</if>""", custom)
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (result as PreparationResult.Failed).failure.kind)
+        }
+    }
+
+    @Test
     fun omittedPrimitiveFieldsMatchStockBeanValuesAndConditionalSql() {
         val bean = OracleParameterMapper.PrimitiveFields()
         val fields = bean.javaClass.fields.associate { it.name to JavaTypeIdentity(it.type.name) }
@@ -226,7 +288,7 @@ class P2CallerAuthorityParityTest {
             dtoProperties = JavaDtoProperties(fields, fields.keys),
         )
         val sql = """SELECT 1 <if test="!enabled and count == 0">WHERE total = #{total}</if>"""
-        val stock = XMLLanguageDriver().createSqlSource(Configuration(), "<script>$sql</script>", bean.javaClass)
+        val stock = stockScript(sql, bean.javaClass)
         val source = xmlSource("""<select id="find">$sql</select>""", listOf(dto))
         val empty = InputValue.ObjectValue(emptyMap())
         val envelope = payload(source, mapOf(0 to empty)).parameterObject as Map.Entry<*, *>
@@ -250,7 +312,7 @@ class P2CallerAuthorityParityTest {
         val missing = mapOf("missing" to ReflectionException::class.java, "_parameter.missing" to BuilderException::class.java)
         for (path in listOf(DTO_FIELD, "_parameter.field") + missing.keys) {
             val sql = """SELECT 1 <if test="$path == null">WHERE active = 1</if>"""
-            val stock = XMLLanguageDriver().createSqlSource(Configuration(), "<script>$sql</script>", NullableField::class.java)
+            val stock = stockScript(sql, NullableField::class.java)
             val prepared = prepareDtoSql(String::class.java.name, null, sql)
             val exception = missing[path]
             if (exception != null) {

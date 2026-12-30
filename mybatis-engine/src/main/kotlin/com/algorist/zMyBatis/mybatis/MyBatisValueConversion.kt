@@ -569,9 +569,13 @@ internal object MyBatisValueConversion {
         component: DeclaredType,
         tagNestedDtoObjects: Boolean,
     ): RuntimeValueResult {
-        if (value !is InputValue.ArrayValue) return typeMismatch()
+        // InputCodec adapts a root array, but nested JSON arrays arrive as lists.
+        val elements = when (value) {
+            is InputValue.ArrayValue -> value.elements
+            is InputValue.ListValue -> value.elements
+            else -> return typeMismatch()
+        }
         val componentClass = runtimeClass(component) ?: return unsupportedValue()
-        val elements = value.elements
         val target = ReflectArray.newInstance(componentClass, elements.size)
         for ((index, element) in elements.withIndex()) {
             when (val converted = toTypedRuntimeValue(element, component, tagNestedDtoObjects)) {

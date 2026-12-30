@@ -303,24 +303,7 @@ public final class OgnlSandboxGuard {
         PropertyAccessor enumAccessor = new PropertyAccessor() {
             @Override
             public Object getProperty(OgnlContext context, Object target, Object name) {
-                SandboxEnumValue enumValue = (SandboxEnumValue) target;
-                if ("name".equals(name)) {
-                    if (enumValue.definesNamePropertyGetter()) {
-                        throw new SecurityException(
-                            "OGNL enum custom name property getter unsupported"
-                        );
-                    }
-                    return enumValue.constantName();
-                }
-                if ("ordinal".equals(name)) {
-                    if (enumValue.definesOrdinalPropertyGetter()) {
-                        throw new SecurityException(
-                            "OGNL enum custom ordinal property getter unsupported"
-                        );
-                    }
-                    return enumValue.ordinal();
-                }
-                throw new SecurityException("OGNL enum property access denied: " + name);
+                return ((SandboxEnumValue) target).readProperty(name);
             }
 
             @Override

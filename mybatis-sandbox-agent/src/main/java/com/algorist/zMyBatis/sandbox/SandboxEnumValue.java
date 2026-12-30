@@ -1,6 +1,11 @@
 package com.algorist.zMyBatis.sandbox;
 
 import java.util.Objects;
+import org.apache.ibatis.reflection.MetaObject;
+import org.apache.ibatis.reflection.property.PropertyTokenizer;
+import org.apache.ibatis.reflection.wrapper.BeanWrapper;
+import org.apache.ibatis.reflection.wrapper.ObjectWrapper;
+import org.apache.ibatis.reflection.wrapper.ObjectWrapperFactory;
 
 /**
  * Sandbox-isolated representation of a Java {@link Enum} value preserving enum type identity,
@@ -47,28 +52,46 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
         this.definesOrdinalPropertyGetter = definesOrdinalPropertyGetter;
     }
 
-    String enumType() {
-        return enumType;
-    }
-
     String constantName() {
         return constantName;
     }
 
-    boolean overridesToString() {
-        return overridesToString;
+    Object readProperty(Object name) {
+        if ("name".equals(name) && !definesNamePropertyGetter) {
+            return constantName;
+        }
+        if ("ordinal".equals(name) && !definesOrdinalPropertyGetter && ordinal >= 0) {
+            return ordinal;
+        }
+        throw new SecurityException("OGNL enum property access denied");
     }
 
-    int ordinal() {
-        return ordinal;
-    }
+    // DynamicContext resolves bare names through MetaObject before OGNL sees the enum.
+    // Hide implementation fields so an unknown name falls back to the scalar argument.
+    static final class WrapperFactory implements ObjectWrapperFactory {
+        @Override
+        public boolean hasWrapperFor(Object value) {
+            return value instanceof SandboxEnumValue;
+        }
 
-    boolean definesNamePropertyGetter() {
-        return definesNamePropertyGetter;
-    }
+        @Override
+        public ObjectWrapper getWrapperFor(MetaObject meta, Object value) {
+            SandboxEnumValue scalar = (SandboxEnumValue) value;
+            return new BeanWrapper(meta, scalar) {
+                @Override
+                public boolean hasGetter(String name) {
+                    return "name".equals(name) || "ordinal".equals(name);
+                }
 
-    boolean definesOrdinalPropertyGetter() {
-        return definesOrdinalPropertyGetter;
+                @Override
+                public Object get(PropertyTokenizer property) {
+                    if (property.getIndex() != null || property.hasNext()) {
+                        throw new SecurityException("OGNL nested enum access denied");
+                    }
+                    return scalar.readProperty(property.getName());
+                }
+            };
+        }
     }
 
     @Override

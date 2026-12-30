@@ -62,7 +62,7 @@ object XmlMapperPreparationEngine {
         val payload = when (
             val result = MyBatisInvocationParameterObjectFactory.create(
                 request,
-                tagDtoObjects = projection.normalizedDtoParameterType || source.mapperMethod != null,
+                tagDtoObjects = projection.normalizedDtoParameterType != null || source.mapperMethod != null,
             )
         ) {
             is MyBatisInvocationParameterObjectFactory.Result.Success -> result.payload
@@ -88,10 +88,16 @@ object XmlMapperPreparationEngine {
             is IsolatedMyBatisSandbox.Result.Ready -> isolated.boundSql
             is IsolatedMyBatisSandbox.Result.Failed -> return PreparationResult.Failed(isolated.failure)
         }
-        // A normalized class name alone gives us no getter types. Mapper DTO evidence
-        // is checked per binding by MyBatisInvocationBindingCapture, including aliases.
-        if (projection.normalizedDtoParameterType && payload.dtoIds.isEmpty() && boundSql.mappings.isNotEmpty()) {
-            return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "xml-preparation-dto-property-type-unproven")
+        // Rewriting parameterType to map erases the XML getter types. Only an exact
+        // mapper DTO identity can justify binding through that projection.
+        val xmlDto = projection.normalizedDtoParameterType
+        if (xmlDto != null && boundSql.mappings.isNotEmpty()) {
+            val mapperDto = payload.dtoIds.singleOrNull()?.let { id ->
+                request.parameterContract.requirement(id)?.expectedType?.javaTypeIdentity?.declarationName
+            }
+            if (mapperDto != xmlDto) {
+                return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "xml-preparation-dto-property-type-unproven")
+            }
         }
         return finalizePreparedExecution(request, payload, boundSql)
     }

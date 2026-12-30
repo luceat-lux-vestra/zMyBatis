@@ -83,7 +83,7 @@ internal object XmlMapperPreparationProjection {
     sealed interface Result {
         data class Ready(
             val documents: List<ProjectedDocument>,
-            val normalizedDtoParameterType: Boolean = false,
+            val normalizedDtoParameterType: String? = null,
         ) : Result
         data class Failed(val failure: PreparationFailure) : Result
     }
@@ -392,8 +392,8 @@ internal object XmlMapperPreparationProjection {
         return null
     }
 
-    private fun normalizeDtoParameterType(projectedRoot: Element): Boolean {
-        if (!projectedRoot.hasAttribute(ATTR_PARAMETER_TYPE)) return false
+    private fun normalizeDtoParameterType(projectedRoot: Element): String? {
+        if (!projectedRoot.hasAttribute(ATTR_PARAMETER_TYPE)) return null
         val parameterType = projectedRoot.getAttribute(ATTR_PARAMETER_TYPE).trim()
         if (
             parameterType.isNotEmpty() &&
@@ -401,9 +401,9 @@ internal object XmlMapperPreparationProjection {
             isNormalizableDtoParameterType(parameterType)
         ) {
             projectedRoot.setAttribute(ATTR_PARAMETER_TYPE, "map")
-            return true
+            return parameterType
         }
-        return false
+        return null
     }
 
     internal fun isNormalizableDtoParameterType(parameterType: String): Boolean {

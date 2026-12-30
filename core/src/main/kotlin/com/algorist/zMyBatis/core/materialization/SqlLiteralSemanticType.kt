@@ -49,8 +49,8 @@ internal object SqlSemanticTypeResolver {
     private const val JDBC_TINYINT = "TINYINT"
     private const val JDBC_SMALLINT = "SMALLINT"
     private const val JDBC_INTEGER = "INTEGER"
-    private const val JDBC_NUMERIC = "NUMERIC"
-    private const val JDBC_DECIMAL = "DECIMAL"
+    const val JDBC_NUMERIC = "NUMERIC"
+    const val JDBC_DECIMAL = "DECIMAL"
     private const val JDBC_REAL = "REAL"
     private const val JDBC_FLOAT = "FLOAT"
     private const val JDBC_DOUBLE = "DOUBLE"
@@ -321,7 +321,7 @@ internal object SqlSemanticTypeResolver {
         SqlLiteralSemanticType.LOCAL_DATE_TIME to LocalMapping(LOCAL_DATE_TIME_TYPE, LOCAL_DATE_TIME_HANDLER),
     )
 
-    fun isZoneDependentLocalBinding(type: SqlLiteralSemanticType, metadata: PreparedBindingMetadata): Boolean {
+    fun usesLegacyLocalSetter(type: SqlLiteralSemanticType, metadata: PreparedBindingMetadata): Boolean {
         val local = localTemporalMappings[type] ?: return false
         if (metadata.mappingJavaTypeIdentity == OBJECT_TYPE && metadata.typeHandlerIdentity == UNKNOWN_HANDLER) {
             return metadata.declaredJavaTypeIdentity?.value != local.javaType

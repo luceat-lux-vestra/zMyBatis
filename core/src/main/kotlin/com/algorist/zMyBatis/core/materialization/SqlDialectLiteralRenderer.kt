@@ -35,7 +35,7 @@ internal object SqlDialectLiteralRenderer {
     private const val SQL_DATE_UPPER = "DATE"
     private const val SQL_TIMESTAMP_UPPER = "TIMESTAMP"
     private const val SQL_TIMESTAMP_WITH_TIME_ZONE = "TIMESTAMP WITH TIME ZONE"
-    private const val SQL_MSSQL_DECIMAL = "decimal(38, 10)"
+    private const val SQL_MSSQL_DECIMAL = "decimal(38, 0)"
     private const val SQL_MSSQL_DATETIMEOFFSET = "datetimeoffset"
 
     private val POSTGRES_NULL_TYPES = mapOf(
@@ -82,8 +82,6 @@ internal object SqlDialectLiteralRenderer {
         SqlLiteralSemanticType.SHORT to SQL_SMALLINT_LOWER,
         SqlLiteralSemanticType.INTEGER to "int",
         SqlLiteralSemanticType.LONG to SQL_BIGINT_LOWER,
-        SqlLiteralSemanticType.BIG_INTEGER to SQL_MSSQL_DECIMAL,
-        SqlLiteralSemanticType.BIG_DECIMAL to SQL_MSSQL_DECIMAL,
         SqlLiteralSemanticType.FLOAT to SQL_REAL_LOWER,
         SqlLiteralSemanticType.DOUBLE to "float",
         SqlLiteralSemanticType.BOOLEAN to "bit",
@@ -110,9 +108,13 @@ internal object SqlDialectLiteralRenderer {
             return renderNull(dialect, semanticType, metadata.jdbcTypeIdentity ?: metadata.effectiveJdbcTypeIdentity)
         }
 
-        if ((dialect == SqlDialect.H2 || dialect == SqlDialect.POSTGRESQL) &&
-            SqlSemanticTypeResolver.isZoneDependentLocalBinding(semanticType, metadata)
-        ) {
+        // SQL Server setTime and setTimestamp depend on sendTimeAsDatetime and datetimeParameterType.
+        val restrictLegacySetters = when (dialect) {
+            SqlDialect.MSSQL -> semanticType != SqlLiteralSemanticType.LOCAL_DATE
+            SqlDialect.H2, SqlDialect.POSTGRESQL -> true
+            else -> false
+        }
+        if (restrictLegacySetters && SqlSemanticTypeResolver.usesLegacyLocalSetter(semanticType, metadata)) {
             return RenderResult.ValueUnsupported
         }
         return renderNonNull(dialect, semanticType, binding)
@@ -266,15 +268,23 @@ internal object SqlDialectLiteralRenderer {
                 else -> castNull(POSTGRES_NULL_TYPES[semanticType])
             }
             SqlDialect.ORACLE -> castNull(ORACLE_NULL_TYPES[semanticType])
-            SqlDialect.MSSQL -> when {
-                semanticType != SqlLiteralSemanticType.STRING -> castNull(MSSQL_NULL_TYPES[semanticType])
-                jdbcType == SqlSemanticTypeResolver.JDBC_NVARCHAR || jdbcType == SqlSemanticTypeResolver.JDBC_NCHAR ->
-                    castNull("nvarchar(4000)")
-                // The connection's sendStringParametersAsUnicode flag also affects setNull.
-                else -> RenderResult.ValueUnsupported
-            }
+            SqlDialect.MSSQL -> renderMssqlNull(semanticType, jdbcType)
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
+    }
+
+    private fun renderMssqlNull(semanticType: SqlLiteralSemanticType, jdbcType: String?): RenderResult = when {
+        // A fresh setNull(DECIMAL/NUMERIC) has scale zero. A Java exact-number
+        // type with the default OTHER null does not prove a decimal declaration.
+        jdbcType == SqlSemanticTypeResolver.JDBC_DECIMAL || jdbcType == SqlSemanticTypeResolver.JDBC_NUMERIC ->
+            castNull(SQL_MSSQL_DECIMAL)
+        semanticType == SqlLiteralSemanticType.BIG_INTEGER || semanticType == SqlLiteralSemanticType.BIG_DECIMAL ->
+            RenderResult.ValueUnsupported
+        semanticType != SqlLiteralSemanticType.STRING -> castNull(MSSQL_NULL_TYPES[semanticType])
+        jdbcType == SqlSemanticTypeResolver.JDBC_NVARCHAR || jdbcType == SqlSemanticTypeResolver.JDBC_NCHAR ->
+            castNull("nvarchar(4000)")
+        // The connection's sendStringParametersAsUnicode flag also affects setNull.
+        else -> RenderResult.ValueUnsupported
     }
 
     private fun castNull(sqlType: String?): RenderResult =
