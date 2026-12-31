@@ -19,6 +19,7 @@ public interface OracleParameterMapper {
 
     Object scalar(Long value);
     Object multiple(@Param("id") Long id, @Param("name") String name);
+    Object untyped(Object data);
     Object object(HistoricalProduct product);
     Object map(Map<String, Object> value);
     Object list(List<Long> ids);

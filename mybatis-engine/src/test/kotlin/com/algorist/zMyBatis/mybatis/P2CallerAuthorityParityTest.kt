@@ -63,6 +63,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private const val COLLECTION_ALIAS = "collection"
+private const val BYTE_ARRAY_METHOD = "bytes"
 private const val ARRAY_ALIAS = "array"
 private const val VALUE_ALIAS = "value"
 private const val DTO_FIELD = "field"
@@ -158,10 +159,10 @@ class P2CallerAuthorityParityTest {
     fun nullableArrayAndCollectionRootsMatchStockResolverAndDynamicSql() {
         val script = """<script>SELECT 1 <if test="_parameter != null">WHERE 1 = 0</if></script>"""
         val configuration = Configuration()
-        for (name in listOf("bytes", "namedBytes", ARRAY_ALIAS, "list", COLLECTION_ALIAS)) {
+        for (name in listOf(BYTE_ARRAY_METHOD, "namedBytes", ARRAY_ALIAS, "list", COLLECTION_ALIAS)) {
             val method = method(name)
             val declared = method.genericParameterTypes.single()
-            val type = if (name == "bytes") ByteArray::class.java.name else declared.typeName
+            val type = if (name == BYTE_ARRAY_METHOD) ByteArray::class.java.name else declared.typeName
             val alias = if (name == "namedBytes") "ids" else null
             val parameter = parameter(0, method.parameters.single().name, type, alias)
             val source = javaFixture(script, listOf(parameter)).source
@@ -248,6 +249,8 @@ class P2CallerAuthorityParityTest {
         assertTrue(prepareDtoProperty(nestedType, "[[1]]") is PreparationResult.Failed)
     }
 
+    private fun findSelect(sql: String) = """<select id="find">$sql</select>"""
+
     private fun stockScript(sql: String, type: Class<*>) =
         XMLLanguageDriver().createSqlSource(Configuration(), "<script>$sql</script>", type)
 
@@ -258,7 +261,7 @@ class P2CallerAuthorityParityTest {
         val metadata = JavaEnumMetadata(Status.entries.map { it.name })
         val parameter = parameter(0, "status", Status::class.java.name, null)
         fun prepare(sql: String, enum: JavaEnumMetadata): PreparationResult {
-            val source = xmlSource("""<select id="find">$sql</select>""", listOf(parameter.copy(enumMetadata = enum)))
+            val source = xmlSource(findSelect(sql), listOf(parameter.copy(enumMetadata = enum)))
             val contract = MyBatisInvocationContractFactory.build(source)
             val env = environment(contract, listOf(contract.requirements.single().id to InputValue.Text(Status.OPEN.name)))
             return XmlMapperPreparationEngine.prepare(request(source, contract, env))
@@ -292,7 +295,7 @@ class P2CallerAuthorityParityTest {
         )
         val sql = """SELECT 1 <if test="!enabled and count == 0">WHERE total = #{total}</if>"""
         val stock = stockScript(sql, bean.javaClass)
-        val source = xmlSource("""<select id="find">$sql</select>""", listOf(dto))
+        val source = xmlSource(findSelect(sql), listOf(dto))
         val empty = InputValue.ObjectValue(emptyMap())
         val envelope = payload(source, mapOf(0 to empty)).parameterObject as Map.Entry<*, *>
         val actual = envelope.value as Map<*, *>
@@ -791,6 +794,39 @@ class P2CallerAuthorityParityTest {
             listOf("partial", "partial"),
             evidence.filterIsInstance<InputEvidence.Placeholder>().map { it.expression },
         )
+    }
+
+    @Test
+    fun nullableArrayAndObjectValueResetsMatchStockRawInterpolation() {
+        val sql = """<bind name="value" value="'safe'"/>SELECT '${rawOpen}value}'"""
+        val arrayInput = InputValue.ArrayValue(listOf(integer(1)))
+        val cases = listOf(
+            Triple(ARRAY_ALIAS, arrayInput, arrayOf(1L)),
+            Triple(BYTE_ARRAY_METHOD, arrayInput, byteArrayOf(1)),
+            Triple("untyped", InputValue.ObjectValue(emptyMap()), Any()),
+        )
+        for ((name, input, argument) in cases) {
+            val method = method(name)
+            val type = method.parameterTypes.single()
+            val resolver = ParamNameResolver(Configuration(), method, method.declaringClass)
+            val oracle = stockScript(sql, type)
+            val source = xmlSource(
+                body = findSelect(sql),
+                mapperParameters = listOf(parameter(0, method.parameters.single().name, type.typeName, null)),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val caller = contract.requirements.single()
+            assertTrue(name, caller.usesRawInterpolation)
+            for ((provided, runtime) in listOf(InputValue.NullValue to null, input to argument)) {
+                val stock = resolver.getNamedParams(arrayOf<Any?>(runtime))
+                val expected = normalizeSql(oracle.getBoundSql(stock).sql)
+                assertEquals(name, if (runtime == null) "SELECT ''" else "SELECT 'safe'", expected)
+                val env = environment(contract, listOf(caller.id to provided))
+                val execution = xmlSuccess(request(source, contract, env))
+                assertEquals(name, expected, normalizeSql(execution.sqlWithPlaceholders))
+                assertEquals(name, caller.id, execution.rawInterpolations.single().requirementId)
+            }
+        }
     }
 
     @Test

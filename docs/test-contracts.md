@@ -265,9 +265,13 @@ the same ambiguity check to structured JSON. The same rule applies to JSON objec
 in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain
 OGNL entry counts and indexed key access. A declared scalar element rejects structured input.
 The XML capture fixture excludes serialVersionUID, class and dollar-prefixed properties
-from DTO type and primitive-default inference. Caller tests cover a nullable direct Map
-resetting a local value before raw interpolation. A shared expression repeated twice needs
-both occurrences for each attributed caller. Removing one occurrence blocks preparation.
+from DTO type and primitive-default inference. Caller tests cover nullable direct Map and DTO inputs.
+For single unaliased `Long[]`, `byte[]` and `Object` arguments, tests compare the prepared SQL
+with stock `ParamNameResolver` and `XMLLanguageDriver`. A null argument resets the local
+`value` binding before raw interpolation. A populated array or plain object keeps the local
+binding. Both paths retain the same caller approval requirement.
+A shared expression repeated twice needs both occurrences for each attributed caller.
+Removing one occurrence blocks preparation.
 A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`.
 For a single unnamed enum, stock MyBatis and sandbox tests compare conditional SQL for bare
 names that coincide with internal sandbox fields. Custom name and ordinal getters remain blocked.
