@@ -28,6 +28,7 @@ import com.algorist.zMyBatis.core.source.XmlStatementId
 import java.io.ByteArrayInputStream
 import java.io.StringReader
 import java.nio.charset.StandardCharsets
+import java.util.Properties
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.apache.ibatis.type.SimpleTypeRegistry
@@ -519,7 +520,7 @@ object MyBatisInvocationContractFactory {
             val scan = ScanState(positionalAliases(source), valueReset(source))
             inspectNode(
                 node = rootStatement,
-                variables = emptyMap(),
+                variables = Properties(),
                 fragments = fragments,
                 fragmentStack = linkedSetOf(),
                 source = rootDocument.sourceEvidence(),
@@ -534,7 +535,7 @@ object MyBatisInvocationContractFactory {
 
         private fun inspectNode(
             node: Node,
-            variables: Map<String, String>,
+            variables: Properties,
             fragments: Map<String, FragmentRef>,
             fragmentStack: MutableSet<String>,
             source: SourceEvidence,
@@ -544,19 +545,12 @@ object MyBatisInvocationContractFactory {
                 is Element -> {
                     if (node.tagName == "property") return
                     if (node.tagName == "include") {
-                        val refid = substitute(node.getAttribute("refid"), variables)
+                        val refid = applyIncludeProperties(node.getAttribute("refid"), variables)
                         val fragment = fragments[qualifyRefid(node, refid, fragments)]
                             ?: return
                         if (!fragmentStack.add(refid)) return
 
-                        val childVariables = LinkedHashMap(variables)
-                        directChildren(node)
-                            .filter { it.tagName == "property" }
-                            .forEach { property ->
-                                val name = property.getAttribute("name")
-                                val value = substitute(property.getAttribute(VALUE), variables)
-                                if (name.isNotEmpty()) childVariables[name] = value
-                            }
+                        val childVariables = mergeIncludeProperties(node, variables)
                         val fragmentSource = fragment.document.sourceEvidence()
                         fragment.element.childNodes.forEachNode { child ->
                             inspectNode(
@@ -590,12 +584,12 @@ object MyBatisInvocationContractFactory {
 
         private fun inspectElementInputs(
             node: Element,
-            variables: Map<String, String>,
+            variables: Properties,
             source: SourceEvidence,
             scan: ScanState,
         ) {
             when (node.tagName) {
-                "if", "when" -> substitute(node.getAttribute("test"), variables).trim()
+                "if", "when" -> applyIncludeProperties(node.getAttribute("test"), variables).trim()
                     .takeIf(String::isNotEmpty)
                     ?.let { expression ->
                         scan.requiresCallerObject = true
@@ -605,9 +599,9 @@ object MyBatisInvocationContractFactory {
                         )
                     }
                 "foreach" -> {
-                    val expression = substitute(node.getAttribute(ALIAS_COLLECTION), variables).trim()
-                    val item = substitute(node.getAttribute("item"), variables)
-                    val index = substitute(node.getAttribute("index"), variables)
+                    val expression = applyIncludeProperties(node.getAttribute(ALIAS_COLLECTION), variables).trim()
+                    val item = applyIncludeProperties(node.getAttribute("item"), variables)
+                    val index = applyIncludeProperties(node.getAttribute("index"), variables)
                     scan.declareIteration(expression, item, index)
                     if (expression.isNotEmpty()) {
                         scan.requiresCallerObject = true
@@ -615,8 +609,8 @@ object MyBatisInvocationContractFactory {
                     }
                 }
                 "bind" -> {
-                    val name = substitute(node.getAttribute("name"), variables)
-                    val expression = substitute(node.getAttribute(VALUE), variables).trim()
+                    val name = applyIncludeProperties(node.getAttribute("name"), variables)
+                    val expression = applyIncludeProperties(node.getAttribute(VALUE), variables).trim()
                     if (name.isNotEmpty()) scan.bind(name, expression)
                     if (expression.isNotEmpty() && !isSelfContainedBindLiteral(expression)) {
                         scan.requiresCallerObject = true
@@ -628,11 +622,11 @@ object MyBatisInvocationContractFactory {
 
         private fun inspectText(
             node: Node,
-            variables: Map<String, String>,
+            variables: Properties,
             scan: ScanState,
             source: SourceEvidence,
         ) {
-            val text = substitute(node.nodeValue.orEmpty(), variables)
+            val text = applyIncludeProperties(node.nodeValue.orEmpty(), variables)
             boundPlaceholder.findAll(text).forEach { match ->
                 val expression = match.groupValues[1].substringBefore(',').trim()
                 val root = expression.substringBefore('.').substringBefore('[').trim()
@@ -702,13 +696,6 @@ object MyBatisInvocationContractFactory {
             val namespace = mapper?.getAttribute("namespace").orEmpty()
             val qualified = "$namespace.$refid"
             return if (qualified in fragments) qualified else refid
-        }
-
-        private fun substitute(
-            value: String,
-            variables: Map<String, String>,
-        ): String = rawInterpolation.replace(value) { match ->
-            variables[match.groupValues[1]] ?: match.value
         }
 
         private fun directChildren(parent: Element): List<Element> = buildList {

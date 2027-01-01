@@ -13,8 +13,10 @@ import com.algorist.zMyBatis.core.source.XmlStatementId
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.util.Properties
 import org.apache.ibatis.builder.xml.XMLMapperBuilder
 import org.apache.ibatis.mapping.BoundSql
+import org.apache.ibatis.parsing.PropertyParser
 import org.apache.ibatis.session.Configuration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -250,6 +252,31 @@ class XmlMapperPreparationProjectionParityTest {
         assertFalse(projected.contains("example.Payload"))
         assertFalse(projected.contains("example.Driver"))
         assertTrue(projected.contains("SELECT 1"))
+    }
+
+    @Test
+    fun includeLengthMatchesStockEscapingAndDefaultsBeforeAllocation() {
+        val properties = Properties().apply {
+            setProperty("v", "x")
+            setProperty("a}b", "longer")
+            setProperty("empty", "")
+        }
+        val samples = listOf(
+            "\${v}".repeat(32), "\\\${v}", "\${empty}", "\${missing}", "\${a\\}b}",
+            "\${v:fallback}", "\${missing:fallback}", "\${v::other}", "\${v", "a\${v}b",
+        )
+        fun compare() {
+            for (sample in samples) {
+                val expected = PropertyParser.parse(sample, properties)
+                assertEquals(expected, applyIncludeProperties(sample, properties))
+                assertEquals(expected.length.toLong(), expandedIncludeLength(sample, properties))
+            }
+        }
+        compare()
+        properties.setProperty(PropertyParser.KEY_ENABLE_DEFAULT_VALUE, "true")
+        compare()
+        properties.setProperty(PropertyParser.KEY_DEFAULT_VALUE_SEPARATOR, "::")
+        compare()
     }
 
     @Test

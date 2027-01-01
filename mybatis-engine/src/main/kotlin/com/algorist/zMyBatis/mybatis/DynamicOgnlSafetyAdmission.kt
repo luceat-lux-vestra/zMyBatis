@@ -9,7 +9,6 @@ import java.util.Properties
 import org.apache.ibatis.builder.BuilderException
 import org.apache.ibatis.builder.xml.XMLMapperEntityResolver
 import org.apache.ibatis.parsing.GenericTokenParser
-import org.apache.ibatis.parsing.PropertyParser
 import org.apache.ibatis.parsing.XNode
 import org.apache.ibatis.parsing.XPathParser
 import org.w3c.dom.Element
@@ -770,20 +769,6 @@ internal object DynamicOgnlSafetyAdmission {
         return walkIncludeTargets(targets, fragmentIndex, mergedProps, state, depth, budget)
     }
 
-    private fun mergeIncludeProperties(element: Element, includeProps: Properties): Properties =
-        Properties().apply {
-            putAll(includeProps)
-            val children = element.childNodes
-            for (i in 0 until children.length) {
-                val prop = children.item(i) as? Element ?: continue
-                if (prop.tagName != "property") continue
-                val propName = applyIncludeProperties(prop.getAttribute("name"), includeProps)
-                if (propName.isNotEmpty()) {
-                    setProperty(propName, applyIncludeProperties(prop.getAttribute(VALUE_CONTEXT), includeProps))
-                }
-            }
-        }
-
     private fun walkIncludeTargets(
         targets: List<FragmentEntry>,
         fragmentIndex: FragmentIndex,
@@ -815,9 +800,6 @@ internal object DynamicOgnlSafetyAdmission {
         val expression = applyIncludeProperties(element.getAttribute(attributeName), includeProps)
         return if (expression.isNotBlank()) inspectEnumRelationalExpressions(listOf(expression), state) else null
     }
-
-    private fun applyIncludeProperties(text: String, includeProps: Properties): String =
-        if (includeProps.isEmpty || rawOpen !in text) text else PropertyParser.parse(text, includeProps)
 
     private fun isParserDepthLimitFailure(failure: BuilderException): Boolean =
         generateSequence<Throwable>(failure) { it.cause }

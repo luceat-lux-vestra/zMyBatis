@@ -1131,6 +1131,49 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun escapedIncludePropertyKeepsRuntimeCallerApproval() {
+        val source = xmlSource(
+            body = """
+                <sql id="leaf">SELECT ${rawOpen}v}</sql>
+                <sql id="forward">
+                    <include refid="leaf"><property name="v" value="\${rawOpen}v}"/></include>
+                </sql>
+                <select id="find">
+                    <include refid="forward"><property name="v" value="fixed"/></include>
+                </select>
+            """.trimIndent(),
+            mapperParameters = listOf(parameter(0, "v", String::class.java.name, "v")),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val caller = contract.requirements.single()
+        assertTrue(caller.usesRawInterpolation)
+        val inputs = environment(contract, listOf(caller.id to InputValue.Text("chosen")))
+        val prepared = xmlSuccess(request(source, contract, inputs))
+        assertEquals("SELECT chosen", normalizeSql(prepared.sqlWithPlaceholders))
+        assertTrue(prepared.rawInterpolations.any { it.requirementId == caller.id })
+    }
+
+    @Test
+    fun nestedIncludesDistinguishEscapedTokensFromGrowingReplacements() {
+        fun chain(replacement: String): XmlMapperPreparationSource = xmlSource(
+            body = buildString {
+                append("""<sql id="f0">SELECT ${rawOpen}v}</sql>""")
+                for (level in 1..5) {
+                    append("""<sql id="f$level"><include refid="f${level - 1}">""")
+                    append("""<property name="v" value="$replacement"/></include></sql>""")
+                }
+                append("""<select id="find"><include refid="f5"><property name="v" value="seed"/></include></select>""")
+            },
+        )
+        val token = "${rawOpen}v}"
+        val escaped = MyBatisInvocationContractFactory.build(chain("\\$token".repeat(4)))
+        val uses = escaped.requirements.single().provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
+        assertEquals(List(4) { "v" }, uses.map { it.expression })
+        val growing = MyBatisInvocationContractFactory.build(chain(token.repeat(16)))
+        assertEquals("xml-include-expansion-budget-exceeded", growing.blockingProblems.single().code)
+    }
+
+    @Test
     fun parameterizedIncludePropertyDoesNotBecomeRuntimeRawCallerInput() {
         val source = xmlSource(
             body = """

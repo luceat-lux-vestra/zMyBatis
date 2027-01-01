@@ -308,7 +308,12 @@ The XML adapter fixture captures two successive parent additions from uncommitte
 in one invocation and checks the inherited getter and source snapshots.
 Projection tests reject padded DTO type names, preserve the exact valid name and
 bound repeated fragment expansion by node and text cost, including property replacements.
-A small shared graph remains admissible. Sequential enum binding tests cover 4,096 names
+A small shared graph remains admissible. Separate source and expanded text limits
+bound traversal and substitution. The length oracle compares escaped delimiters,
+missing keys and default values with the stock MyBatis property parser. Nested
+include tests preserve raw caller approval for escaped references and reject
+multiplicative substitutions before allocating the next property scope.
+Sequential enum binding tests cover 4,096 names
 in one scope and distinguish conditional shadows from assignments in every branch.
 Stock MyBatis comparisons preserve whitespace in bind names and caller approval for
 a scalar foreach item named _parameter that sets value without an earlier local bind.
