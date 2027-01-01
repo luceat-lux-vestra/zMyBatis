@@ -71,6 +71,9 @@ private const val BOXED_LONG = "java.lang.Long"
 private const val VALUE_ALIAS = "value"
 private const val DTO_FIELD = "field"
 private const val ENABLED = "enabled"
+private const val STATUS_PARAM = "status"
+private const val ORDINAL_PROPERTY = "ordinal"
+private const val PARAMETER_NOT_NULL = "_parameter != null"
 
 class P2CallerAuthorityParityTest {
     private val rawOpen = String(charArrayOf(36.toChar(), 123.toChar()))
@@ -267,6 +270,9 @@ class P2CallerAuthorityParityTest {
 
     private fun findSelect(sql: String) = """<select id="find">$sql</select>"""
 
+    private fun selectIfActive(condition: String) =
+        """SELECT 1 <if test="$condition">WHERE active = 1</if>"""
+
     private fun stockScript(sql: String, type: Class<*>) =
         XMLLanguageDriver().createSqlSource(Configuration(), "<script>$sql</script>", type)
 
@@ -275,7 +281,7 @@ class P2CallerAuthorityParityTest {
     @Test
     fun bareEnumLookupDoesNotExposeSandboxFields() {
         val metadata = JavaEnumMetadata(Status.entries.map { it.name })
-        val parameter = parameter(0, "status", Status::class.java.name, null)
+        val parameter = parameter(0, STATUS_PARAM, Status::class.java.name, null)
         fun prepare(sql: String, enum: JavaEnumMetadata): PreparationResult {
             val source = xmlSource(findSelect(sql), listOf(parameter.copy(enumMetadata = enum)))
             val contract = MyBatisInvocationContractFactory.build(source)
@@ -285,19 +291,19 @@ class P2CallerAuthorityParityTest {
         // MyBatis ContextMap falls back to the scalar when there is no getter for a bare name.
         val expressions = listOf(
             "overridesToString", "definesNamePropertyGetter", "definesOrdinalPropertyGetter", "propertyNames == _parameter",
-            "constantName == _parameter", "enumType == _parameter", "_parameter != null",
+            "constantName == _parameter", "enumType == _parameter", PARAMETER_NOT_NULL,
         )
         for (expression in expressions) {
-            val sql = """SELECT 1 <if test="$expression">WHERE active = 1</if>"""
+            val sql = selectIfActive(expression)
             val stock = stockScript(sql, Status::class.java)
             val expected = normalizeSql(stock.getBoundSql(Status.OPEN).sql)
             assertEquals("SELECT 1 WHERE active = 1", expected)
             val result = prepare(sql, metadata) as PreparationResult.Success
             assertEquals(expression, expected, normalizeSql(result.execution.sqlWithPlaceholders))
         }
-        val custom = JavaEnumMetadata(metadata.constantNames, declaredProperties = setOf("name", "ordinal"))
-        for (property in listOf("name", "ordinal", "_parameter.name", "_parameter.ordinal")) {
-            val result = prepare("""SELECT 1 <if test="$property != null">WHERE active = 1</if>""", custom)
+        val custom = JavaEnumMetadata(metadata.constantNames, declaredProperties = setOf("name", ORDINAL_PROPERTY))
+        for (property in listOf("name", ORDINAL_PROPERTY, "_parameter.name", "_parameter.ordinal")) {
+            val result = prepare(selectIfActive("$property != null"), custom)
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (result as PreparationResult.Failed).failure.kind)
         }
     }
@@ -305,7 +311,7 @@ class P2CallerAuthorityParityTest {
     @Test
     fun bareEnumNameAndOrdinalFailClosedMatchingStockMyBatis() {
         val metadata = JavaEnumMetadata(Status.entries.map { it.name })
-        val parameter = parameter(0, "status", Status::class.java.name, null).copy(enumMetadata = metadata)
+        val parameter = parameter(0, STATUS_PARAM, Status::class.java.name, null).copy(enumMetadata = metadata)
         fun prepare(sql: String): PreparationResult {
             val source = xmlSource(findSelect(sql), listOf(parameter))
             val contract = MyBatisInvocationContractFactory.build(source)
@@ -316,7 +322,7 @@ class P2CallerAuthorityParityTest {
         // Stock MyBatis fails to read private Enum.ordinal/name via MetaObject on encapsulated JVMs.
         val javaLangOpened = Enum::class.java.module.isOpen("java.lang", Reflector::class.java.module)
         for (expression in listOf("ordinal == 0", "name == 'OPEN'")) {
-            val sql = """SELECT 1 <if test="$expression">WHERE active = 1</if>"""
+            val sql = selectIfActive(expression)
             if (!javaLangOpened) {
                 assertThrows(InaccessibleObjectException::class.java) {
                     stockScript(sql, Status::class.java).getBoundSql(Status.OPEN)
@@ -331,15 +337,15 @@ class P2CallerAuthorityParityTest {
         }
 
         // Qualified enum properties and null check continue to match stock MyBatis.
-        for (expression in listOf("_parameter != null", "_parameter.ordinal == 0", "_parameter.name == 'OPEN'")) {
-            val sql = """SELECT 1 <if test="$expression">WHERE active = 1</if>"""
+        for (expression in listOf(PARAMETER_NOT_NULL, "_parameter.ordinal == 0", "_parameter.name == 'OPEN'")) {
+            val sql = selectIfActive(expression)
             val expected = normalizeSql(stockScript(sql, Status::class.java).getBoundSql(Status.OPEN).sql)
             val result = prepare(sql) as PreparationResult.Success
             assertEquals(expression, expected, normalizeSql(result.execution.sqlWithPlaceholders))
         }
 
         // Ordinary enum bindings resolve via TypeHandlerRegistry without touching bare properties.
-        for (placeholder in listOf("status", "_parameter", "name", "ordinal")) {
+        for (placeholder in listOf(STATUS_PARAM, "_parameter", "name", ORDINAL_PROPERTY)) {
             val sql = "SELECT #{$placeholder}"
             val expected = normalizeSql(stockScript(sql, Status::class.java).getBoundSql(Status.OPEN).sql)
             val result = prepare(sql) as PreparationResult.Success
