@@ -395,11 +395,18 @@ object MyBatisInvocationContractFactory {
         if (rawUses.isEmpty() || parameters.isEmpty()) return emptyMap()
         if (parameters.size == 1) return mapOf(parameters.single().index to rawUses)
 
+        val primaryNames = parameters.associateWith { parameter ->
+            parameter.myBatisParamAlias ?: parameter.sourceName ?: parameter.index.toString()
+        }
+        val reservedPrimary = primaryNames.values.toSet()
         val aliases = buildMap {
             parameters.forEachIndexed { ordinal, parameter ->
-                parameter.myBatisParamAlias?.let { put(it, parameter.index) }
-                parameter.sourceName?.let { putIfAbsent(it, parameter.index) }
-                putIfAbsent("param${ordinal + 1}", parameter.index)
+                val primary = primaryNames.getValue(parameter)
+                put(primary, parameter.index)
+                val generic = "param${ordinal + 1}"
+                if (generic !in reservedPrimary) {
+                    put(generic, parameter.index)
+                }
             }
         }
         val result = linkedMapOf<Int, MutableList<RawUse>>()

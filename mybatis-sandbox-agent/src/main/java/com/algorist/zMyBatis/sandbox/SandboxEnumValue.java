@@ -81,17 +81,15 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
             return new BeanWrapper(meta, scalar) {
                 @Override
                 public boolean hasGetter(String name) {
-                    // A declared field or getter must reach readProperty and fail closed.
-                    // Returning false here would silently replace it with the enum itself.
+                    // Declared properties and inherited private Enum fields (name/ordinal) must
+                    // reach get(...) and fail closed rather than falling back to the enum scalar
+                    // or fabricating values that stock MyBatis rejects on encapsulated JVMs.
                     return scalar.propertyNames.contains(name) || "name".equals(name) || "ordinal".equals(name);
                 }
 
                 @Override
                 public Object get(PropertyTokenizer property) {
-                    if (property.getIndex() != null || property.hasNext()) {
-                        throw new SecurityException("OGNL nested enum access denied");
-                    }
-                    return scalar.readProperty(property.getName());
+                    throw new SecurityException("OGNL bare enum property access denied");
                 }
             };
         }

@@ -175,6 +175,9 @@ class DatabaseToolsTargetResolverTest {
         assertEquals(SqlDialect.MYSQL, unknown.sqlDialect)
         assertFalse(unknown.bindingModes.mysqlFractionalSeconds)
         assertFalse(resolveDatabaseToolsTarget(descriptor, { throw AssertionError() }) { Dbms.MARIA }.bindingModes.mysqlFractionalSeconds)
+        assertThrows(AssertionError::class.java) {
+            resolveDatabaseToolsTarget(descriptor, { throw AssertionError() }) { Dbms.MYSQL }
+        }
         assertThrows(CancellationException::class.java) {
             resolveDatabaseToolsTarget(descriptor, { throw CancellationException() }) { Dbms.MYSQL }
         }

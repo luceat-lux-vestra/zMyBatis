@@ -265,9 +265,10 @@ internal object SqlDialectLiteralRenderer {
 
     private fun renderMysqlString(value: String): RenderResult {
         // Mode-safe across both NO_BACKSLASH_ESCAPES=OFF and NO_BACKSLASH_ESCAPES=ON:
-        // plain single-quoted strings when free of '\' and NUL; hex CONVERT otherwise.
+        // parenthesized single-quoted strings when free of '\' and NUL (preventing
+        // adjacent-literal concatenation with implicit quoted aliases); hex CONVERT otherwise.
         if ('\\' !in value && '\u0000' !in value) {
-            return RenderResult.Ready(singleQuoted(value))
+            return RenderResult.Ready("(${singleQuoted(value)})")
         }
         val hex = bytesToHex(value.toByteArray(StandardCharsets.UTF_8))
         // Decode the bytes first, then restore character_set_connection and

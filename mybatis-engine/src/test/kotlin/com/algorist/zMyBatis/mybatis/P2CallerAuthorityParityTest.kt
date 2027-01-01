@@ -58,6 +58,7 @@ import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver
 import org.apache.ibatis.session.Configuration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -297,6 +298,87 @@ class P2CallerAuthorityParityTest {
         for (property in listOf("name", "ordinal", "_parameter.name", "_parameter.ordinal")) {
             val result = prepare("""SELECT 1 <if test="$property != null">WHERE active = 1</if>""", custom)
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (result as PreparationResult.Failed).failure.kind)
+        }
+    }
+
+    @Test
+    fun bareEnumNameAndOrdinalFailClosedMatchingStockMyBatis() {
+        val metadata = JavaEnumMetadata(Status.entries.map { it.name })
+        val parameter = parameter(0, "status", Status::class.java.name, null).copy(enumMetadata = metadata)
+        fun prepare(sql: String): PreparationResult {
+            val source = xmlSource(findSelect(sql), listOf(parameter))
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val env = environment(contract, listOf(contract.requirements.single().id to InputValue.Text(Status.OPEN.name)))
+            return XmlMapperPreparationEngine.prepare(request(source, contract, env))
+        }
+
+        // On encapsulated JVMs without --add-opens java.base/java.lang, stock MyBatis fails
+        // to read bare java.lang.Enum.ordinal/name fields via MetaObject.
+        for (expression in listOf("ordinal == 0", "name == 'OPEN'")) {
+            val sql = """SELECT 1 <if test="$expression">WHERE active = 1</if>"""
+            val stockFailure = try {
+                stockScript(sql, Status::class.java).getBoundSql(Status.OPEN)
+                null
+            } catch (t: Throwable) {
+                t
+            }
+            assertNotNull("Expected stock MyBatis to throw for bare $expression on current JVM", stockFailure)
+            val result = prepare(sql)
+            assertEquals(
+                "Expected fail-closed refusal for bare $expression",
+                PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                (result as PreparationResult.Failed).failure.kind,
+            )
+        }
+
+        // Qualified enum properties and null check continue to match stock MyBatis.
+        for (expression in listOf("_parameter != null", "_parameter.ordinal == 0", "_parameter.name == 'OPEN'")) {
+            val sql = """SELECT 1 <if test="$expression">WHERE active = 1</if>"""
+            val expected = normalizeSql(stockScript(sql, Status::class.java).getBoundSql(Status.OPEN).sql)
+            val result = prepare(sql) as PreparationResult.Success
+            assertEquals(expression, expected, normalizeSql(result.execution.sqlWithPlaceholders))
+        }
+
+        // Ordinary enum bindings resolve via TypeHandlerRegistry without touching bare properties.
+        for (placeholder in listOf("status", "_parameter", "name", "ordinal")) {
+            val sql = "SELECT #{$placeholder}"
+            val expected = normalizeSql(stockScript(sql, Status::class.java).getBoundSql(Status.OPEN).sql)
+            val result = prepare(sql) as PreparationResult.Success
+            assertEquals(placeholder, expected, normalizeSql(result.execution.sqlWithPlaceholders))
+            assertEquals(placeholder, InputValue.Text(Status.OPEN.name), result.execution.orderedBindings.single().value)
+        }
+    }
+
+    @Test
+    fun localDerivedRawRootUsesReservedPrimaryNameAliasPrecedence() {
+        val parameters = listOf(
+            parameter(0, "first", String::class.java.name, null),
+            parameter(1, "param1", String::class.java.name, null),
+        )
+        for (xml in listOf(
+            """<select id="find"><bind name="local" value="param1"/>SELECT ${rawOpen}local}</select>""",
+            """<select id="find">SELECT ${rawOpen}param1}</select>""",
+        )) {
+            val source = xmlSource(xml, parameters)
+            val contract = MyBatisInvocationContractFactory.build(source)
+            assertEquals(2, contract.requirements.size)
+            assertFalse("first must not gain raw approval for param1", contract.requirements[0].usesRawInterpolation)
+            assertTrue("param1 must carry raw approval", contract.requirements[1].usesRawInterpolation)
+            val env = environment(
+                contract,
+                listOf(
+                    contract.requirements[0].id to InputValue.Text("ignored"),
+                    contract.requirements[1].id to InputValue.Text("42"),
+                ),
+            )
+            val prepared = xmlSuccess(request(source, contract, env))
+            val stockParam = linkedMapOf<String, Any?>("first" to "ignored", "param1" to "42", "param2" to "42")
+            val stockSql = normalizeSql(
+                stockScript(xml.substringAfter("""<select id="find">""").substringBefore("</select>"), Map::class.java)
+                    .getBoundSql(stockParam).sql,
+            )
+            assertEquals(stockSql, normalizeSql(prepared.sqlWithPlaceholders))
+            assertTrue(prepared.rawInterpolations.any { it.requirementId == contract.requirements[1].id })
         }
     }
 

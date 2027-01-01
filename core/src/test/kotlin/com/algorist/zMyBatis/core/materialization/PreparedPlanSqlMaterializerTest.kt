@@ -322,7 +322,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
         assertEquals(
-            "SELECT CAST(CONVERT(X'615c62' USING utf8mb4) AS CHAR), TRUE, '$uuid', X'0a', 'A', NULL",
+            "SELECT CAST(CONVERT(X'615c62' USING utf8mb4) AS CHAR), TRUE, ('$uuid'), X'0a', ('A'), NULL",
             mysql.executionSql,
         )
 
@@ -987,6 +987,33 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialectLiteralRenderer.RenderResult.Ready("CAST(CONVERT(X'610062' USING utf8mb4) AS CHAR)"),
             SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, varchar(0, "a\u0000b")),
         )
+    }
+
+    @Test
+    fun mysqlStringLiteralsStaySeparateFromImplicitQuotedAliases() {
+        val plain = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ? 'label'", listOf(varchar(0, "x")), DB_MYSQL, SqlDialect.MYSQL),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals("SELECT ('x') 'label'", plain.executionSql)
+
+        val explicitAs = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ? AS 'label'", listOf(varchar(0, "x")), DB_MYSQL, SqlDialect.MYSQL),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals("SELECT ('x') AS 'label'", explicitAs.executionSql)
+
+        val backslash = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan("SELECT ? 'label'", listOf(varchar(0, "a\\b")), DB_MYSQL, SqlDialect.MYSQL),
+                acceptAllValidator,
+            ),
+        )
+        assertEquals("SELECT CAST(CONVERT(X'615c62' USING utf8mb4) AS CHAR) 'label'", backslash.executionSql)
     }
 
     private val verifiedMssql = JdbcBindingModes(mssqlTime = true, mssqlDateTime2 = true)

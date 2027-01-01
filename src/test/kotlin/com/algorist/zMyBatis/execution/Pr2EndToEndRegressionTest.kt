@@ -188,7 +188,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             Triple(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL,
                 "SELECT id FROM orders WHERE status = CAST(E'OPEN' AS varchar) AND balance = balance-CAST('-5' AS numeric) AND owner_id = CAST('$ownerId' AS uuid)"),
             Triple(ConventionalMyBatisDatabaseIds.MYSQL, SqlDialect.MYSQL,
-                "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-CAST('-5' AS DECIMAL(1, 0)) AND owner_id = '$ownerId'"),
+                "SELECT id FROM orders WHERE status = ('OPEN') AND balance = balance-CAST('-5' AS DECIMAL(1, 0)) AND owner_id = ('$ownerId')"),
             Triple(ConventionalMyBatisDatabaseIds.ORACLE, SqlDialect.ORACLE,
                 "SELECT id FROM orders WHERE status = CAST('OPEN' AS VARCHAR2(4000)) AND balance = balance-(-5) AND owner_id = CAST('$ownerId' AS VARCHAR2(4000))"),
             Triple(ConventionalMyBatisDatabaseIds.MSSQL, SqlDialect.MSSQL,
