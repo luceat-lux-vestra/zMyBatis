@@ -119,8 +119,19 @@ labels:
     classified heuristically.
 
 liveSettingsReadback:
-  # Inspect relevant live settings on change and merge/release preflight.
-  # No recurring audit or dedicated audit credential. Missing fields remain unverified.
+  # Ordinary, unrelated PRs rely on native mergeability, required checks
+  # (Merge Gate), relevant review, and readable live enforcement with no extra
+  # settings readback.
+  # Triggered live readback verifies affected controls on relevant settings,
+  # governance, or workflow changes and again at merge preflight for those
+  # relevant changes (when relevance is uncertain, treat the control as
+  # affected and read it back or escalate); targeted admin readback is needed
+  # only when ordinary authorized access cannot prove an affected required
+  # control.
+  # Unrelated missing or omitted fields remain UNVERIFIED and do not block
+  # ordinary PRs. Release tag creation and publication retain the mandatory
+  # main/tag ruleset preflight in docs/release-recovery.md.
+  # No recurring audit, routine settings gate, or dedicated audit credential.
   # PR #236 retired the legacy failure-triage pull_request_target workflow.
   # Repository Actions policy 5153 was created solely for that removed path and
   # must not remain as an independent live exception.
