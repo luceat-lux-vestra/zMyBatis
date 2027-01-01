@@ -55,6 +55,8 @@ class PreparedExecutionPlanTest {
     @Test
     fun fingerprintIsDeterministicAndSensitiveToExecutableAuthority() {
         val baseline = plan()
+        assertEquals(baseline, plan())
+        assertEquals(baseline.hashCode(), plan().hashCode())
         assertEquals(baseline.fingerprint, plan().fingerprint)
 
         val variants = listOf(
@@ -77,8 +79,18 @@ class PreparedExecutionPlanTest {
         )
 
         variants.forEach { variant ->
+            assertNotEquals(baseline, variant)
             assertNotEquals(baseline.fingerprint, variant.fingerprint)
         }
+    }
+
+    @Test
+    fun zeroSignIsPartOfNumericInputIdentity() {
+        fun fingerprint(value: InputValue) = plan(firstBindingValueOverride = value).fingerprint
+        val integer = InputValue.IntegerValue(java.math.BigInteger.ZERO)
+        val decimal = InputValue.DecimalValue(java.math.BigDecimal.ZERO)
+        assertNotEquals(fingerprint(integer), fingerprint(integer.copy(negativeZero = true)))
+        assertNotEquals(fingerprint(decimal), fingerprint(decimal.copy(negativeZero = true)))
     }
 
     @Test

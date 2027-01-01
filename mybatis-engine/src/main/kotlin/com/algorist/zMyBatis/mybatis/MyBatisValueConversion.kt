@@ -361,8 +361,8 @@ internal object MyBatisValueConversion {
             is InputValue.Text -> textRuntimeValue(value.value, rawTypeName)
             is InputValue.RawText -> stringOnlyRuntimeValue(value.value, rawTypeName)
             is InputValue.BooleanValue -> booleanRuntimeValue(value.value, rawTypeName)
-            is InputValue.IntegerValue -> integerRuntimeValue(value.value, rawTypeName)
-            is InputValue.DecimalValue -> decimalRuntimeValue(value.value, rawTypeName)
+            is InputValue.IntegerValue -> integerRuntimeValue(value.value, rawTypeName, value.negativeZero)
+            is InputValue.DecimalValue -> decimalRuntimeValue(value.value, rawTypeName, value.negativeZero)
             is InputValue.DateValue,
             is InputValue.TimeValue,
             is InputValue.DateTimeValue,
@@ -649,7 +649,7 @@ internal object MyBatisValueConversion {
         return arguments
     }
 
-    private fun integerRuntimeValue(value: BigInteger, rawTypeName: String): RuntimeValueResult = try {
+    private fun integerRuntimeValue(value: BigInteger, rawTypeName: String, negativeZero: Boolean): RuntimeValueResult = try {
         when (rawTypeName) {
             "byte", "java.lang.Byte" -> RuntimeValueResult.Ready(value.byteValueExact())
             "short", "java.lang.Short" -> RuntimeValueResult.Ready(value.shortValueExact())
@@ -658,20 +658,20 @@ internal object MyBatisValueConversion {
             "java.math.BigInteger" -> RuntimeValueResult.Ready(value)
             // Whole JSON numbers also satisfy decimal declarations. Convert exactly
             // before applying the existing finite checks for Float and Double.
-            else -> decimalRuntimeValue(value.toBigDecimal(), rawTypeName)
+            else -> decimalRuntimeValue(value.toBigDecimal(), rawTypeName, negativeZero)
         }
     } catch (_: ArithmeticException) {
         outOfRange()
     }
 
-    private fun decimalRuntimeValue(value: BigDecimal, rawTypeName: String): RuntimeValueResult = when (rawTypeName) {
+    private fun decimalRuntimeValue(value: BigDecimal, rawTypeName: String, negativeZero: Boolean): RuntimeValueResult = when (rawTypeName) {
         "float", "java.lang.Float" -> {
             val converted = value.toFloat()
-            if (converted.toDouble().canCaptureDecimal()) RuntimeValueResult.Ready(converted) else outOfRange()
+            if (!negativeZero && converted.toDouble().canCaptureDecimal()) RuntimeValueResult.Ready(converted) else outOfRange()
         }
         "double", "java.lang.Double" -> {
             val converted = value.toDouble()
-            if (converted.canCaptureDecimal()) RuntimeValueResult.Ready(converted) else outOfRange()
+            if (!negativeZero && converted.canCaptureDecimal()) RuntimeValueResult.Ready(converted) else outOfRange()
         }
         "java.math.BigDecimal" -> RuntimeValueResult.Ready(value)
         else -> typeMismatch()

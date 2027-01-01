@@ -646,6 +646,21 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         return XmlMapperPreparationEngine.prepare(request.request)
     }
 
+    fun testDependentDtoMustFitTheSameSourceLimitAsTheMapper() {
+        val dto = "package fixture; public class Query { public int id; /*${"x".repeat(256)}*/ }"
+        myFixture.addFileToProject("fixture/Query.java", dto)
+        val mapper = "package fixture; interface OrderMapper { Object find(Query query); }"
+        myFixture.addFileToProject(ORDER_MAPPER_PATH, mapper)
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val statement = statementId(ORDER_MAPPER_CLASS, "find")
+        assertFailure(
+            XmlMapperMethodCaptureAdapter.capture(project, statement, maxSourceLength = mapper.length),
+            XmlMapperMethodCaptureFailure.MAPPER_SOURCE_TOO_LARGE,
+        )
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statement, maxSourceLength = dto.length))
+        assertNotNull(capture.parameters.single().dtoProperties)
+    }
+
     fun testNestedDtoRequiresTheCapturedBinaryNameInXml() {
         myFixture.addFileToProject(
             "fixture/Outer.java",

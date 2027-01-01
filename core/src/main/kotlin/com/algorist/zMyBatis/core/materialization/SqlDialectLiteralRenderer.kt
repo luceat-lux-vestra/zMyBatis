@@ -4,6 +4,7 @@ import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.input.InputValue
 import com.algorist.zMyBatis.core.preparation.PreparedBinding
+import com.algorist.zMyBatis.core.preparation.PreparedBindingMetadata
 import java.nio.charset.StandardCharsets
 
 /**
@@ -80,7 +81,6 @@ internal object SqlDialectLiteralRenderer {
     )
 
     private val MSSQL_NULL_TYPES = mapOf(
-        SqlLiteralSemanticType.BYTE to SQL_SMALLINT_LOWER,
         SqlLiteralSemanticType.SHORT to SQL_SMALLINT_LOWER,
         SqlLiteralSemanticType.INTEGER to "int",
         SqlLiteralSemanticType.LONG to SQL_BIGINT_LOWER,
@@ -110,19 +110,39 @@ internal object SqlDialectLiteralRenderer {
             ?: return RenderResult.MetadataUnsupported
 
         if (mysqlLimit) return SqlNumericLiteralRenderer.renderMysqlLimit(semanticType, binding)
-        // Microsoft JDBC changes parameter declarations for both setObject and setNull.
-        if (dialect == SqlDialect.MSSQL) {
-            if (semanticType == SqlLiteralSemanticType.LOCAL_TIME && !bindingModes.mssqlTime) return RenderResult.ValueUnsupported
-            if (semanticType == SqlLiteralSemanticType.LOCAL_DATE_TIME && !bindingModes.mssqlDateTime2) return RenderResult.ValueUnsupported
+        if (dialect == SqlDialect.MSSQL && !supportsMssqlDeclaration(semanticType, bindingModes)) {
+            return RenderResult.ValueUnsupported
         }
         if (binding.value == InputValue.NullValue) {
             return renderNull(dialect, semanticType, metadata.jdbcTypeIdentity ?: metadata.effectiveJdbcTypeIdentity)
         }
 
+        if (!supportsNonNullSetter(dialect, semanticType, binding, bindingModes)) return RenderResult.ValueUnsupported
+        return renderNonNull(dialect, semanticType, binding, bindingModes.mysqlFractionalSeconds)
+    }
+
+    // Microsoft JDBC changes parameter declarations for both setObject and setNull.
+    private fun supportsMssqlDeclaration(type: SqlLiteralSemanticType, modes: JdbcBindingModes): Boolean =
+        when (type) {
+            SqlLiteralSemanticType.LOCAL_TIME -> modes.mssqlTime
+            SqlLiteralSemanticType.LOCAL_DATE_TIME -> modes.mssqlDateTime2
+            else -> true
+        }
+
+    private fun supportsNonNullSetter(
+        dialect: SqlDialect,
+        semanticType: SqlLiteralSemanticType,
+        binding: PreparedBinding,
+        modes: JdbcBindingModes,
+    ): Boolean {
+        val value = binding.value
+        if (value is InputValue.DecimalValue && value.negativeZero && semanticType != SqlLiteralSemanticType.BIG_DECIMAL) {
+            return false
+        }
         // pgjdbc setFloat sends float8 in text mode even for an explicit REAL hint.
         if (dialect == SqlDialect.POSTGRESQL && semanticType == SqlLiteralSemanticType.FLOAT &&
-            !bindingModes.postgresBinaryFloat4
-        ) return RenderResult.ValueUnsupported
+            !modes.postgresBinaryFloat4
+        ) return false
 
         // SQL Server setTime and setTimestamp depend on sendTimeAsDatetime and datetimeParameterType.
         val restrictLegacySetters = when (dialect) {
@@ -130,10 +150,7 @@ internal object SqlDialectLiteralRenderer {
             SqlDialect.H2, SqlDialect.POSTGRESQL -> true
             else -> false
         }
-        if (restrictLegacySetters && SqlSemanticTypeResolver.usesLegacyLocalSetter(semanticType, metadata)) {
-            return RenderResult.ValueUnsupported
-        }
-        return renderNonNull(dialect, semanticType, binding, bindingModes.mysqlFractionalSeconds)
+        return !restrictLegacySetters || !SqlSemanticTypeResolver.usesLegacyLocalSetter(semanticType, binding.metadata)
     }
 
     private fun renderNonNull(
@@ -171,41 +188,41 @@ internal object SqlDialectLiteralRenderer {
         binding: PreparedBinding,
         value: String,
     ): RenderResult {
-        if (binding.metadata.typeHandlerIdentity == SqlSemanticTypeResolver.CHAR_HANDLER && value.length != 1) {
-            return RenderResult.ValueUnsupported
-        }
-        // pgjdbc has no setNString. An Oracle database character set need not
-        // represent national text. UnknownTypeHandler may select the national
-        // setter at runtime for a String with an explicit national JDBC type.
-        val metadata = binding.metadata
-        val national = metadata.typeHandlerIdentity == SqlSemanticTypeResolver.NSTRING_HANDLER ||
-            (metadata.typeHandlerIdentity == SqlSemanticTypeResolver.UNKNOWN_HANDLER &&
-                (metadata.jdbcTypeIdentity == SqlSemanticTypeResolver.JDBC_NCHAR ||
-                    metadata.jdbcTypeIdentity == SqlSemanticTypeResolver.JDBC_NVARCHAR))
-        if (national && (dialect == SqlDialect.POSTGRESQL || dialect == SqlDialect.ORACLE)) {
-            return RenderResult.ValueUnsupported
-        }
-        if (!isWellFormedUtf16(value)) {
+        if (!supportsStringSetter(dialect, binding.metadata, value) || !isWellFormedUtf16(value)) {
             return RenderResult.ValueUnsupported
         }
         return when (dialect) {
             SqlDialect.POSTGRESQL -> renderPostgresString(value)
             SqlDialect.MYSQL -> renderMysqlString(value)
             SqlDialect.ORACLE -> renderOracleString(value)
-            SqlDialect.MSSQL -> {
-                // Only setNString guarantees Unicode independently of sendStringParametersAsUnicode.
-                // A JDBC type hint alone cannot change the setter used by StringTypeHandler.
-                if (binding.metadata.typeHandlerIdentity != SqlSemanticTypeResolver.NSTRING_HANDLER || '\u0000' in value) {
-                    RenderResult.ValueUnsupported
-                } else {
-                    RenderResult.Ready("N${singleQuoted(value)}")
-                }
-            }
-            SqlDialect.H2, SqlDialect.SQLITE ->
-                if ('\u0000' in value) RenderResult.ValueUnsupported else RenderResult.Ready(singleQuoted(value))
+            SqlDialect.MSSQL -> renderQuotedString(value, "N")
+            SqlDialect.H2, SqlDialect.SQLITE -> renderQuotedString(value, "")
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
+
+    private fun supportsStringSetter(dialect: SqlDialect, metadata: PreparedBindingMetadata, value: String): Boolean {
+        val handler = metadata.typeHandlerIdentity
+        if (handler == SqlSemanticTypeResolver.CHAR_HANDLER && value.length != 1) return false
+        return when (dialect) {
+            // Only setNString guarantees Unicode independently of sendStringParametersAsUnicode.
+            SqlDialect.MSSQL -> handler == SqlSemanticTypeResolver.NSTRING_HANDLER
+            // pgjdbc has no setNString. An Oracle database character set need not represent national text.
+            SqlDialect.POSTGRESQL, SqlDialect.ORACLE -> !usesNationalSetter(metadata)
+            else -> true
+        }
+    }
+
+    // UnknownTypeHandler can select the national setter at runtime for an explicit national JDBC type.
+    private fun usesNationalSetter(metadata: PreparedBindingMetadata): Boolean = when (metadata.typeHandlerIdentity) {
+        SqlSemanticTypeResolver.NSTRING_HANDLER -> true
+        SqlSemanticTypeResolver.UNKNOWN_HANDLER -> metadata.jdbcTypeIdentity == SqlSemanticTypeResolver.JDBC_NCHAR ||
+            metadata.jdbcTypeIdentity == SqlSemanticTypeResolver.JDBC_NVARCHAR
+        else -> false
+    }
+
+    private fun renderQuotedString(value: String, prefix: String): RenderResult =
+        if ('\u0000' in value) RenderResult.ValueUnsupported else RenderResult.Ready("$prefix${singleQuoted(value)}")
 
     private fun renderPostgresString(value: String): RenderResult {
         if ('\u0000' in value) return RenderResult.ValueUnsupported
@@ -304,13 +321,10 @@ internal object SqlDialectLiteralRenderer {
     }
 
     private fun renderMssqlNull(semanticType: SqlLiteralSemanticType, jdbcType: String?): RenderResult = when {
-        // The declared width determines how ISNULL converts a longer fallback.
-        semanticType == SqlLiteralSemanticType.BINARY -> when (jdbcType) {
-            SqlSemanticTypeResolver.JDBC_BINARY, SqlSemanticTypeResolver.JDBC_VARBINARY -> castNull("varbinary(8000)")
-            SqlSemanticTypeResolver.JDBC_LONGVARBINARY, SqlSemanticTypeResolver.JDBC_BLOB -> castNull("varbinary(max)")
-            else -> RenderResult.ValueUnsupported
-        }
-        jdbcType == SqlSemanticTypeResolver.JDBC_TINYINT -> castNull("tinyint")
+        semanticType == SqlLiteralSemanticType.BINARY -> renderMssqlBinaryNull(jdbcType)
+        // setNull does not use setByte. A Java Byte alone cannot establish a tinyint declaration.
+        semanticType == SqlLiteralSemanticType.BYTE ->
+            if (jdbcType == SqlSemanticTypeResolver.JDBC_TINYINT) castNull("tinyint") else RenderResult.ValueUnsupported
         // Microsoft JDBC 13.2 Parameter.getTypeDefinition uses FLOAT for a REAL
         // null under ordinary unencrypted parameter binding (no Always Encrypted).
         jdbcType == SqlSemanticTypeResolver.JDBC_REAL -> castNull("float")
@@ -320,10 +334,20 @@ internal object SqlDialectLiteralRenderer {
             castNull(SQL_MSSQL_DECIMAL)
         semanticType == SqlLiteralSemanticType.BIG_INTEGER || semanticType == SqlLiteralSemanticType.BIG_DECIMAL ->
             RenderResult.ValueUnsupported
-        semanticType != SqlLiteralSemanticType.STRING -> castNull(MSSQL_NULL_TYPES[semanticType])
-        jdbcType == SqlSemanticTypeResolver.JDBC_NVARCHAR || jdbcType == SqlSemanticTypeResolver.JDBC_NCHAR ->
-            castNull("nvarchar(4000)")
-        // The connection's sendStringParametersAsUnicode flag also affects setNull.
+        semanticType == SqlLiteralSemanticType.STRING -> renderMssqlStringNull(jdbcType)
+        else -> castNull(MSSQL_NULL_TYPES[semanticType])
+    }
+
+    // The connection's sendStringParametersAsUnicode flag also affects setNull.
+    private fun renderMssqlStringNull(jdbcType: String?): RenderResult = when (jdbcType) {
+        SqlSemanticTypeResolver.JDBC_NVARCHAR, SqlSemanticTypeResolver.JDBC_NCHAR -> castNull("nvarchar(4000)")
+        else -> RenderResult.ValueUnsupported
+    }
+
+    // The declared width determines how ISNULL converts a longer fallback.
+    private fun renderMssqlBinaryNull(jdbcType: String?): RenderResult = when (jdbcType) {
+        SqlSemanticTypeResolver.JDBC_BINARY, SqlSemanticTypeResolver.JDBC_VARBINARY -> castNull("varbinary(8000)")
+        SqlSemanticTypeResolver.JDBC_LONGVARBINARY, SqlSemanticTypeResolver.JDBC_BLOB -> castNull("varbinary(max)")
         else -> RenderResult.ValueUnsupported
     }
 

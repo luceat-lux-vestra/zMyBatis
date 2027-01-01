@@ -188,7 +188,9 @@ SHA-256 `fingerprint`.
    - XML mapper methods and Java annotations capture direct instance field and getter types
      from plain, non-generic Java classes in source. Synchronize editable parameter
      declarations before determining DTO eligibility. The DTO source participates in freshness
-     checks. The engine converts supplied properties to supported declared types before OGNL
+     checks. XML capture applies the mapper's per-file size limit to each editable DTO.
+     An oversized declaration prevents capture because its property types cannot be verified
+     within that limit. The engine converts supplied properties to supported declared types before OGNL
      evaluates aliases or loops. Nested JSON arrays use the declared component type and
      range checks at every array level. It does not load the application class or invoke its getters.
      Records, inherited or compiled DTO types and unproven nested beans are outside this
@@ -341,8 +343,9 @@ ordinary Oracle VARCHAR2 literal can lose national characters during conversion.
 For MySQL and MariaDB, the outer CAST AS CHAR on decoded hex text applies the connection
 character set and collation.
 
-Negative floating zero, including negative underflow to zero, is refused before
-BigDecimal conversion can discard its sign. This also applies to generated values.
+Scalar decimal and JSON number decoding retain a negative zero sign until Java type
+conversion. Float and Double reject negative zero, including negative underflow and
+generated values. Exact integer and BigDecimal conversions retain their usual zero semantics.
 
 SQL Server 2008 or newer with Microsoft JDBC 13.2 requires sendTimeAsDatetime=false for
 LocalTime and datetimeParameterType=datetime2 (including its default) for LocalDateTime.
@@ -378,7 +381,10 @@ a date cast. The driver's sendStringParametersAsUnicode setting affects even set
 Explicit JDBC TINYINT and REAL nulls use tinyint and float respectively.
 Microsoft JDBC setByte transmits one unsigned byte. A Java byte of -1 maps to tinyint 255.
 BINARY and VARBINARY nulls use varbinary(8000), while LONGVARBINARY and BLOB nulls
-use varbinary(max). Oracle JDBC setNull uses NUMBER for standard REAL, FLOAT and DOUBLE.
+use varbinary(max). For nullable Byte and byte array bindings, declare TINYINT and
+the intended binary JDBC type respectively. Absent a proven JDBC type, including
+the default OTHER, the renderer refuses these nulls.
+Oracle JDBC setNull uses NUMBER for standard REAL, FLOAT and DOUBLE.
 Oracle refuses effective JDBC OTHER nulls because driver acceptance is unproven.
 Explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver defaults.
 Other string nulls fail closed without connection evidence. For non-null text, only the stock

@@ -77,44 +77,13 @@ object InputCodec {
         expected: ExpectedInputType,
     ): InputDecodeResult = when (expected.scalarType) {
         InputScalarType.STRING -> InputDecodeResult.Success(InputValue.Text(original))
-        InputScalarType.CHAR -> when {
-            original.length == 1 -> InputDecodeResult.Success(InputValue.Text(original))
-            original.isEmpty() -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.EMPTY_INPUT))
-            else -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_CHAR))
+        InputScalarType.CHAR -> decodeChar(original)
+        InputScalarType.ENUM -> decodeEnum(trimmed, expected)
+        InputScalarType.BOOLEAN -> decodeBoolean(trimmed)
+        InputScalarType.INTEGER -> decodeNumber(trimmed, InputCodecFailureKind.INVALID_INTEGER) {
+            InputValue.IntegerValue(BigInteger(it))
         }
-        InputScalarType.ENUM -> when {
-            trimmed.isEmpty() -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.EMPTY_INPUT))
-            expected.enumConstants != null && trimmed !in expected.enumConstants ->
-                InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_ENUM))
-            else -> InputDecodeResult.Success(InputValue.Text(trimmed))
-        }
-        InputScalarType.BOOLEAN -> when (trimmed) {
-            "true" -> InputDecodeResult.Success(InputValue.BooleanValue(true))
-            "false" -> InputDecodeResult.Success(InputValue.BooleanValue(false))
-            else -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_BOOLEAN))
-        }
-        InputScalarType.INTEGER -> {
-            if (trimmed.isEmpty()) {
-                InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.EMPTY_INPUT))
-            } else {
-                try {
-                    InputDecodeResult.Success(InputValue.IntegerValue(BigInteger(trimmed)))
-                } catch (_: NumberFormatException) {
-                    InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_INTEGER))
-                }
-            }
-        }
-        InputScalarType.DECIMAL -> {
-            if (trimmed.isEmpty()) {
-                InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.EMPTY_INPUT))
-            } else {
-                try {
-                    InputDecodeResult.Success(InputValue.DecimalValue(BigDecimal(trimmed)))
-                } catch (_: NumberFormatException) {
-                    InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_DECIMAL))
-                }
-            }
-        }
+        InputScalarType.DECIMAL -> decodeNumber(trimmed, InputCodecFailureKind.INVALID_DECIMAL, ::decimalInput)
         InputScalarType.UUID -> try {
             InputDecodeResult.Success(InputValue.UuidValue(UUID.fromString(trimmed)))
         } catch (_: IllegalArgumentException) {
@@ -129,6 +98,38 @@ object InputCodec {
         InputScalarType.UNKNOWN -> InputDecodeResult.Failure(
             InputCodecFailure(InputCodecFailureKind.UNSUPPORTED_EXPECTATION),
         )
+    }
+
+    private fun decodeChar(original: String): InputDecodeResult = when {
+        original.length == 1 -> InputDecodeResult.Success(InputValue.Text(original))
+        original.isEmpty() -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.EMPTY_INPUT))
+        else -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_CHAR))
+    }
+
+    private fun decodeEnum(trimmed: String, expected: ExpectedInputType): InputDecodeResult = when {
+        trimmed.isEmpty() -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.EMPTY_INPUT))
+        expected.enumConstants != null && trimmed !in expected.enumConstants ->
+            InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_ENUM))
+        else -> InputDecodeResult.Success(InputValue.Text(trimmed))
+    }
+
+    private fun decodeBoolean(trimmed: String): InputDecodeResult = when (trimmed) {
+        "true" -> InputDecodeResult.Success(InputValue.BooleanValue(true))
+        "false" -> InputDecodeResult.Success(InputValue.BooleanValue(false))
+        else -> InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.INVALID_BOOLEAN))
+    }
+
+    private fun decodeNumber(
+        text: String,
+        invalid: InputCodecFailureKind,
+        parse: (String) -> InputValue,
+    ): InputDecodeResult {
+        if (text.isEmpty()) return InputDecodeResult.Failure(InputCodecFailure(InputCodecFailureKind.EMPTY_INPUT))
+        return try {
+            InputDecodeResult.Success(parse(text))
+        } catch (_: NumberFormatException) {
+            InputDecodeResult.Failure(InputCodecFailure(invalid))
+        }
     }
 
     private fun decodeTemporal(text: String, scalarType: InputScalarType): InputDecodeResult {
@@ -180,6 +181,12 @@ object InputCodec {
             InputDecodeResult.Success(adapted)
         }
     }
+}
+
+// Keep the sign until a scalar, array element or DTO property has a known Java type.
+private fun decimalInput(token: String): InputValue.DecimalValue {
+    val decimal = BigDecimal(token)
+    return InputValue.DecimalValue(decimal, negativeZero = token.startsWith('-') && decimal.signum() == 0)
 }
 
 private class JsonParseFailure(
@@ -324,38 +331,43 @@ private class JsonValueParser(private val text: String) {
             cursor++
             if (cursor < text.length && text[cursor].isDigit()) fail()
         } else {
-            if (!text[cursor].isDigit() || text[cursor] == '0') fail()
-            while (cursor < text.length && text[cursor].isDigit()) cursor++
+            consumeDigits()
         }
 
-        var decimal = false
-        if (peek('.')) {
-            decimal = true
-            cursor++
-            val fractionStart = cursor
-            while (cursor < text.length && text[cursor].isDigit()) cursor++
-            if (fractionStart == cursor) fail()
-        }
-
-        if (peek('e') || peek('E')) {
-            decimal = true
-            cursor++
-            if (peek('+') || peek('-')) cursor++
-            val exponentStart = cursor
-            while (cursor < text.length && text[cursor].isDigit()) cursor++
-            if (exponentStart == cursor) fail()
-        }
-
+        val fraction = consumeFraction()
+        val exponent = consumeExponent()
         val token = text.substring(start, cursor)
         return try {
-            if (decimal) {
-                InputValue.DecimalValue(BigDecimal(token))
+            if (fraction || exponent) {
+                decimalInput(token)
             } else {
-                InputValue.IntegerValue(BigInteger(token))
+                val integer = BigInteger(token)
+                InputValue.IntegerValue(integer, negativeZero = token.startsWith('-') && integer.signum() == 0)
             }
         } catch (_: NumberFormatException) {
             fail(start)
         }
+    }
+
+    private fun consumeFraction(): Boolean {
+        if (!peek('.')) return false
+        cursor++
+        consumeDigits()
+        return true
+    }
+
+    private fun consumeExponent(): Boolean {
+        if (!peek('e') && !peek('E')) return false
+        cursor++
+        if (peek('+') || peek('-')) cursor++
+        consumeDigits()
+        return true
+    }
+
+    private fun consumeDigits() {
+        val start = cursor
+        while (cursor < text.length && text[cursor].isDigit()) cursor++
+        if (start == cursor) fail()
     }
 
     private fun consumeLiteral(literal: String) {

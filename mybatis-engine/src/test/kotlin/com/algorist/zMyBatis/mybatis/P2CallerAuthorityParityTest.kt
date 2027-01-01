@@ -223,6 +223,16 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun stockTypeResolutionRequiresTheBinaryNameForNestedClasses() {
+        val registry = Configuration().typeAliasRegistry
+        val nested = NullableField::class.java
+        assertEquals(nested, registry.resolveAlias<Any>(nested.name))
+        assertThrows(org.apache.ibatis.type.TypeException::class.java) {
+            registry.resolveAlias<Any>(nested.canonicalName)
+        }
+    }
+
+    @Test
     fun normalizedXmlParameterTypeMustIdentifyTheMapperDtoForActiveBindings() {
         val sql = "SELECT #{field}"
         val dateType = java.time.LocalDate::class.java.name
@@ -367,9 +377,53 @@ class P2CallerAuthorityParityTest {
         assertEquals(integer(2026), (map as PreparationResult.Success).execution.orderedBindings.single().value)
     }
 
+    private val floatingTypes = listOf(
+        Float::class.java.name,
+        Double::class.java.name,
+        Float::class.javaObjectType.name,
+        Double::class.javaObjectType.name,
+    )
+
+    @Test
+    fun scalarAndNestedFloatingInputsRefuseExplicitNegativeZero() {
+        for (type in floatingTypes) {
+            val source = xmlSource(
+                body = """<select id="find">SELECT #{value}</select>""",
+                mapperParameters = listOf(parameter(0, "value", type, null)),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val requirement = contract.requirements.single()
+            fun prepare(text: String): PreparationResult {
+                val decoded = InputCodec.decode(text, requirement) as InputDecodeResult.Success
+                val env = environment(contract, listOf(requirement.id to decoded.value))
+                return XmlMapperPreparationEngine.prepare(request(source, contract, env))
+            }
+            assertTrue(prepare("0.0") is PreparationResult.Success)
+            for (token in listOf("-0", "-0.0", "-0.000e+02")) {
+                val failures = listOf(
+                    prepare(" $token "),
+                    prepareDtoProperty(type, token),
+                    prepareDtoProperty("$type[]", "[$token]", "field[0]"),
+                )
+                for (result in failures) {
+                    val failure = (result as PreparationResult.Failed).failure
+                    assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, failure.kind)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun exactNumericDtoFieldsStillAcceptZeroWithAMinusSign() {
+        val decimal = prepareDtoProperty(java.math.BigDecimal::class.java.name, "-0.00") as PreparationResult.Success
+        assertEquals(InputValue.DecimalValue("0.00".toBigDecimal()), decimal.execution.orderedBindings.single().value)
+        val whole = prepareDtoProperty("int", "-0") as PreparationResult.Success
+        assertEquals(integer(0), whole.execution.orderedBindings.single().value)
+    }
+
     @Test
     fun negativeZeroCannotLoseItsSignDuringBindingCapture() {
-        for (type in listOf(Float::class.java.name, Double::class.java.name)) {
+        for (type in floatingTypes) {
             val rejected = prepareDtoProperty(type, "-1e-1000") as PreparationResult.Failed
             assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, rejected.failure.kind)
             val zero = prepareDtoProperty(type, "0.0") as PreparationResult.Success
@@ -382,7 +436,7 @@ class P2CallerAuthorityParityTest {
 
     @Test
     fun decimalDtoPropertiesAcceptIntegralTokensWithoutLosingRangeChecks() {
-        val types = listOf(java.math.BigDecimal::class.java.name, "float", "double", "java.lang.Float", "java.lang.Double")
+        val types = floatingTypes + java.math.BigDecimal::class.java.name
         for (type in types) {
             for (json in listOf("10", "10.0", "1e1")) {
                 val result = prepareDtoProperty(type, json) as PreparationResult.Success

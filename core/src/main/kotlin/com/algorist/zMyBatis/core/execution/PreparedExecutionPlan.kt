@@ -133,21 +133,28 @@ class PreparedExecutionPlan internal constructor(
         if (this === other) return true
         if (other !is PreparedExecutionPlan) return false
 
-        return statementId == other.statementId &&
+        return samePreparation(other) && sameTarget(other) && sameExecution(other)
+    }
+
+    private fun samePreparation(other: PreparedExecutionPlan): Boolean =
+        statementId == other.statementId &&
             statementKind == other.statementKind &&
             sourceRevisionSnapshot == other.sourceRevisionSnapshot &&
-            preparationMetadata == other.preparationMetadata &&
-            executionTargetId == other.executionTargetId &&
+            preparationMetadata == other.preparationMetadata
+
+    private fun sameTarget(other: PreparedExecutionPlan): Boolean =
+        executionTargetId == other.executionTargetId &&
             databaseId == other.databaseId &&
             sqlDialect == other.sqlDialect &&
-            bindingModes == other.bindingModes &&
-            sqlWithPlaceholders == other.sqlWithPlaceholders &&
+            bindingModes == other.bindingModes
+
+    private fun sameExecution(other: PreparedExecutionPlan): Boolean =
+        sqlWithPlaceholders == other.sqlWithPlaceholders &&
             bindingSnapshot == other.bindingSnapshot &&
             rawInterpolationSnapshot == other.rawInterpolationSnapshot &&
             bindMarkerOffsetSnapshot == other.bindMarkerOffsetSnapshot &&
             safetyFlags == other.safetyFlags &&
             fingerprint == other.fingerprint
-    }
 
     override fun hashCode(): Int {
         var result = statementId.hashCode()
@@ -399,16 +406,19 @@ private fun MessageDigest.sourceEvidence(source: SourceEvidence) {
     }
 }
 
+private fun java.math.BigInteger.signedText(negativeZero: Boolean): String =
+    if (negativeZero) "-0" else toString()
+
 private fun MessageDigest.inputValue(value: InputValue) {
     when (value) {
         InputValue.NullValue -> field("null")
         is InputValue.Text -> taggedText("text", value.value)
         is InputValue.RawText -> taggedText("raw-text", value.value)
         is InputValue.BooleanValue -> taggedText("boolean", value.value.toString())
-        is InputValue.IntegerValue -> taggedText("integer", value.value.toString())
+        is InputValue.IntegerValue -> taggedText("integer", value.value.signedText(value.negativeZero))
         is InputValue.DecimalValue -> {
             field("decimal")
-            field(value.value.unscaledValue().toString())
+            field(value.value.unscaledValue().signedText(value.negativeZero))
             field(value.value.scale().toString())
         }
         is InputValue.DateValue,

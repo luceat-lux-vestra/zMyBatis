@@ -26,7 +26,9 @@ class XmlMapperMethodCaptureTest {
         fields.clear()
         assertEquals(setOf("OPEN", "name", "active"), metadata.propertyNames)
         assertThrows(UnsupportedOperationException::class.java) {
-            (metadata.propertyNames as MutableSet<String>).clear()
+            val exposed = metadata.propertyNames
+            check(exposed is MutableSet<*>)
+            exposed.clear()
         }
     }
 

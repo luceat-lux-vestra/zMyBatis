@@ -21,9 +21,17 @@ sealed interface InputValue {
 
     data class BooleanValue(val value: Boolean) : InputValue
 
-    data class IntegerValue(val value: BigInteger) : InputValue
+    data class IntegerValue(val value: BigInteger, val negativeZero: Boolean = false) : InputValue {
+        init {
+            require(!negativeZero || value.signum() == 0)
+        }
+    }
 
-    data class DecimalValue(val value: BigDecimal) : InputValue
+    data class DecimalValue(val value: BigDecimal, val negativeZero: Boolean = false) : InputValue {
+        init {
+            require(!negativeZero || value.signum() == 0)
+        }
+    }
 
     data class DateValue(val value: LocalDate) : InputValue
 

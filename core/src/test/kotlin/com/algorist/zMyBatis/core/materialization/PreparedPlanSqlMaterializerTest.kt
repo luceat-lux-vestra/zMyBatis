@@ -755,6 +755,39 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun mssqlByteAndBinaryNullsRequireProvenJdbcTypes() {
+        for (jdbc in listOf(null, java.sql.JDBCType.OTHER.name)) {
+            val parameters = listOf(
+                binding(0, InputValue.NullValue, JAVA_BYTE, null, HANDLER_BYTE, jdbc),
+                binding(0, InputValue.NullValue, JAVA_BYTE_ARRAY, null, HANDLER_BYTE_ARRAY, jdbc),
+            )
+            for (parameter in parameters) {
+                val plan = plan(SQL_SELECT_ONE_Q, listOf(parameter), DB_MSSQL, SqlDialect.MSSQL)
+                assertFailure(
+                    NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator),
+                    PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                    CODE_BINDING_VALUE_UNSUPPORTED,
+                )
+            }
+        }
+        val typed = binding(0, InputValue.NullValue, JAVA_BYTE, java.sql.JDBCType.TINYINT.name, HANDLER_BYTE)
+        val plan = plan(SQL_SELECT_ONE_Q, listOf(typed), DB_MSSQL, SqlDialect.MSSQL)
+        val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
+        assertEquals("SELECT CAST(NULL AS tinyint)", artifact.executionSql)
+    }
+
+    @Test
+    fun floatingNegativeZeroCannotRenderAsPositiveZero() {
+        val zero = InputValue.DecimalValue(BigDecimal.ZERO, negativeZero = true)
+        for (parameter in listOf(
+            binding(0, zero, JAVA_FLOAT, null, HANDLER_FLOAT),
+            binding(0, zero, JAVA_DOUBLE, null, HANDLER_DOUBLE),
+        )) {
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.H2, parameter))
+        }
+    }
+
+    @Test
     fun mssqlBinaryNullWidthControlsIsNullFallbackLength() {
         val sql = "SELECT DATALENGTH(ISNULL(?, CONVERT(varbinary(max), REPLICATE(CAST('x' AS varchar(max)), 9000))))"
         val widths = mapOf(

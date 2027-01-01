@@ -219,6 +219,8 @@ the unsigned TINYINT conversion at both signed byte limits and retain signed SMA
 for shorts. DATALENGTH and ISNULL artifact tests distinguish varbinary(8000) for
 BINARY and VARBINARY nulls from varbinary(max) for LONGVARBINARY and BLOB nulls.
 They check the SQL for a 9,000-byte fallback without executing it on SQL Server.
+A Byte or byte array alone cannot establish the SQL Server null declaration. Tests
+require a supported JDBC type and reject both missing metadata and effective OTHER.
 MySQL tests cover default, enabled, disabled and unknown fractional-second settings,
 including URL overrides, unavailable metadata and a change between approval and dispatch.
 They also check whole seconds, exact microseconds and excess precision.
@@ -240,6 +242,9 @@ and retain ordinary field binding on a mapper-backed DTO with captured property 
 Active mappings reject a normalized XML class name that differs from the mapper DTO.
 The nested DTO fixture checks the JVM binary name in XML and the canonical name in
 the Java method signature. It rejects mismatched packages, owners and separators.
+The stock MyBatis alias registry independently resolves the binary name and rejects
+the dotted nested class name. XML capture accepts a separate DTO at the configured
+per-file limit and rejects it when only the mapper fits.
 Both capture adapters read a separate uncommitted DTO after its last implements
 clause is removed and verify the synchronized source snapshot.
 Tests convert JSON arrays in primitive array fields and lists of string arrays, with negative
@@ -256,8 +261,10 @@ blocking an independent scalar argument. The PostgreSQL renderer test checks a D
 for a JSON date string after mapper-backed DTO preparation.
 The engine rejects structured JSON for scalar and temporal properties while preserving
 declared string-keyed maps. Decimal properties accept integral tokens, including exact
-large BigDecimal values. Float and Double retain their finite range checks. Negative zero
-from narrowing or runtime capture fails before conversion to BigDecimal loses its sign.
+large BigDecimal values. Float and Double retain their finite range checks. Scalar,
+DTO and array tests reject negative zero entered as -0, -0.0 or -0.000e+02 for
+floating-point types. Exact integer and BigDecimal fields still accept zero with a
+minus sign. Tests also cover negative underflow, runtime capture and plan fingerprints.
 Positive zero remains supported. A null reference can skip a conditional
 binding, including an enum property with no captured constants. Primitive nulls, active null
 DTO bindings and non-null enum properties without constant metadata remain unsupported.

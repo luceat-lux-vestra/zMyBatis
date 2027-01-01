@@ -40,6 +40,26 @@ class InputCodecTest {
     }
 
     @Test
+    fun numericTokensRequireDigitsAndPreserveTheSignOfZero() {
+        val decimal = requirement(InputShape.SCALAR, InputScalarType.DECIMAL)
+        val integer = requirement(InputShape.SCALAR, InputScalarType.INTEGER)
+        assertFailureKind(InputCodecFailureKind.INVALID_DECIMAL, InputCodec.decode("1e", decimal))
+        assertFailureKind(InputCodecFailureKind.INVALID_INTEGER, InputCodec.decode("1.1", integer))
+        assertFailureKind(InputCodecFailureKind.EMPTY_INPUT, InputCodec.decode(" ", decimal))
+        assertFailureKind(InputCodecFailureKind.EMPTY_INPUT, InputCodec.decode("", integer))
+        val array = requirement(InputShape.ARRAY)
+        for (invalid in listOf("01", "-", "1.", "1e", "1e+", "0.e2")) {
+            assertFailureKind(InputCodecFailureKind.INVALID_JSON, InputCodec.decode("[$invalid]", array))
+        }
+        val negative = InputValue.DecimalValue(BigDecimal.ZERO, negativeZero = true)
+        assertEquals(negative, decodeSuccess("-0", decimal))
+        assertEquals(
+            InputValue.ArrayValue(listOf(InputValue.IntegerValue(BigInteger.ZERO, negativeZero = true), negative)),
+            decodeSuccess("[-0,-0e0]", array),
+        )
+    }
+
+    @Test
     fun structuredJsonPreservesNestedNumericFidelityAndOrder() {
         val decoded = decodeSuccess(
             """{"id":123456789012345678901,"rate":1.2300,"items":[1,2]}""",
