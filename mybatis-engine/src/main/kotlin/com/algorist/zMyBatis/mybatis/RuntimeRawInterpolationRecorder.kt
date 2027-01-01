@@ -228,16 +228,8 @@ internal object RuntimeRawInterpolationRecorder {
         private val classify: (String, EnumTrackingState) -> EnumExpressionClassification =
             IsolatedOgnlAstAdmission::classifyEnumExpression,
     ) {
-        private val enums = initial.enumIdentifiers.toMutableSet()
-        private val collections = initial.enumCollectionAliases.toMutableSet()
-        private val maps = initial.paramMapAliases.toMutableSet()
-        private val nonEnums = initial.nonEnumBindNames.toMutableSet()
-        private val state = initial.copy(
-            enumIdentifiers = enums,
-            enumCollectionAliases = collections,
-            paramMapAliases = maps,
-            nonEnumBindNames = nonEnums,
-        )
+        private val bindings = IsolatedOgnlAstAdmission.EnumBindings(initial)
+        private val state = bindings.state
         private val path = ArrayList<Assignment>()
 
         fun hasEnumTaint(expression: String, origins: List<Pair<String, String>>): Boolean {
@@ -247,32 +239,21 @@ internal object RuntimeRawInterpolationRecorder {
             }
             while (path.size > shared) {
                 val previous = path.removeAt(path.lastIndex)
-                applyBinding(previous.origin.first, previous.classification, previous.nonEnum)
+                bindings.assign(previous.origin.first, previous.classification, previous.nonEnum)
             }
             for (index in shared until origins.size) {
                 val origin = origins[index]
                 val (name, source) = origin
                 val next = classify(source, state)
                 val previous = EnumExpressionClassification(
-                    mayEvaluateToEnum = name in enums,
-                    mayBeEnumContainer = name in collections,
-                    mayEvaluateToParamMap = name in maps,
+                    mayEvaluateToEnum = name in state.enumIdentifiers,
+                    mayBeEnumContainer = name in state.enumCollectionAliases,
+                    mayEvaluateToParamMap = name in state.paramMapAliases,
                 )
-                path.add(Assignment(origin, previous, name in nonEnums))
-                applyBinding(name, next, !next.mayEvaluateToEnum)
+                path.add(Assignment(origin, previous, name in state.nonEnumBindNames))
+                bindings.assign(name, next)
             }
             return classify(expression, state).hasAnyEnumTaint(state)
-        }
-
-        private fun applyBinding(name: String, value: EnumExpressionClassification, nonEnum: Boolean) {
-            enums.setMembership(name, value.mayEvaluateToEnum)
-            collections.setMembership(name, value.mayBeEnumContainer)
-            maps.setMembership(name, value.mayEvaluateToParamMap)
-            nonEnums.setMembership(name, nonEnum)
-        }
-
-        private fun MutableSet<String>.setMembership(name: String, present: Boolean) {
-            if (present) add(name) else remove(name)
         }
 
         private data class Assignment(

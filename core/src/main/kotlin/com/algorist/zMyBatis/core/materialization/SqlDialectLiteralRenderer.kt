@@ -37,6 +37,11 @@ internal object SqlDialectLiteralRenderer {
     private const val SQL_DATE_UPPER = "DATE"
     private const val SQL_TIMESTAMP_UPPER = "TIMESTAMP"
     private const val SQL_TIMESTAMP_WITH_TIME_ZONE = "TIMESTAMP WITH TIME ZONE"
+    private const val MSSQL_NATIONAL_LENGTH = 4000
+    private const val MSSQL_BINARY_LENGTH = 8000
+    private const val SQL_NVARCHAR = "nvarchar($MSSQL_NATIONAL_LENGTH)"
+    private const val SQL_VARBINARY = "varbinary($MSSQL_BINARY_LENGTH)"
+    private const val SQL_VARBINARY_MAX = "varbinary(max)"
     private const val SQL_MSSQL_DECIMAL = "decimal(38, 0)"
     private const val SQL_MSSQL_DATETIMEOFFSET = "datetimeoffset"
 
@@ -110,15 +115,28 @@ internal object SqlDialectLiteralRenderer {
             ?: return RenderResult.MetadataUnsupported
 
         if (mysqlLimit) return SqlNumericLiteralRenderer.renderMysqlLimit(semanticType, binding)
-        if (dialect == SqlDialect.MSSQL && !supportsMssqlDeclaration(semanticType, bindingModes)) {
+        val jdbcType = metadata.jdbcTypeIdentity ?: metadata.effectiveJdbcTypeIdentity
+        if (!supportsDeclaration(dialect, semanticType, binding, jdbcType, bindingModes)) {
             return RenderResult.ValueUnsupported
         }
-        if (binding.value == InputValue.NullValue) {
-            return renderNull(dialect, semanticType, metadata.jdbcTypeIdentity ?: metadata.effectiveJdbcTypeIdentity)
-        }
+        if (binding.value == InputValue.NullValue) return renderNull(dialect, semanticType, jdbcType)
 
         if (!supportsNonNullSetter(dialect, semanticType, binding, bindingModes)) return RenderResult.ValueUnsupported
         return renderNonNull(dialect, semanticType, binding, bindingModes.mysqlFractionalSeconds)
+    }
+
+    private fun supportsDeclaration(
+        dialect: SqlDialect,
+        type: SqlLiteralSemanticType,
+        binding: PreparedBinding,
+        jdbcType: String?,
+        modes: JdbcBindingModes,
+    ): Boolean = when (dialect) {
+        SqlDialect.MSSQL -> supportsMssqlDeclaration(type, modes)
+        // pgjdbc setNull(CHAR) uses BPCHAR independently of stringtype.
+        SqlDialect.POSTGRESQL -> type != SqlLiteralSemanticType.STRING || modes.postgresVarchar ||
+            (binding.value == InputValue.NullValue && jdbcType == SqlSemanticTypeResolver.JDBC_CHAR)
+        else -> true
     }
 
     // Microsoft JDBC changes parameter declarations for both setObject and setNull.
@@ -195,8 +213,9 @@ internal object SqlDialectLiteralRenderer {
             SqlDialect.POSTGRESQL -> renderPostgresString(value)
             SqlDialect.MYSQL -> renderMysqlString(value)
             SqlDialect.ORACLE -> renderOracleString(value)
-            SqlDialect.MSSQL -> renderQuotedString(value, "N")
-            SqlDialect.H2, SqlDialect.SQLITE -> renderQuotedString(value, "")
+            SqlDialect.MSSQL -> renderMssqlString(value)
+            SqlDialect.H2, SqlDialect.SQLITE ->
+                if ('\u0000' in value) RenderResult.ValueUnsupported else RenderResult.Ready(singleQuoted(value))
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
@@ -221,8 +240,12 @@ internal object SqlDialectLiteralRenderer {
         else -> false
     }
 
-    private fun renderQuotedString(value: String, prefix: String): RenderResult =
-        if ('\u0000' in value) RenderResult.ValueUnsupported else RenderResult.Ready("$prefix${singleQuoted(value)}")
+    private fun renderMssqlString(value: String): RenderResult {
+        if ('\u0000' in value) return RenderResult.ValueUnsupported
+        // SQL Server measures national string length in UTF-16 code units.
+        val type = if (value.length <= MSSQL_NATIONAL_LENGTH) SQL_NVARCHAR else "nvarchar(max)"
+        return RenderResult.Ready("CAST(N${singleQuoted(value)} AS $type)")
+    }
 
     private fun renderPostgresString(value: String): RenderResult {
         if ('\u0000' in value) return RenderResult.ValueUnsupported
@@ -282,7 +305,10 @@ internal object SqlDialectLiteralRenderer {
             SqlDialect.POSTGRESQL -> RenderResult.Ready("decode('$hexString', 'hex')")
             SqlDialect.MYSQL, SqlDialect.H2, SqlDialect.SQLITE -> RenderResult.Ready("X'$hexString'")
             SqlDialect.ORACLE -> RenderResult.Ready("HEXTORAW('$hexString')")
-            SqlDialect.MSSQL -> RenderResult.Ready("0x$hexString")
+            SqlDialect.MSSQL -> {
+                val type = if (hex.length / 2 <= MSSQL_BINARY_LENGTH) SQL_VARBINARY else SQL_VARBINARY_MAX
+                RenderResult.Ready("CAST(0x$hexString AS $type)")
+            }
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
@@ -301,6 +327,11 @@ internal object SqlDialectLiteralRenderer {
         semanticType: SqlLiteralSemanticType,
         jdbcType: String?,
     ): RenderResult {
+        // Microsoft JDBC maps unsupported setNull types to BINARY. Never
+        // substitute the caller's Java type or an untyped SQL NULL for OTHER.
+        if (dialect == SqlDialect.MSSQL && jdbcType == SqlSemanticTypeResolver.JDBC_OTHER) {
+            return RenderResult.ValueUnsupported
+        }
         if (semanticType == SqlLiteralSemanticType.UNTYPED_NULL) {
             return RenderResult.Ready(NULL_LITERAL)
         }
@@ -340,14 +371,14 @@ internal object SqlDialectLiteralRenderer {
 
     // The connection's sendStringParametersAsUnicode flag also affects setNull.
     private fun renderMssqlStringNull(jdbcType: String?): RenderResult = when (jdbcType) {
-        SqlSemanticTypeResolver.JDBC_NVARCHAR, SqlSemanticTypeResolver.JDBC_NCHAR -> castNull("nvarchar(4000)")
+        SqlSemanticTypeResolver.JDBC_NVARCHAR, SqlSemanticTypeResolver.JDBC_NCHAR -> castNull(SQL_NVARCHAR)
         else -> RenderResult.ValueUnsupported
     }
 
     // The declared width determines how ISNULL converts a longer fallback.
     private fun renderMssqlBinaryNull(jdbcType: String?): RenderResult = when (jdbcType) {
-        SqlSemanticTypeResolver.JDBC_BINARY, SqlSemanticTypeResolver.JDBC_VARBINARY -> castNull("varbinary(8000)")
-        SqlSemanticTypeResolver.JDBC_LONGVARBINARY, SqlSemanticTypeResolver.JDBC_BLOB -> castNull("varbinary(max)")
+        SqlSemanticTypeResolver.JDBC_BINARY, SqlSemanticTypeResolver.JDBC_VARBINARY -> castNull(SQL_VARBINARY)
+        SqlSemanticTypeResolver.JDBC_LONGVARBINARY, SqlSemanticTypeResolver.JDBC_BLOB -> castNull(SQL_VARBINARY_MAX)
         else -> RenderResult.ValueUnsupported
     }
 

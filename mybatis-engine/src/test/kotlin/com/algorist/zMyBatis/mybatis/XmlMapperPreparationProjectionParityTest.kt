@@ -253,6 +253,39 @@ class XmlMapperPreparationProjectionParityTest {
     }
 
     @Test
+    fun expandedIncludeWorkIsBoundedBeforeStockParsing() {
+        val namespace = "example.Shared"
+        fun shared(levels: Int, leaf: String): Fixture {
+            val body = buildString {
+                append("""<sql id="f0">$leaf</sql>""")
+                for (level in 1..levels) {
+                    val edge = """<include refid="f${level - 1}"/>"""
+                    append("""<sql id="f$level">$edge$edge</sql>""")
+                }
+                append("""<select id="find" parameterType="example.Query">SELECT <include refid="f$levels"/></select>""")
+            }
+            return inlineFixture(mapperDocument(namespace, body), namespace)
+        }
+        assertEquals("example.Query", ready(shared(3, "x")).normalizedDtoParameterType)
+        val substituted = inlineFixture(
+            mapperDocument(
+                namespace,
+                """
+                    <sql id="leaf">${("${'$'}{v}").repeat(512)}</sql>
+                    <select id="find"><include refid="leaf"><property name="v" value="${"x".repeat(8192)}"/></include></select>
+                """.trimIndent(),
+            ),
+            namespace,
+        )
+        for (fixture in listOf(shared(16, "x"), shared(7, "x".repeat(32768)), substituted)) {
+            val result = XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+            assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
+            result as XmlMapperPreparationProjection.Result.Failed
+            assertEquals("xml-include-expansion-budget-exceeded", result.failure.code)
+        }
+    }
+
+    @Test
     fun selectedDtoParameterTypeNormalizesToMapWhileReflectiveParameterTypeRemainsRefused() {
         val dtoFixture = inlineFixture(
             mapperDocument(
@@ -261,11 +294,16 @@ class XmlMapperPreparationProjectionParityTest {
             ),
         )
         val projected = ready(dtoFixture, null)
+        val dtoType = "example.Payload"
+        assertEquals(dtoType, projected.normalizedDtoParameterType)
         val rootContent = projected.documents.single { it.rootStatementDocument }.content
         assertTrue(rootContent.contains(PARAMETER_TYPE_MAP_ATTR))
-        assertFalse(rootContent.contains("example.Payload"))
+        assertFalse(rootContent.contains(dtoType))
 
         listOf(
+            " example.Payload ",
+            "example.Payload ",
+            " ResultSet",
             "ResultSet",
             "rEsUlTsEt",
             "java.sql.ResultSet",

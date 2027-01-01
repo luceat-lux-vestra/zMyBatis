@@ -183,7 +183,10 @@ private fun postgresBindingModes(
         !postgresUrl.matches(url.substringBefore('?'))
     ) return JdbcBindingModes()
     val settings = driverSettings(url.substringAfter('?', ""), '&', properties) ?: return JdbcBindingModes()
-    return JdbcBindingModes(postgresBinaryFloat4 = settings.all { (key, value) -> allowsBinaryFloat(key, value) })
+    return JdbcBindingModes(
+        postgresBinaryFloat4 = settings.all { (key, value) -> allowsBinaryFloat(key, value) },
+        postgresVarchar = settings.all { (key, value) -> allowsVarchar(key, value) },
+    )
 }
 
 private fun sqlServerBindingModes(
@@ -208,6 +211,15 @@ private fun driverSettings(options: String, separator: Char, properties: Propert
     if (keys.any { it != it.trim() }) return null
     return entries.map { it.substringBefore('=') to it.substringAfter('=') } +
         keys.map { it to properties.getProperty(it) }
+}
+
+// Both setString and setNull(VARCHAR) depend on stringtype. Simple queries
+// use untyped literals and service files may supply options outside this snapshot.
+private fun allowsVarchar(key: String, value: String): Boolean = when (key.lowercase()) {
+    "stringtype" -> value.equals("varchar", ignoreCase = true)
+    "preferquerymode" -> value == "extended"
+    "service" -> false
+    else -> true
 }
 
 private fun allowsBinaryFloat(key: String, value: String): Boolean = when (key.lowercase()) {

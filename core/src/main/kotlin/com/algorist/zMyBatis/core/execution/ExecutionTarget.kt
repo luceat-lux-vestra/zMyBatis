@@ -54,6 +54,7 @@ data class SourceTargetAssociation(
 data class JdbcBindingModes(
     val mysqlFractionalSeconds: Boolean = false,
     val postgresBinaryFloat4: Boolean = false,
+    val postgresVarchar: Boolean = false,
     val mssqlTime: Boolean = false,
     val mssqlDateTime2: Boolean = false,
 )

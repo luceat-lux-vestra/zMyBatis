@@ -122,6 +122,22 @@ class DatabaseToolsTargetResolverTest {
     }
 
     @Test
+    fun postgresVarcharRequiresConsistentExtendedStringBinding() {
+        fun modes(options: String = "", props: Properties = Properties()) = driverBindingModes(
+            Dbms.POSTGRES, "org.postgresql.Driver", Version.of(42, 7, 15), Version.of(18, 7),
+            "jdbc:postgresql://localhost/db$options", props,
+        )
+        assertTrue(modes().postgresVarchar)
+        assertTrue(modes("?stringtype=varchar&binaryTransfer=false").postgresVarchar)
+        val unspecified = Properties().apply { setProperty("stringtype", "unspecified") }
+        assertFalse(modes("?stringtype=varchar", unspecified).postgresVarchar)
+        assertTrue(modes(props = unspecified).postgresBinaryFloat4)
+        for (option in listOf("?stringtype=unspecified", "?preferQueryMode=simple", "?service=other", "?stringtype=other")) {
+            assertFalse(modes(option).postgresVarchar)
+        }
+    }
+
+    @Test
     fun sqlServerModesRequireIndependentVerifiedParameterTypes() {
         fun modes(
             options: String = "",

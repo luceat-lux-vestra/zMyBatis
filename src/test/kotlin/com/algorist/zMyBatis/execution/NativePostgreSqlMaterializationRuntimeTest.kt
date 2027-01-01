@@ -710,7 +710,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 dataSourceDisplayName = "native materialization runtime fixture",
             ),
             // Both fixture connections use pinned pgjdbc with default binary transfer.
-            bindingModes = JdbcBindingModes(postgresBinaryFloat4 = true),
+            bindingModes = JdbcBindingModes(postgresBinaryFloat4 = true, postgresVarchar = true),
             effectiveDatabaseId = MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.POSTGRESQL),
         )
 

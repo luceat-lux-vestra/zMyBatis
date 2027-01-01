@@ -34,9 +34,9 @@ internal object DynamicOgnlSafetyAdmission {
     private const val SCRIPT_MALFORMED = "mybatis-dynamic-script-malformed"
     private const val INVARIANT = "mybatis-ognl-safety-invariant"
     private const val DATABASE_ID_AUTHORITY_UNAVAILABLE = "mybatis-database-id-authority-unavailable"
-    private const val MAX_XML_LENGTH = 2 * 1024 * 1024
-    private const val MAX_DYNAMIC_NODES = 65_536
-    private const val MAX_DYNAMIC_DEPTH = 128
+    internal const val MAX_XML_LENGTH = 2 * 1024 * 1024
+    internal const val MAX_DYNAMIC_NODES = 65_536
+    internal const val MAX_DYNAMIC_DEPTH = 128
     private const val PARAM_CONTEXT = "_parameter"
     private const val VALUE_CONTEXT = "value"
     private const val REASON_SCRIPT_DEPTH = "DynamicScript[depth]"
@@ -361,80 +361,67 @@ internal object DynamicOgnlSafetyAdmission {
         }
     }
 
-    private data class WalkTrackingState(
-        val allEnums: IsolatedOgnlAstAdmission.EnumTrackingState,
-        val customToStringEnums: IsolatedOgnlAstAdmission.EnumTrackingState,
+    private class WalkTrackingState(
+        all: IsolatedOgnlAstAdmission.EnumTrackingState,
+        custom: IsolatedOgnlAstAdmission.EnumTrackingState,
     ) {
+        private val allBindings = IsolatedOgnlAstAdmission.EnumBindings(all)
+        private val customBindings = IsolatedOgnlAstAdmission.EnumBindings(custom)
+        val allEnums = allBindings.state
+        val customToStringEnums = customBindings.state
+
+        fun fork() = WalkTrackingState(allEnums, customToStringEnums)
+
         fun join(other: WalkTrackingState): WalkTrackingState = WalkTrackingState(
-            allEnums = allEnums.join(other.allEnums),
-            customToStringEnums = customToStringEnums.join(other.customToStringEnums),
+            allEnums.join(other.allEnums),
+            customToStringEnums.join(other.customToStringEnums),
         )
 
-        fun withBind(name: String, expr: String): WalkTrackingState = WalkTrackingState(
-            allEnums = allEnums.withBinding(
-                name,
-                IsolatedOgnlAstAdmission.classifyEnumExpression(expr, allEnums),
-            ),
-            customToStringEnums = if (customToStringEnums.hasEnums) {
-                customToStringEnums.withBinding(
-                    name,
-                    IsolatedOgnlAstAdmission.classifyEnumExpression(expr, customToStringEnums),
-                )
-            } else {
-                customToStringEnums
-            },
-        )
+        fun bind(name: String, expr: String) {
+            if (allEnums.hasEnums) {
+                allBindings.assign(name, IsolatedOgnlAstAdmission.classifyEnumExpression(expr, allEnums))
+            }
+            if (customToStringEnums.hasEnums) {
+                customBindings.assign(name, IsolatedOgnlAstAdmission.classifyEnumExpression(expr, customToStringEnums))
+            }
+        }
 
-        fun withForeach(
+        fun withForeach(collection: String, indexName: String, itemName: String): WalkTrackingState {
+            val child = fork()
+            child.allBindings.bindForeach(collection, indexName, itemName)
+            child.customBindings.bindForeach(collection, indexName, itemName)
+            return child
+        }
+
+        private fun IsolatedOgnlAstAdmission.EnumBindings.bindForeach(
             collection: String,
             indexName: String,
             itemName: String,
-        ): WalkTrackingState = WalkTrackingState(
-            allEnums = bindForeachState(allEnums, collection, indexName, itemName),
-            customToStringEnums = if (customToStringEnums.hasEnums) {
-                bindForeachState(customToStringEnums, collection, indexName, itemName)
+        ) {
+            if (!state.hasEnums) return
+            val classification = if (collection.isNotBlank()) {
+                IsolatedOgnlAstAdmission.classifyEnumExpression(collection, state)
             } else {
-                customToStringEnums
-            },
-        )
+                IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE
+            }
+            // Map keys carrying enum taint are rejected at ASTMap construction.
+            if (indexName.isNotEmpty()) assign(indexName, IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE)
+            if (itemName.isNotEmpty()) {
+                assign(
+                    itemName,
+                    IsolatedOgnlAstAdmission.EnumExpressionClassification(
+                        mayEvaluateToEnum = classification.mayYieldEnumElements(state),
+                        mayBeEnumContainer = classification.mayBeEnumContainer,
+                    ),
+                )
+            }
+        }
 
         companion object {
             fun from(context: EnumRelationalContext): WalkTrackingState = WalkTrackingState(
-                allEnums = context.initialTrackingState(),
-                customToStringEnums = context.initialCustomToStringTrackingState(),
+                context.initialTrackingState(),
+                context.initialCustomToStringTrackingState(),
             )
-
-            private fun bindForeachState(
-                state: IsolatedOgnlAstAdmission.EnumTrackingState,
-                collection: String,
-                indexName: String,
-                itemName: String,
-            ): IsolatedOgnlAstAdmission.EnumTrackingState {
-                val classification = if (collection.isNotBlank()) {
-                    IsolatedOgnlAstAdmission.classifyEnumExpression(collection, state)
-                } else {
-                    IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE
-                }
-                var iterState = state
-                if (indexName.isNotEmpty()) {
-                    // Maps with enum-tainted keys are rejected fail-closed at ASTMap construction,
-                    // so foreach index variables are always non-enum (integer list indices or
-                    // non-enum map keys).
-                    iterState = iterState.withBinding(
-                        indexName,
-                        IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE,
-                    )
-                }
-                if (itemName.isNotEmpty()) {
-                    val itemClassification = IsolatedOgnlAstAdmission.EnumExpressionClassification(
-                        mayEvaluateToEnum = classification.mayYieldEnumElements(state),
-                        mayEvaluateToParamMap = false,
-                        mayBeEnumContainer = classification.mayBeEnumContainer,
-                    )
-                    iterState = iterState.withBinding(itemName, itemClassification)
-                }
-                return iterState
-            }
         }
     }
 
@@ -573,7 +560,7 @@ internal object DynamicOgnlSafetyAdmission {
         initialState: WalkTrackingState,
         budget: WalkBudget,
     ): PreparationFailure? = when (
-        val outcome = walkChildren(element, namespace, fragmentIndex, Properties(), initialState, 0, budget)
+        val outcome = walkChildren(element, namespace, fragmentIndex, Properties(), initialState.fork(), 0, budget)
     ) {
         is WalkOutcome.Ok -> null
         is WalkOutcome.Failed -> outcome.failure
@@ -659,7 +646,7 @@ internal object DynamicOgnlSafetyAdmission {
         includeProps: Properties,
         state: WalkTrackingState,
     ): WalkOutcome {
-        val name = applyIncludeProperties(element.getAttribute("name"), includeProps).trim()
+        val name = applyIncludeProperties(element.getAttribute("name"), includeProps)
         if (name in reservedBindNames) {
             return WalkOutcome.Failed(unsupported("Bind[reserved-context]"))
         }
@@ -667,7 +654,8 @@ internal object DynamicOgnlSafetyAdmission {
         if (rawValue.isNullOrEmpty()) return WalkOutcome.Ok(state)
         val expr = applyIncludeProperties(rawValue, includeProps)
         inspectEnumRelationalExpressions(listOf(expr), state)?.let { return WalkOutcome.Failed(it) }
-        return WalkOutcome.Ok(if (name.isEmpty()) state else state.withBind(name, expr))
+        if (name.isNotEmpty()) state.bind(name, expr)
+        return WalkOutcome.Ok(state)
     }
 
     private fun walkIfElement(
@@ -680,7 +668,7 @@ internal object DynamicOgnlSafetyAdmission {
         budget: WalkBudget,
     ): WalkOutcome {
         inspectAttributeExpression(element, "test", includeProps, state)?.let { return WalkOutcome.Failed(it) }
-        return when (val branch = walkChildren(element, namespace, fragmentIndex, includeProps, state, depth + 1, budget)) {
+        return when (val branch = walkChildren(element, namespace, fragmentIndex, includeProps, state.fork(), depth + 1, budget)) {
             is WalkOutcome.Ok -> WalkOutcome.Ok(state.join(branch.state))
             is WalkOutcome.Failed -> branch
         }
@@ -695,21 +683,20 @@ internal object DynamicOgnlSafetyAdmission {
         depth: Int,
         budget: WalkBudget,
     ): WalkOutcome {
-        val branchStates = mutableListOf<WalkTrackingState>()
+        var merged: WalkTrackingState? = null
         var hasOtherwise = false
         val children = element.childNodes
         for (i in 0 until children.length) {
             val child = children.item(i) as? Element ?: continue
             if (child.tagName != "when" && child.tagName != "otherwise") continue
             if (child.tagName == "otherwise") hasOtherwise = true
-            when (val branch = walkChooseChild(child, namespace, fragmentIndex, includeProps, state, depth, budget)) {
-                is WalkOutcome.Ok -> branchStates += branch.state
+            when (val branch = walkChooseChild(child, namespace, fragmentIndex, includeProps, state.fork(), depth, budget)) {
+                is WalkOutcome.Ok -> merged = merged?.join(branch.state) ?: branch.state
                 is WalkOutcome.Failed -> return branch
             }
         }
-        if (!hasOtherwise) branchStates += state
-        val merged = if (branchStates.isEmpty()) state else branchStates.reduce(WalkTrackingState::join)
-        return WalkOutcome.Ok(merged)
+        val branches = merged ?: return WalkOutcome.Ok(state)
+        return WalkOutcome.Ok(if (hasOtherwise) branches else branches.join(state))
     }
 
     private fun walkChooseChild(
@@ -739,7 +726,7 @@ internal object DynamicOgnlSafetyAdmission {
         // In MyBatis 3.6.0, TrimSqlNode$FilteredDynamicContext copies bindings into a child
         // ContextMap so <bind> declarations inside <trim>/<where>/<set> never escape to the
         // enclosing context.
-        when (val inner = walkChildren(element, namespace, fragmentIndex, includeProps, state, depth + 1, budget)) {
+        when (val inner = walkChildren(element, namespace, fragmentIndex, includeProps, state.fork(), depth + 1, budget)) {
             is WalkOutcome.Ok -> WalkOutcome.Ok(state)
             is WalkOutcome.Failed -> inner
         }
@@ -757,8 +744,8 @@ internal object DynamicOgnlSafetyAdmission {
         if (collection.isNotBlank()) {
             inspectEnumRelationalExpressions(listOf(collection), state)?.let { return WalkOutcome.Failed(it) }
         }
-        val indexName = applyIncludeProperties(element.getAttribute("index"), includeProps).trim()
-        val itemName = applyIncludeProperties(element.getAttribute("item"), includeProps).trim()
+        val indexName = applyIncludeProperties(element.getAttribute("index"), includeProps)
+        val itemName = applyIncludeProperties(element.getAttribute("item"), includeProps)
         val iterState = state.withForeach(collection, indexName, itemName)
         return when (val inner = walkChildren(element, namespace, fragmentIndex, includeProps, iterState, depth + 1, budget)) {
             is WalkOutcome.Ok -> WalkOutcome.Ok(state)
@@ -811,7 +798,7 @@ internal object DynamicOgnlSafetyAdmission {
         }
         val states = mutableListOf<WalkTrackingState>()
         for (target in targets) {
-            when (val branch = walkChildren(target.element, target.namespace, fragmentIndex, mergedProps, state, depth + 1, budget)) {
+            when (val branch = walkChildren(target.element, target.namespace, fragmentIndex, mergedProps, state.fork(), depth + 1, budget)) {
                 is WalkOutcome.Ok -> states += branch.state
                 is WalkOutcome.Failed -> return branch
             }

@@ -22,6 +22,7 @@ import javax.xml.transform.OutputKeys
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
+import org.apache.ibatis.parsing.GenericTokenParser
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
@@ -251,10 +252,72 @@ internal object XmlMapperPreparationProjection {
                 },
             )
         ) {
-            is XmlIncludeGraphResolver.ResolutionResult.Resolved ->
+            is XmlIncludeGraphResolver.ResolutionResult.Resolved -> {
+                val targets = resolved.edges.associate { it.include.payload to it.target.payload.element }
+                if (targets.isNotEmpty() && !IncludeExpansionBudget(targets).accepts(projectedRoot)) {
+                    return FragmentsOutcome.Failed(
+                        PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "xml-include-expansion-budget-exceeded"),
+                    )
+                }
                 FragmentsOutcome.Ready(resolved.visitedFragments.map { it.payload })
+            }
             is XmlIncludeGraphResolver.ResolutionResult.Failed ->
                 FragmentsOutcome.Failed(mapIncludeFailure(resolved.failure))
+        }
+    }
+
+    // The resolver visits a shared fragment once, but MyBatis clones it at every use.
+    // Walk the selected edges per occurrence before either caller discovery or mapper
+    // parsing. Count substituted lengths without constructing the expanded strings.
+    private class IncludeExpansionBudget(private val targets: Map<Element, Element>) {
+        private var remainingNodes = DynamicOgnlSafetyAdmission.MAX_DYNAMIC_NODES
+        private var remainingChars = DynamicOgnlSafetyAdmission.MAX_XML_LENGTH.toLong()
+
+        fun accepts(root: Element): Boolean = visit(root, emptyMap(), 0)
+
+        private fun visit(node: Node, variables: Map<String, Long>, depth: Int): Boolean {
+            if (depth > DynamicOgnlSafetyAdmission.MAX_DYNAMIC_DEPTH || --remainingNodes < 0) return false
+            if (!charge(node, variables)) return false
+            val children = node.childNodes
+            for (index in 0 until children.length) {
+                if (!visit(children.item(index), variables, depth + 1)) return false
+            }
+            if (node !is Element || node.tagName != "include") return true
+            val fragment = targets[node] ?: return false
+            // Dynamic admission copies the inherited properties at each edge.
+            remainingNodes -= variables.size
+            if (remainingNodes < 0) return false
+            val properties = directChildren(node).filter { it.tagName == "property" }
+            val local = properties.associate {
+                it.getAttribute("name") to expandedLength(it.getAttribute("value"), variables)
+            }
+            return visit(fragment, if (local.isEmpty()) variables else variables + local, depth + 1)
+        }
+
+        private fun charge(node: Node, variables: Map<String, Long>): Boolean {
+            remainingChars -= node.nodeName.length
+            remainingChars -= expandedLength(node.nodeValue.orEmpty(), variables)
+            val attributes = node.attributes ?: return remainingChars >= 0
+            for (index in 0 until attributes.length) {
+                val attribute = attributes.item(index)
+                remainingChars -= attribute.nodeName.length
+                remainingChars -= expandedLength(attribute.nodeValue, variables)
+                if (remainingChars < 0) return false
+            }
+            return remainingChars >= 0
+        }
+
+        private fun expandedLength(text: String, variables: Map<String, Long>): Long {
+            var cost = text.length.toLong()
+            if (variables.isEmpty()) return cost
+            // Use stock escaping, but never concatenate the replacement payload.
+            if ("\${" in text) {
+                GenericTokenParser("\${", "}") { key ->
+                    if (cost <= remainingChars) cost += variables[key] ?: 0L
+                    ""
+                }.parse(text)
+            }
+            return cost
         }
     }
 
@@ -372,7 +435,10 @@ internal object XmlMapperPreparationProjection {
                 CLASS_LOADING_UNSUPPORTED,
             )
         }
-        val parameterType = statement.getAttribute(ATTR_PARAMETER_TYPE).trim()
+        val parameterType = statement.getAttribute(ATTR_PARAMETER_TYPE)
+        if (parameterType != parameterType.trim()) {
+            return PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, CLASS_LOADING_UNSUPPORTED)
+        }
         if (
             parameterType.isNotEmpty() &&
             !MyBatisParameterMappingCapabilityAdmission.isSafeJavaType(parameterType) &&
@@ -394,7 +460,7 @@ internal object XmlMapperPreparationProjection {
 
     private fun normalizeDtoParameterType(projectedRoot: Element): String? {
         if (!projectedRoot.hasAttribute(ATTR_PARAMETER_TYPE)) return null
-        val parameterType = projectedRoot.getAttribute(ATTR_PARAMETER_TYPE).trim()
+        val parameterType = projectedRoot.getAttribute(ATTR_PARAMETER_TYPE)
         if (
             parameterType.isNotEmpty() &&
             !MyBatisParameterMappingCapabilityAdmission.isSafeJavaType(parameterType) &&
@@ -407,12 +473,11 @@ internal object XmlMapperPreparationProjection {
     }
 
     internal fun isNormalizableDtoParameterType(parameterType: String): Boolean {
-        val trimmed = parameterType.trim()
         // The stock JDBC cursor alias is deliberately outside the safe data aliases.
-        if (trimmed.equals("ResultSet", ignoreCase = true)) return false
-        if (!isValidJavaTypeIdentifier(trimmed)) return false
-        if (forbiddenNonJdkFrameworkPrefixes.any { trimmed.startsWith(it) }) return false
-        if (isJdkBootOrPlatformType(trimmed)) return false
+        if (parameterType.equals("ResultSet", ignoreCase = true)) return false
+        if (!isValidJavaTypeIdentifier(parameterType)) return false
+        if (forbiddenNonJdkFrameworkPrefixes.any { parameterType.startsWith(it) }) return false
+        if (isJdkBootOrPlatformType(parameterType)) return false
         return true
     }
 

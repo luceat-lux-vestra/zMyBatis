@@ -249,6 +249,7 @@ private fun fingerprint(
     digest.field(target.sqlDialect.name)
     digest.field(target.bindingModes.mysqlFractionalSeconds.toString())
     digest.field(target.bindingModes.postgresBinaryFloat4.toString())
+    digest.field(target.bindingModes.postgresVarchar.toString())
     digest.field(target.bindingModes.mssqlTime.toString())
     digest.field(target.bindingModes.mssqlDateTime2.toString())
 

@@ -178,6 +178,10 @@ SHA-256 `fingerprint`.
      `com.acme.OrderSearchDto`), strip/normalize `parameterType` to `map` during statement
      projection rather than failing with `CLASS_LOADING_UNSUPPORTED`. Keep `parameterMap`, `lang`,
      `selectKey`, custom `typeHandler`, and arbitrary `#{..., javaType=...}` strictly refused.
+   - Validate the original type spelling before normalization. Padded names fail admission.
+     Before caller discovery and stock parsing, charge each selected include occurrence
+     against the dynamic node, depth and text limits. Count inherited property copies
+     and substituted text even for already visited fragments.
    - For active bindings the original normalized class name must match the single captured
      mapper DTO exactly. Capture the JVM binary name from synchronized Java source for
      XML matching and retain the canonical Java type in the method signature. A short
@@ -338,6 +342,9 @@ Each plan freezes the verified JDBC binding modes and includes them in its finge
 Delivery checks them again. PostgreSQL non-null Float uses real only with pgjdbc 42.7
 and verified binary float4 transfer. Text transfer can select double precision even with
 a REAL hint. A disabled or unknown transfer mode blocks this binding.
+PostgreSQL varchar casts for text and VARCHAR nulls require pgjdbc 42.7 with
+extended queries and default or explicit varchar binding. Simple queries,
+stringtype=unspecified and unverified settings fail closed for those bindings.
 PostgreSQL and Oracle reject national text setters. The former lacks setNString and an
 ordinary Oracle VARCHAR2 literal can lose national characters during conversion.
 For MySQL and MariaDB, the outer CAST AS CHAR on decoded hex text applies the connection
@@ -383,7 +390,11 @@ Microsoft JDBC setByte transmits one unsigned byte. A Java byte of -1 maps to ti
 BINARY and VARBINARY nulls use varbinary(8000), while LONGVARBINARY and BLOB nulls
 use varbinary(max). For nullable Byte and byte array bindings, declare TINYINT and
 the intended binary JDBC type respectively. Absent a proven JDBC type, including
-the default OTHER, the renderer refuses these nulls.
+the default OTHER, the renderer refuses these nulls. SQL Server rejects all effective
+OTHER nulls because the driver can fall back to a binary declaration.
+For ordinary unencrypted bindings, cast national text to nvarchar(4000) through
+4,000 UTF-16 units and binary values to varbinary(8000) through 8,000 bytes.
+Above those limits use nvarchar(max) and varbinary(max) respectively.
 Oracle JDBC setNull uses NUMBER for standard REAL, FLOAT and DOUBLE.
 Oracle refuses effective JDBC OTHER nulls because driver acceptance is unproven.
 Explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver defaults.
@@ -396,11 +407,11 @@ rejects UUID objects while accepting caller-supplied strings.
 
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
-| **String / Char / Enum** | `CAST(E'...' AS varchar)`. Reject NUL, unpaired UTF-16 and national setters | Quoted text or `CAST(CONVERT(X'...' USING utf8mb4) AS CHAR)` | `CAST(... AS VARCHAR2(4000))`. Reject national setters | `NStringTypeHandler` only, `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |
+| **String / Char / Enum** | `CAST(E'...' AS varchar)`. Reject NUL, unpaired UTF-16 and national setters | Quoted text or `CAST(CONVERT(X'...' USING utf8mb4) AS CHAR)` | `CAST(... AS VARCHAR2(4000))`. Reject national setters | `NStringTypeHandler` only, cast to nvarchar with the driver width | `'...'` (`''` escape) | `'...'` (`''` escape) |
 | **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (parenthesize negatives), `BigInteger` uses `DECIMAL(p, 0)` | `v` (`(v)` when `< 0`) | `Byte` uses unsigned `tinyint`, `Short` uses `smallint`, `Int` uses integer expressions, `Long` uses `bigint`. `BigInteger` requires exactly 38 digits | Cast to `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` or `NUMERIC(p, 0)` | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
 | **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)`. `Float` requires binary float4 | Finite numbers only. Refuse `Float` if its decimal text parses to a different double than the widened binary value | `BigDecimal` within `NUMBER` bounds only. Float and Double require driver settings absent from the plan. | `CAST(v AS float)` for widened `Float` and `Double`. `BigDecimal` requires computed precision 38 so both driver modes agree on `decimal(38,s)` | Cast to `REAL`, `DOUBLE PRECISION` or `NUMERIC(p, s)` | `Float` widened to `Double` and `Double`: `v` (`(v)` when `< 0`); `BigDecimal`: typed refusal (fail closed: SQLite has no lossless exact decimal literal class and rounds fractional literals to IEEE-754 `REAL`) |
 | **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE` / `FALSE` | `1` / `0` |
-| **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | `0xhex` | `X'hex'` | `X'hex'` |
+| **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | Cast hex to varbinary with the driver width | `X'hex'` | `X'hex'` |
 | **LocalDate** | `DATE 'YYYY-MM-DD'` with year of era and optional ` BC` (4714-11-24 BC through 5874897-12-31 AD) | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults to `DateClass.INTEGER` milliseconds) |
 | **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `LocalTime` only, `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven |
 | **LocalDateTime / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `LocalDateTime` only, `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `LocalDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults `Date`/`Timestamp` to `INTEGER` milliseconds, which compares unequal to ISO text) |

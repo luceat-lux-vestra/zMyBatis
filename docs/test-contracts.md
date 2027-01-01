@@ -193,6 +193,9 @@ PostgreSQL and Oracle reject the national string setter. MySQL artifacts restore
 connection collation after decoding backslash and NUL bytes. The PostgreSQL differential
 also verifies that disabling binary transfer changes the setFloat parameter type to
 double precision. Target tests reject unknown, disabled and conflicting driver modes.
+PostgreSQL text and VARCHAR null tests require a verified extended query with varchar
+binding. They cover conflicting URL and connection properties, unspecified string types,
+simple queries and service settings. A CHAR null retains its independent character cast.
 SQL Server LocalTime and LocalDateTime require verified time and datetime2 declarations.
 The plan fingerprint and delivery tests cover changes to these settings after approval.
 The PostgreSQL timestamp-cast regression rejects non-null Instant and java.util.Date where
@@ -219,6 +222,9 @@ the unsigned TINYINT conversion at both signed byte limits and retain signed SMA
 for shorts. DATALENGTH and ISNULL artifact tests distinguish varbinary(8000) for
 BINARY and VARBINARY nulls from varbinary(max) for LONGVARBINARY and BLOB nulls.
 They check the SQL for a 9,000-byte fallback without executing it on SQL Server.
+Non-null national text and binary tests check empty values and both sides of the
+4,000 UTF-16 unit and 8,000 byte boundaries. Escaped quotes still count as one unit.
+Effective OTHER nulls fail even when a Java Integer mapping is available.
 A Byte or byte array alone cannot establish the SQL Server null declaration. Tests
 require a supported JDBC type and reject both missing metadata and effective OTHER.
 MySQL tests cover default, enabled, disabled and unknown fractional-second settings,
@@ -300,6 +306,12 @@ The Java annotation fixture follows a newly added parent in an uncommitted inter
 checks inherited getter detection and verifies that editing the parent invalidates the capture.
 The XML adapter fixture captures two successive parent additions from uncommitted documents
 in one invocation and checks the inherited getter and source snapshots.
+Projection tests reject padded DTO type names, preserve the exact valid name and
+bound repeated fragment expansion by node and text cost, including property replacements.
+A small shared graph remains admissible. Sequential enum binding tests cover 4,096 names
+in one scope and distinguish conditional shadows from assignments in every branch.
+Stock MyBatis comparisons preserve whitespace in bind names and caller approval for
+a scalar foreach item named _parameter that sets value without an earlier local bind.
 The raw interpolation tests preserve caller approval for value when a foreach item
 shadows _parameter with a list. A raw token in that scope preserves conditional
 placeholder evidence and distinguishes generated list indexes from caller-supplied map keys.

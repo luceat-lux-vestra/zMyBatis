@@ -606,8 +606,8 @@ object MyBatisInvocationContractFactory {
                     }
                 "foreach" -> {
                     val expression = substitute(node.getAttribute(ALIAS_COLLECTION), variables).trim()
-                    val item = substitute(node.getAttribute("item"), variables).trim()
-                    val index = substitute(node.getAttribute("index"), variables).trim()
+                    val item = substitute(node.getAttribute("item"), variables)
+                    val index = substitute(node.getAttribute("index"), variables)
                     scan.declareIteration(expression, item, index)
                     if (expression.isNotEmpty()) {
                         scan.requiresCallerObject = true
@@ -615,7 +615,7 @@ object MyBatisInvocationContractFactory {
                     }
                 }
                 "bind" -> {
-                    val name = substitute(node.getAttribute("name"), variables).trim()
+                    val name = substitute(node.getAttribute("name"), variables)
                     val expression = substitute(node.getAttribute(VALUE), variables).trim()
                     if (name.isNotEmpty()) scan.bind(name, expression)
                     if (expression.isNotEmpty() && !isSelfContainedBindLiteral(expression)) {
@@ -783,8 +783,14 @@ object MyBatisInvocationContractFactory {
             fun beforeRawToken() {
                 // TextSqlNode resets value before each raw token. Later binds see the reset,
                 // while aliases captured before this token keep their original origins.
-                val previous = lookup(VALUE) ?: return
                 val shadow = lookup("_parameter")
+                val previous = lookup(VALUE) ?: if (shadow != null) {
+                    // Without a local value, a composite item can still read the
+                    // caller's value alias. A scalar item instead supplies its own value.
+                    Binding(setOf(VALUE), guaranteed = false, positional = VALUE in positionalAliases)
+                } else {
+                    return
+                }
                 if (shadow != null) {
                     // A composite foreach item leaves value untouched. A scalar/null reset
                     // adds possible origins but cannot supply a different iterable or

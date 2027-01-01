@@ -948,6 +948,53 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun paddedBindNameLeavesUnpaddedCallerRaw() {
+        val body = """<bind name=" x " value="'safe'"/>SELECT ${rawOpen}x}"""
+        val source = xmlSource(
+            body = findSelect(body),
+            mapperParameters = listOf(parameter(0, "x", String::class.java.name, "x")),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val caller = contract.requirements.single()
+        assertTrue(caller.usesRawInterpolation)
+        val env = environment(contract, listOf(caller.id to InputValue.Text("userColumn")))
+        val prepared = xmlSuccess(request(source, contract, env))
+        val stock = stockScript(body, Map::class.java).getBoundSql(mapOf("x" to "userColumn"))
+        assertEquals("SELECT userColumn", normalizeSql(stock.sql))
+        assertEquals(normalizeSql(stock.sql), normalizeSql(prepared.sqlWithPlaceholders))
+        assertTrue(prepared.rawInterpolations.any { it.requirementId == caller.id })
+    }
+
+    @Test
+    fun parameterShadowWithoutLocalValueAdmitsBothPossibleRawOrigins() {
+        val body = """<foreach collection="rows" item="_parameter">SELECT ${rawOpen}value}</foreach>"""
+        val source = xmlSource(
+            body = findSelect(body),
+            mapperParameters = listOf(
+                parameter(0, "rows", "java.util.List<java.lang.String>", "rows"),
+                parameter(1, VALUE_ALIAS, String::class.java.name, VALUE_ALIAS),
+            ),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val (rows, original) = contract.requirements
+        assertTrue(rows.usesRawInterpolation)
+        assertTrue(original.usesRawInterpolation)
+        val env = environment(
+            contract,
+            listOf(
+                rows.id to InputValue.ListValue(listOf(InputValue.Text("item"))),
+                original.id to InputValue.Text("outside"),
+            ),
+        )
+        val prepared = xmlSuccess(request(source, contract, env))
+        val stock = stockScript(body, Map::class.java)
+            .getBoundSql(mapOf("rows" to listOf("item"), VALUE_ALIAS to "outside"))
+        assertEquals("SELECT item", normalizeSql(stock.sql))
+        assertEquals(normalizeSql(stock.sql), normalizeSql(prepared.sqlWithPlaceholders))
+        assertTrue(prepared.rawInterpolations.any { it.requirementId == rows.id })
+    }
+
+    @Test
     fun rawTokenUnderCompositeParameterShadowKeepsConditionalValueOptional() {
         val source = xmlSource(
             body = """

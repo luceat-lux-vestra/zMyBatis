@@ -8,6 +8,27 @@ import org.junit.Test
 
 class P2OgnlSafetyAdmissionTest {
     @Test
+    fun sequentialEnumBindsReuseOneScopeAndIsolateBranchWrites() {
+        val initial = IsolatedOgnlAstAdmission.EnumTrackingState(singleDirectEnum = true)
+        val bindings = IsolatedOgnlAstAdmission.EnumBindings(initial)
+        val names = bindings.state.nonEnumBindNames
+        repeat(4096) { bindings.assign("v$it", IsolatedOgnlAstAdmission.EnumExpressionClassification.NONE) }
+        assertTrue(names === bindings.state.nonEnumBindNames)
+        assertEquals(4096, names.size)
+        assertTrue(initial.nonEnumBindNames.isEmpty())
+
+        fun inspect(body: String) = DynamicOgnlSafetyAdmission.failureForScript(
+            """<script>$body<if test="x gt 0">SELECT 1</if></script>""",
+            enumContext = DynamicOgnlSafetyAdmission.EnumRelationalContext(singleDirectEnum = true),
+        )
+        val bind = """<bind name="x" value="1"/>"""
+        assertNull(inspect(bind))
+        assertNull(inspect("""<choose><when test="true">$bind</when><otherwise>$bind</otherwise></choose>"""))
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, inspect("""<if test="true">$bind</if>""")?.kind)
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, inspect("""<bind name=" x " value="1"/>""")?.kind)
+    }
+
+    @Test
     fun repeatedRawOriginsParseOnceWithoutSharingResolvedScopes() {
         val counts = mutableMapOf<String, Int>()
         val origins = RuntimeRawInterpolationRecorder.CallerOrigins { expression ->

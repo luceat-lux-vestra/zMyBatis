@@ -201,7 +201,7 @@ class PreparedPlanSqlMaterializerTest {
                 ),
                 typedNull(13, JDBC_VARCHAR),
             ),
-            modes = JdbcBindingModes(postgresBinaryFloat4 = true),
+            modes = JdbcBindingModes(postgresBinaryFloat4 = true, postgresVarchar = true),
         )
 
         val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
@@ -255,7 +255,7 @@ class PreparedPlanSqlMaterializerTest {
         )
         val artifact = ready(
             NativeExecutionPlanMaterializer.materialize(
-                plan(sql = "SELECT ?, ?, ?, ?, ?, ?, ?, ?", bindings = bindings, modes = JdbcBindingModes(postgresBinaryFloat4 = true)),
+                plan(sql = "SELECT ?, ?, ?, ?, ?, ?, ?, ?", bindings = bindings, modes = JdbcBindingModes(postgresBinaryFloat4 = true, postgresVarchar = true)),
                 acceptAllValidator,
             ),
         )
@@ -347,6 +347,7 @@ class PreparedPlanSqlMaterializerTest {
         val mssqlBindings = bindings.toMutableList().apply {
             this[0] = nationalText(0, "a\\b")
             this[4] = nationalText(4, "A")
+            this[5] = typedNull(5, java.sql.JDBCType.INTEGER.name)
         }
         val mssql = ready(
             NativeExecutionPlanMaterializer.materialize(
@@ -355,7 +356,8 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
         assertEquals(
-            "SELECT N'a\\b', CAST(1 AS bit), CAST('$uuid' AS uniqueidentifier), 0x0a, N'A', NULL",
+            "SELECT CAST(N'a\\b' AS nvarchar(4000)), CAST(1 AS bit), CAST('$uuid' AS uniqueidentifier), " +
+                "CAST(0x0a AS varbinary(8000)), CAST(N'A' AS nvarchar(4000)), CAST(NULL AS int)",
             mssql.executionSql,
         )
 
@@ -810,6 +812,51 @@ class PreparedPlanSqlMaterializerTest {
         )) {
             assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.H2, parameter))
         }
+    }
+
+    @Test
+    fun mssqlParameterWidthsUseUtf16UnitsAndByteCountsBeforeEscaping() {
+        for ((size, width) in listOf(0 to "4000", 1 to "4000", 4000 to "4000", 4001 to "max")) {
+            val value = "'".repeat(size)
+            val result = SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, nationalText(0, value))
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready("CAST(N'${"''".repeat(size)}' AS nvarchar($width))"), result)
+        }
+        for ((size, width) in listOf(0 to "8000", 1 to "8000", 8000 to "8000", 8001 to "max")) {
+            val bytes = InputValue.ArrayValue(List(size) { InputValue.IntegerValue(BigInteger.ONE) })
+            val parameter = binding(0, bytes, JAVA_BYTE_ARRAY, JDBC_VARBINARY, HANDLER_BYTE_ARRAY)
+            val literal = "CAST(0x${"01".repeat(size)} AS varbinary($width))"
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready(literal), SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, parameter))
+        }
+    }
+
+    @Test
+    fun mssqlOtherNullCannotInferATypeFromJava() {
+        val other = java.sql.JDBCType.OTHER.name
+        for (parameter in listOf(
+            binding(0, InputValue.NullValue, JAVA_INTEGER, null, HANDLER_INTEGER, other),
+            binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, other),
+        )) {
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, parameter))
+        }
+    }
+
+    @Test
+    fun postgresRequiresVerifiedVarcharForTextAndVarcharNulls() {
+        val modes = JdbcBindingModes(postgresVarchar = true)
+        for (parameter in listOf(
+            varchar(0, "1"),
+            binding(0, InputValue.Text("1"), JAVA_STRING, null, HANDLER_STRING),
+            typedNull(0, JDBC_VARCHAR),
+            binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, JDBC_VARCHAR),
+        )) {
+            val dialect = SqlDialect.POSTGRESQL
+            assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(dialect, parameter))
+            assertTrue(SqlDialectLiteralRenderer.render(dialect, parameter, bindingModes = modes) is SqlDialectLiteralRenderer.RenderResult.Ready)
+        }
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS character)"),
+            SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, typedNull(0, "CHAR")),
+        )
     }
 
     @Test
@@ -1691,7 +1738,7 @@ class PreparedPlanSqlMaterializerTest {
         }
         val national = nationalText(0, "O'Reilly")
         assertEquals(
-            SqlDialectLiteralRenderer.RenderResult.Ready("N'O''Reilly'"),
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(N'O''Reilly' AS nvarchar(4000))"),
             SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, national),
         )
     }
@@ -1739,11 +1786,12 @@ class PreparedPlanSqlMaterializerTest {
             "BLOB" to "oid",
             JDBC_VARBINARY to "bytea",
         )
+        val modes = JdbcBindingModes(postgresVarchar = true)
         for ((jdbc, type) in types) {
             val expected = SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS $type)")
-            assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, typedNull(0, jdbc)))
+            assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, typedNull(0, jdbc), bindingModes = modes))
             val effective = binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, jdbc)
-            assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, effective))
+            assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, effective, bindingModes = modes))
         }
         for (jdbc in listOf("TIME", JDBC_TIMESTAMP, "TIMESTAMP_WITH_TIMEZONE")) {
             assertEquals(
@@ -1940,7 +1988,10 @@ class PreparedPlanSqlMaterializerTest {
         sqlDialect: SqlDialect = SqlDialect.fromConventionalDatabaseId(databaseId?.let(::MyBatisDatabaseId)),
         bindMarkerOffsets: List<Int>? = defaultOffsetsFor(sql, bindings.size),
         mysqlFractionalSeconds: Boolean = false,
-        modes: JdbcBindingModes = JdbcBindingModes(mysqlFractionalSeconds = mysqlFractionalSeconds),
+        modes: JdbcBindingModes = JdbcBindingModes(
+            mysqlFractionalSeconds = mysqlFractionalSeconds,
+            postgresVarchar = sqlDialect == SqlDialect.POSTGRESQL,
+        ),
     ): PreparedExecutionPlan {
         val file = SourceFileId("vfs:/Mapper.xml")
         val prepared = PreparedExecution(

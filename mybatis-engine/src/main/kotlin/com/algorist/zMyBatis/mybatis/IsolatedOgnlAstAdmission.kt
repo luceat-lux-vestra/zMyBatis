@@ -150,18 +150,33 @@ internal object IsolatedOgnlAstAdmission {
             singleDirectEnum = singleDirectEnum || other.singleDirectEnum,
             nonEnumBindNames = nonEnumBindNames intersect other.nonEnumBindNames,
         )
+    }
 
-        fun withBinding(
-            name: String,
-            classification: EnumExpressionClassification,
-        ): EnumTrackingState = EnumTrackingState(
-            enumIdentifiers = if (classification.mayEvaluateToEnum) enumIdentifiers + name else enumIdentifiers - name,
-            enumCollectionAliases = if (classification.mayBeEnumContainer) enumCollectionAliases + name else enumCollectionAliases - name,
-            paramMapAliases = if (classification.mayEvaluateToParamMap) paramMapAliases + name else paramMapAliases - name,
-            paramMapEnumProperties = paramMapEnumProperties,
-            singleDirectEnum = singleDirectEnum,
-            nonEnumBindNames = if (classification.mayEvaluateToEnum) nonEnumBindNames - name else nonEnumBindNames + name,
+    // Each cursor owns its sets. Branches fork before writing, straight-line
+    // assignments update only the affected name, and joins retain only facts
+    // guaranteed on all incoming paths for non-enum shadows.
+    class EnumBindings(initial: EnumTrackingState) {
+        private val enums = initial.enumIdentifiers.toMutableSet()
+        private val collections = initial.enumCollectionAliases.toMutableSet()
+        private val maps = initial.paramMapAliases.toMutableSet()
+        private val nonEnums = initial.nonEnumBindNames.toMutableSet()
+        val state = initial.copy(
+            enumIdentifiers = enums,
+            enumCollectionAliases = collections,
+            paramMapAliases = maps,
+            nonEnumBindNames = nonEnums,
         )
+
+        fun assign(name: String, value: EnumExpressionClassification, nonEnum: Boolean = !value.mayEvaluateToEnum) {
+            enums.setMembership(name, value.mayEvaluateToEnum)
+            collections.setMembership(name, value.mayBeEnumContainer)
+            maps.setMembership(name, value.mayEvaluateToParamMap)
+            nonEnums.setMembership(name, nonEnum)
+        }
+
+        private fun MutableSet<String>.setMembership(name: String, present: Boolean) {
+            if (present) add(name) else remove(name)
+        }
     }
 
     data class EnumExpressionClassification(

@@ -146,6 +146,7 @@ class LeapExecutionDeliveryCoordinatorTest {
     fun driverBindingModesMustRemainVerifiedThroughDelivery() {
         for ((db, modes) in listOf(
             "MySQL" to JdbcBindingModes(mysqlFractionalSeconds = true),
+            ConventionalMyBatisDatabaseIds.POSTGRESQL to JdbcBindingModes(postgresVarchar = true),
             ConventionalMyBatisDatabaseIds.POSTGRESQL to JdbcBindingModes(postgresBinaryFloat4 = true),
             ConventionalMyBatisDatabaseIds.MSSQL to JdbcBindingModes(mssqlTime = true),
             ConventionalMyBatisDatabaseIds.MSSQL to JdbcBindingModes(mssqlDateTime2 = true),

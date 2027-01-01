@@ -5,6 +5,7 @@ import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
+import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.ResolvedExecutionTarget
 import com.algorist.zMyBatis.core.execution.SqlDialect
 import com.algorist.zMyBatis.core.execution.StableDataSourceId
@@ -191,7 +192,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             Triple(ConventionalMyBatisDatabaseIds.ORACLE, SqlDialect.ORACLE,
                 "SELECT id FROM orders WHERE status = CAST('OPEN' AS VARCHAR2(4000)) AND balance = balance-(-5) AND owner_id = CAST('$ownerId' AS VARCHAR2(4000))"),
             Triple(ConventionalMyBatisDatabaseIds.MSSQL, SqlDialect.MSSQL,
-                "SELECT id FROM orders WHERE status = N'OPEN' AND balance = balance-CAST('$fullPrecision' AS decimal(38, 0)) AND owner_id = CAST('$ownerId' AS uniqueidentifier)"),
+                "SELECT id FROM orders WHERE status = CAST(N'OPEN' AS nvarchar(4000)) AND balance = balance-CAST('$fullPrecision' AS decimal(38, 0)) AND owner_id = CAST('$ownerId' AS uniqueidentifier)"),
             Triple(ConventionalMyBatisDatabaseIds.H2, SqlDialect.H2,
                 "SELECT id FROM orders WHERE status = 'OPEN' AND balance = balance-CAST('-5' AS NUMERIC(1, 0)) AND owner_id = CAST('$ownerId' AS uuid)"),
             Triple(ConventionalMyBatisDatabaseIds.SQLITE, SqlDialect.SQLITE,
@@ -2223,6 +2224,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         ),
         effectiveDatabaseId = MyBatisDatabaseId(databaseId),
         sqlDialect = dialect,
+        bindingModes = JdbcBindingModes(postgresVarchar = dialect == SqlDialect.POSTGRESQL),
     )
 
     private fun freeze(
