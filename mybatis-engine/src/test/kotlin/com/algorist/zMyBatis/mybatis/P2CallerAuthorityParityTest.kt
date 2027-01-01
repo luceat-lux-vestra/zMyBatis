@@ -49,16 +49,17 @@ import com.algorist.zMyBatis.core.source.XmlMapperMethodCapture
 import com.algorist.zMyBatis.core.source.XmlStatementId
 import com.algorist.zMyBatis.mybatis.parity.OracleParameterMapper
 import java.lang.reflect.Array as ReflectArray
+import java.lang.reflect.InaccessibleObjectException
 import java.lang.reflect.Method
 import java.math.BigInteger
 import org.apache.ibatis.builder.BuilderException
 import org.apache.ibatis.reflection.ParamNameResolver
 import org.apache.ibatis.reflection.ReflectionException
+import org.apache.ibatis.reflection.Reflector
 import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver
 import org.apache.ibatis.session.Configuration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -312,17 +313,15 @@ class P2CallerAuthorityParityTest {
             return XmlMapperPreparationEngine.prepare(request(source, contract, env))
         }
 
-        // On encapsulated JVMs without --add-opens java.base/java.lang, stock MyBatis fails
-        // to read bare java.lang.Enum.ordinal/name fields via MetaObject.
+        // Stock MyBatis fails to read private Enum.ordinal/name via MetaObject on encapsulated JVMs.
+        val javaLangOpened = Enum::class.java.module.isOpen("java.lang", Reflector::class.java.module)
         for (expression in listOf("ordinal == 0", "name == 'OPEN'")) {
             val sql = """SELECT 1 <if test="$expression">WHERE active = 1</if>"""
-            val stockFailure = try {
-                stockScript(sql, Status::class.java).getBoundSql(Status.OPEN)
-                null
-            } catch (t: Throwable) {
-                t
+            if (!javaLangOpened) {
+                assertThrows(InaccessibleObjectException::class.java) {
+                    stockScript(sql, Status::class.java).getBoundSql(Status.OPEN)
+                }
             }
-            assertNotNull("Expected stock MyBatis to throw for bare $expression on current JVM", stockFailure)
             val result = prepare(sql)
             assertEquals(
                 "Expected fail-closed refusal for bare $expression",

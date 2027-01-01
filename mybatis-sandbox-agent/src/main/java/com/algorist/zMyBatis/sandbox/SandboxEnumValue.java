@@ -68,7 +68,11 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
     }
 
     // DynamicContext resolves bare names through MetaObject before OGNL sees the enum.
-    // Hide implementation fields so an unknown name falls back to the scalar argument.
+    // Intercept declared properties and inherited private Enum fields (name/ordinal) so
+    // bare MetaObject reads fail closed, while unknown bare names return false and fall
+    // back to the enum scalar. Qualified OGNL reads (_parameter.name, _parameter.ordinal,
+    // status.name, status.ordinal) bypass MetaObject and go through OgnlSandboxGuard ->
+    // readProperty(Object).
     static final class WrapperFactory implements ObjectWrapperFactory {
         @Override
         public boolean hasWrapperFor(Object value) {
@@ -81,9 +85,9 @@ final class SandboxEnumValue implements Comparable<SandboxEnumValue> {
             return new BeanWrapper(meta, scalar) {
                 @Override
                 public boolean hasGetter(String name) {
-                    // Declared properties and inherited private Enum fields (name/ordinal) must
-                    // reach get(...) and fail closed rather than falling back to the enum scalar
-                    // or fabricating values that stock MyBatis rejects on encapsulated JVMs.
+                    // Only declared properties and inherited private Enum fields (name/ordinal)
+                    // are intercepted here so get(...) fails closed instead of falling back to the
+                    // enum scalar or fabricating values rejected on encapsulated JVMs.
                     return scalar.propertyNames.contains(name) || "name".equals(name) || "ordinal".equals(name);
                 }
 
