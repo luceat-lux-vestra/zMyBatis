@@ -166,23 +166,39 @@ internal fun driverBindingModes(
         Dbms.MYSQL -> JdbcBindingModes(
             mysqlFractionalSeconds = mysqlFractionalSecondsSupported(driverClass, driverVersion, serverVersion, url, properties),
         )
-        Dbms.POSTGRES -> {
-            if (driverClass != "org.postgresql.Driver" || driverVersion[0] != 42 || driverVersion[1] != 7 ||
-                !postgresUrl.matches(url.substringBefore('?'))
-            ) return unknown
-            val settings = driverSettings(url.substringAfter('?', ""), '&', properties) ?: return unknown
-            JdbcBindingModes(postgresBinaryFloat4 = settings.all { (key, value) -> allowsBinaryFloat(key, value) })
-        }
-        Dbms.MSSQL, Dbms.AZURE, Dbms.MSSQL_LOCALDB -> {
-            if (driverClass != "com.microsoft.sqlserver.jdbc.SQLServerDriver" ||
-                driverVersion[0] != 13 || driverVersion[1] != 2 || serverVersion[0] < 10 || serverVersion == Version.INFINITY ||
-                !sqlServerUrl.matches(url.substringBefore(';'))
-            ) return unknown
-            val settings = driverSettings(url.substringAfter(';', ""), ';', properties) ?: return unknown
-            sqlServerModes(settings)
-        }
+        Dbms.POSTGRES -> postgresBindingModes(driverClass, driverVersion, url, properties)
+        Dbms.MSSQL, Dbms.AZURE, Dbms.MSSQL_LOCALDB ->
+            sqlServerBindingModes(driverClass, driverVersion, serverVersion, url, properties)
         else -> unknown
     }
+}
+
+private fun postgresBindingModes(
+    driverClass: String?,
+    driverVersion: Version,
+    url: String,
+    properties: Properties,
+): JdbcBindingModes {
+    if (driverClass != "org.postgresql.Driver" || driverVersion[0] != 42 || driverVersion[1] != 7 ||
+        !postgresUrl.matches(url.substringBefore('?'))
+    ) return JdbcBindingModes()
+    val settings = driverSettings(url.substringAfter('?', ""), '&', properties) ?: return JdbcBindingModes()
+    return JdbcBindingModes(postgresBinaryFloat4 = settings.all { (key, value) -> allowsBinaryFloat(key, value) })
+}
+
+private fun sqlServerBindingModes(
+    driverClass: String?,
+    driverVersion: Version,
+    serverVersion: Version,
+    url: String,
+    properties: Properties,
+): JdbcBindingModes {
+    if (driverClass != "com.microsoft.sqlserver.jdbc.SQLServerDriver" ||
+        driverVersion[0] != 13 || driverVersion[1] != 2 || serverVersion[0] < 10 || serverVersion == Version.INFINITY ||
+        !sqlServerUrl.matches(url.substringBefore(';'))
+    ) return JdbcBindingModes()
+    val settings = driverSettings(url.substringAfter(';', ""), ';', properties) ?: return JdbcBindingModes()
+    return sqlServerModes(settings)
 }
 
 private fun driverSettings(options: String, separator: Char, properties: Properties): List<Pair<String, String>>? {

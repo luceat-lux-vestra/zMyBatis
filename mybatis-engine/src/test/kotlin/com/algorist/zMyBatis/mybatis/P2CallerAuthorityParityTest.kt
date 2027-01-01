@@ -65,6 +65,7 @@ import org.junit.Test
 private const val COLLECTION_ALIAS = "collection"
 private const val BYTE_ARRAY_METHOD = "bytes"
 private const val ARRAY_ALIAS = "array"
+private const val BOXED_LONG = "java.lang.Long"
 private const val VALUE_ALIAS = "value"
 private const val DTO_FIELD = "field"
 private const val ENABLED = "enabled"
@@ -100,14 +101,14 @@ class P2CallerAuthorityParityTest {
     fun mapperMethodPayloadMatchesStockParamNameResolverForScalarMultiAndCollectionShapes() {
         val scalar = javaFixture(
             sql = "SELECT #{value,jdbcType=BIGINT}",
-            parameters = listOf(parameter(0, VALUE_ALIAS, "java.lang.Long", null)),
+            parameters = listOf(parameter(0, VALUE_ALIAS, BOXED_LONG, null)),
         )
         val scalarPayload = payload(scalar.source, mapOf(0 to integer(41)))
         val scalarMethod = method("scalar")
         assertEquals(
             normalizeRuntime(
                 ParamNameResolver(Configuration(), scalarMethod, scalarMethod.declaringClass)
-                    .getNamedParams(arrayOf(41L)),
+                    .getNamedParams(arrayOf<Any?>(41L)),
             ),
             normalizeRuntime(scalarPayload.parameterObject),
         )
@@ -115,7 +116,7 @@ class P2CallerAuthorityParityTest {
         val multiple = javaFixture(
             sql = "SELECT #{id,jdbcType=BIGINT}, #{name,jdbcType=VARCHAR}",
             parameters = listOf(
-                parameter(0, "id", "java.lang.Long", "id"),
+                parameter(0, "id", BOXED_LONG, "id"),
                 parameter(1, "name", "java.lang.String", "name"),
             ),
         )
@@ -150,7 +151,7 @@ class P2CallerAuthorityParityTest {
             methodName = "array",
             declaredType = "java.lang.Long[]",
             value = InputValue.ArrayValue(listOf(integer(5), integer(6))),
-            runtimeValue = arrayOf(5L, 6L),
+            runtimeValue = boxedLongArray(5L, 6L),
             requiredAliases = setOf(ARRAY_ALIAS),
         )
     }
@@ -171,7 +172,7 @@ class P2CallerAuthorityParityTest {
             val oracle = XMLLanguageDriver().createSqlSource(configuration, script, method.parameterTypes.single())
             val (provided, runtime) = when (name) {
                 "list", COLLECTION_ALIAS -> InputValue.ListValue(listOf(integer(1))) to listOf(1L)
-                ARRAY_ALIAS -> InputValue.ArrayValue(listOf(integer(1))) to arrayOf(1L)
+                ARRAY_ALIAS -> InputValue.ArrayValue(listOf(integer(1))) to boxedLongArray(1L)
                 else -> InputValue.ArrayValue(listOf(integer(1))) to byteArrayOf(1)
             }
             for ((input, argument) in listOf(InputValue.NullValue to null, provided to runtime)) {
@@ -200,8 +201,11 @@ class P2CallerAuthorityParityTest {
         assertEquals(InputShape.ARRAY, requirement.expectedType.shape)
         assertTrue(contract.aliases.any { it.name == ARRAY_ALIAS && it.requirementId == requirement.id })
         val bytes = InputValue.ArrayValue(listOf(integer(42)))
-        val wrapped = payload(fixture.source, mapOf(0 to bytes)).parameterObject as Map<*, *>
-        assertTrue(byteArrayOf(42).contentEquals(wrapped[ARRAY_ALIAS] as ByteArray))
+        val wrapped = payload(fixture.source, mapOf(0 to bytes)).parameterObject
+        check(wrapped is Map<*, *>) { "Expected a parameter map for the byte array" }
+        val array = wrapped[ARRAY_ALIAS]
+        check(array is ByteArray) { "Expected the array alias to hold a primitive byte array" }
+        assertTrue(byteArrayOf(42).contentEquals(array))
     }
 
     private fun prepareDtoProperty(type: String, json: String, path: String = DTO_FIELD): PreparationResult =
@@ -307,8 +311,10 @@ class P2CallerAuthorityParityTest {
         val stock = stockScript(sql, bean.javaClass)
         val source = xmlSource(findSelect(sql), listOf(dto))
         val empty = InputValue.ObjectValue(emptyMap())
-        val envelope = payload(source, mapOf(0 to empty)).parameterObject as Map.Entry<*, *>
-        val actual = envelope.value as Map<*, *>
+        val envelope = payload(source, mapOf(0 to empty)).parameterObject
+        check(envelope is Map.Entry<*, *>) { "Expected the DTO parameter envelope" }
+        val actual = envelope.value
+        check(actual is Map<*, *>) { "Expected captured DTO properties" }
         val stockProperties = org.apache.ibatis.reflection.SystemMetaObject.forObject(bean)
         for (name in fields.keys) {
             assertEquals(name, stockProperties.getValue(name), actual[name])
@@ -321,7 +327,7 @@ class P2CallerAuthorityParityTest {
         assertTrue(prepareDtoSql("int", null, "SELECT #{field}") is PreparationResult.Failed)
     }
 
-    private class NullableField(val field: String? = null)
+    private data class NullableField(val field: String? = null)
 
     @Test
     fun omittedDeclaredDtoPropertyAndUnknownPropertyFollowStockConditions() {
@@ -665,10 +671,10 @@ class P2CallerAuthorityParityTest {
         val failure = (rejected as PreparationResult.Failed).failure
         assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, failure.kind)
         assertEquals("amount", failure.bindingProperty)
-        assertEquals("java.lang.Long", failure.diagnosticType)
+        assertEquals(BOXED_LONG, failure.diagnosticType)
 
         val inferred = xmlSuccess(bindRequest("jdbcType=BIGINT"))
-        assertEquals("java.lang.Long", inferred.orderedBindings.single().metadata.mappingJavaTypeIdentity)
+        assertEquals(BOXED_LONG, inferred.orderedBindings.single().metadata.mappingJavaTypeIdentity)
         assertEquals("org.apache.ibatis.type.LongTypeHandler", inferred.orderedBindings.single().metadata.typeHandlerIdentity)
         val target = ResolvedExecutionTarget(
             ExecutionTargetDescriptor(ExecutionTargetId(StableDataSourceId("fixture"), ExplicitSchemaIdentity("public")), null),
@@ -702,7 +708,7 @@ class P2CallerAuthorityParityTest {
         }
 
         val explicit = "javaType=java.math.BigInteger,jdbcType=BIGINT"
-        val rejectedTypes = listOf("java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long")
+        val rejectedTypes = listOf("java.lang.Byte", "java.lang.Short", "java.lang.Integer", BOXED_LONG)
         rejectedTypes.forEach { runtimeType ->
             val rejected = prepare(runtimeType, explicit)
             assertTrue("Expected $runtimeType to be incompatible with the stock BigInteger handler", rejected is PreparationResult.Failed)
@@ -868,7 +874,7 @@ class P2CallerAuthorityParityTest {
         val sql = """<bind name="value" value="'safe'"/>SELECT '${rawOpen}value}'"""
         val arrayInput = InputValue.ArrayValue(listOf(integer(1)))
         val cases = listOf(
-            Triple(ARRAY_ALIAS, arrayInput, arrayOf(1L)),
+            Triple(ARRAY_ALIAS, arrayInput, boxedLongArray(1L)),
             Triple(BYTE_ARRAY_METHOD, arrayInput, byteArrayOf(1)),
             Triple("untyped", InputValue.ObjectValue(emptyMap()), Any()),
         )
@@ -1101,6 +1107,9 @@ class P2CallerAuthorityParityTest {
         assertTrue(execution.rawInterpolations.isEmpty())
     }
 
+    // OracleParameterMapper.array declares Long[], so the stock resolver must receive a reference array.
+    private fun boxedLongArray(vararg values: Long) = values.toTypedArray()
+
     private fun collectionCase(
         methodName: String,
         declaredType: String,
@@ -1112,12 +1121,15 @@ class P2CallerAuthorityParityTest {
             sql = "SELECT 1",
             parameters = listOf(parameter(0, "ids", declaredType, null)),
         )
-        val actual = normalizeRuntime(payload(fixture.source, mapOf(0 to value)).parameterObject) as Map<*, *>
+        val actual = normalizeRuntime(payload(fixture.source, mapOf(0 to value)).parameterObject)
+        check(actual is Map<*, *>) { "Expected a parameter map for $methodName" }
         val method = method(methodName)
+        assertTrue(method.parameterTypes.single().isInstance(runtimeValue))
         val expected = normalizeRuntime(
             ParamNameResolver(Configuration(), method, method.declaringClass)
                 .getNamedParams(arrayOf(runtimeValue)),
-        ) as Map<*, *>
+        )
+        check(expected is Map<*, *>) { "Expected a stock parameter map for $methodName" }
 
         for (alias in requiredAliases) {
             assertTrue("stock ParamNameResolver missing $alias", expected.containsKey(alias))

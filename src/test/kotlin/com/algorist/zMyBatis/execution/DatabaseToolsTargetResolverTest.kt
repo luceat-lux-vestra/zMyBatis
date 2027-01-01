@@ -102,11 +102,18 @@ class DatabaseToolsTargetResolverTest {
 
     @Test
     fun postgresFloatRequiresKnownBinaryTransfer() {
-        fun modes(options: String = "", props: Properties = Properties()) = driverBindingModes(
-            Dbms.POSTGRES, "org.postgresql.Driver", Version.of(42, 7, 15), Version.of(18, 7),
-            "jdbc:postgresql://localhost/db$options", props,
+        fun modes(
+            options: String = "",
+            props: Properties = Properties(),
+            driver: String? = "org.postgresql.Driver",
+            version: Version = Version.of(42, 7, 15),
+        ) = driverBindingModes(
+            Dbms.POSTGRES, driver, version, Version.of(18, 7), "jdbc:postgresql://localhost/db$options", props,
         )
         assertTrue(modes().postgresBinaryFloat4)
+        assertEquals(JdbcBindingModes(), modes(driver = null))
+        assertEquals(JdbcBindingModes(), modes(version = Version.of(42, 6)))
+        assertEquals(JdbcBindingModes(), modes(props = Properties().apply { put("binaryTransfer", false) }))
         for (option in listOf("?binaryTransfer=false", "?preferQueryMode=simple", "?binaryTransferDisable=float4", "?service=other", "?binaryTransfer%44isable=700")) {
             assertFalse(modes(option).postgresBinaryFloat4)
         }
@@ -116,14 +123,23 @@ class DatabaseToolsTargetResolverTest {
 
     @Test
     fun sqlServerModesRequireIndependentVerifiedParameterTypes() {
-        fun modes(options: String = "", props: Properties = Properties(), version: Version = Version.of(16, 0)) =
-            driverBindingModes(
-                Dbms.MSSQL, "com.microsoft.sqlserver.jdbc.SQLServerDriver", Version.of(13, 2), version,
-                "jdbc:sqlserver://localhost:1433$options", props,
-            )
+        fun modes(
+            options: String = "",
+            props: Properties = Properties(),
+            version: Version = Version.of(16, 0),
+            dbms: Dbms = Dbms.MSSQL,
+            driverVersion: Version = Version.of(13, 2),
+        ) = driverBindingModes(
+            dbms, "com.microsoft.sqlserver.jdbc.SQLServerDriver", driverVersion, version,
+            "jdbc:sqlserver://localhost:1433$options", props,
+        )
         assertEquals(JdbcBindingModes(mssqlDateTime2 = true), modes())
         val both = ";sendTimeAsDatetime=false;datetimeParameterType=datetime2;"
-        assertEquals(JdbcBindingModes(mssqlTime = true, mssqlDateTime2 = true), modes(both))
+        for (dbms in listOf(Dbms.MSSQL, Dbms.AZURE, Dbms.MSSQL_LOCALDB)) {
+            assertEquals(JdbcBindingModes(mssqlTime = true, mssqlDateTime2 = true), modes(both, dbms = dbms))
+        }
+        assertEquals(JdbcBindingModes(), modes(both, driverVersion = Version.of(13, 1)))
+        assertEquals(JdbcBindingModes(), modes(both, version = Version.INFINITY))
         assertEquals(JdbcBindingModes(), modes(both, version = Version.ZERO))
         assertEquals(JdbcBindingModes(), modes(";datetimeParameterType=datetime"))
         assertEquals(JdbcBindingModes(), modes(";datetimeParameterType=datetimeoffset"))
