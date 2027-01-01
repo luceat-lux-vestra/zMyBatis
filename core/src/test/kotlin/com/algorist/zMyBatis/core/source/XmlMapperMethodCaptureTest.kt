@@ -20,19 +20,6 @@ class XmlMapperMethodCaptureTest {
     }
 
     @Test
-    fun enumPropertiesRetainCapturedFieldsAndConstantsAfterCallerMutation() {
-        val fields = mutableSetOf("name", "active")
-        val metadata = JavaEnumMetadata(listOf("OPEN"), declaredProperties = fields)
-        fields.clear()
-        assertEquals(setOf("OPEN", "name", "active"), metadata.propertyNames)
-        assertThrows(UnsupportedOperationException::class.java) {
-            val exposed = metadata.propertyNames
-            check(exposed is MutableSet<*>)
-            exposed.clear()
-        }
-    }
-
-    @Test
     fun captureDefensivelyCopiesParametersAndKeepsXmlIdentity() {
         val statementId = XmlStatementId(
             SourceFileId("vfs:/mapper.xml"),

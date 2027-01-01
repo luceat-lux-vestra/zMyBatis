@@ -469,7 +469,7 @@ class PreparedPlanSqlMaterializerTest {
         )
         for (direct in jdbc) {
             val cast = if (direct.value is InputValue.TimeValue) "timetz" else "timestamptz"
-            for (candidate in listOf(direct, unknownTemporalHandler(direct))) {
+            for (candidate in listOf(direct, withUnknownHandler(direct))) {
                 val bindings = listOf(candidate)
                 for (plan in listOf(
                     plan(SQL_SELECT_ONE_Q, bindings, "H2", SqlDialect.H2),
@@ -488,7 +488,7 @@ class PreparedPlanSqlMaterializerTest {
             binding(1, time, JAVA_LOCAL_TIME, null, HANDLER_LOCAL_TIME),
             binding(2, timestamp, JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME),
         )
-        for (bindings in listOf(local, local.map(::unknownTemporalHandler))) {
+        for (bindings in listOf(local, local.map(::withUnknownHandler))) {
             val plan = plan(SQL_SELECT_THREE_Q, bindings, "H2", SqlDialect.H2)
             assertEquals(
                 "SELECT DATE '2026-01-01', TIME '12:34:56', TIMESTAMP '2026-01-01 12:34:56'",
@@ -502,7 +502,7 @@ class PreparedPlanSqlMaterializerTest {
         )
     }
 
-    private fun unknownTemporalHandler(binding: PreparedBinding): PreparedBinding = binding.copy(
+    private fun withUnknownHandler(binding: PreparedBinding): PreparedBinding = binding.copy(
         metadata = binding.metadata.copy(
             mappingJavaTypeIdentity = JAVA_OBJECT,
             typeHandlerIdentity = "org.apache.ibatis.type.UnknownTypeHandler",
@@ -777,6 +777,31 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun integerNegativeZeroCannotReachAFloatingSetter() {
+        val zero = InputValue.IntegerValue(BigInteger.ZERO, negativeZero = true)
+        val floating = listOf(
+            binding(0, zero, JAVA_FLOAT, null, HANDLER_FLOAT),
+            binding(0, zero, JAVA_DOUBLE, null, HANDLER_DOUBLE),
+            binding(0, zero, JAVA_FLOAT, java.sql.JDBCType.REAL.name, HANDLER_FLOAT),
+            binding(0, zero, JAVA_DOUBLE, java.sql.JDBCType.DOUBLE.name, HANDLER_DOUBLE),
+        )
+        for (parameter in floating + floating.map(::withUnknownHandler)) {
+            val plan = plan(SQL_SELECT_ONE_Q, listOf(parameter), "H2", SqlDialect.H2)
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED,
+                CODE_BINDING_METADATA_UNSUPPORTED,
+            )
+        }
+        val integer = binding(0, zero, JAVA_INTEGER, null, HANDLER_INTEGER)
+        val exact = plan(SQL_SELECT_ONE_Q, listOf(integer), "H2", SqlDialect.H2)
+        assertEquals(
+            "SELECT CAST('0' AS INTEGER)",
+            ready(NativeExecutionPlanMaterializer.materialize(exact, acceptAllValidator)).executionSql,
+        )
+    }
+
+    @Test
     fun floatingNegativeZeroCannotRenderAsPositiveZero() {
         val zero = InputValue.DecimalValue(BigDecimal.ZERO, negativeZero = true)
         for (parameter in listOf(
@@ -940,7 +965,7 @@ class PreparedPlanSqlMaterializerTest {
             binding(0, timestamp, java.sql.Timestamp::class.java.name, JDBC_TIMESTAMP, "org.apache.ibatis.type.SqlTimestampTypeHandler"),
         )
         for (direct in setters) {
-            for (candidate in listOf(direct, unknownTemporalHandler(direct))) {
+            for (candidate in listOf(direct, withUnknownHandler(direct))) {
                 assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, candidate))
             }
         }
