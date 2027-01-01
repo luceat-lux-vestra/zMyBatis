@@ -253,7 +253,12 @@ internal object XmlMapperPreparationProjection {
             )
         ) {
             is XmlIncludeGraphResolver.ResolutionResult.Resolved -> {
-                val targets = resolved.edges.associate { it.include.payload to it.target.payload.element }
+                val targets = resolved.edges.associate { edge ->
+                    val include = edge.include.payload
+                    val declarations = includePropertyDeclarations(include)
+                        ?: return FragmentsOutcome.Failed(PreparationFailure(PreparationFailureKind.MYBATIS_PARSE, PARSE_FAILURE))
+                    include to IncludeTarget(edge.target.payload.element, declarations)
+                }
                 if (targets.isNotEmpty() && !IncludeExpansionBudget(targets).accepts(projectedRoot)) {
                     return FragmentsOutcome.Failed(
                         PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "xml-include-expansion-budget-exceeded"),
@@ -266,10 +271,12 @@ internal object XmlMapperPreparationProjection {
         }
     }
 
+    private data class IncludeTarget(val fragment: Element, val declarations: Map<String, String>)
+
     // The resolver visits a shared fragment once, but MyBatis clones it at every use.
     // Walk the selected edges per occurrence before either caller discovery or mapper
     // parsing. Measure each replacement before building the next property scope.
-    private class IncludeExpansionBudget(private val targets: Map<Element, Element>) {
+    private class IncludeExpansionBudget(private val targets: Map<Element, IncludeTarget>) {
         private var remainingNodes = DynamicOgnlSafetyAdmission.MAX_DYNAMIC_NODES
         private var sourceChars = DynamicOgnlSafetyAdmission.MAX_XML_LENGTH.toLong()
         private var expandedChars = sourceChars
@@ -284,12 +291,12 @@ internal object XmlMapperPreparationProjection {
                 if (!visit(children.item(index), variables, depth + 1)) return false
             }
             if (node !is Element || node.tagName != "include") return true
-            val fragment = targets[node] ?: return false
+            val target = targets[node] ?: return false
             // All property values have passed the length check above. Only now
             // may we allocate them, using the same scope as caller discovery.
-            if (node.hasChildNodes()) remainingNodes -= variables.size
+            if (target.declarations.isNotEmpty()) remainingNodes -= variables.size
             if (remainingNodes < 0) return false
-            return visit(fragment, mergeIncludeProperties(node, variables), depth + 1)
+            return visit(target.fragment, mergeIncludeProperties(target.declarations, variables), depth + 1)
         }
 
         private fun charge(node: Node, variables: Properties): Boolean {

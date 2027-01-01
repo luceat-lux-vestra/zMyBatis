@@ -313,6 +313,9 @@ bound traversal and substitution. The length oracle compares escaped delimiters,
 missing keys and default values with the stock MyBatis property parser. Nested
 include tests preserve raw caller approval for escaped references and reject
 multiplicative substitutions before allocating the next property scope.
+Only a declared property triggers a scope copy. Whitespace and comments still count
+as visited nodes. Tests distinguish explicit empty keys and values from missing
+attributes and reject duplicate names within one include before caller discovery.
 Sequential enum binding tests cover 4,096 names
 in one scope and distinguish conditional shadows from assignments in every branch.
 Stock MyBatis comparisons preserve whitespace in bind names and caller approval for

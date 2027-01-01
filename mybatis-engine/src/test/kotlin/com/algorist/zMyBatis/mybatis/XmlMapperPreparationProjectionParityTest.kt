@@ -14,12 +14,14 @@ import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.Properties
+import org.apache.ibatis.builder.BuilderException
 import org.apache.ibatis.builder.xml.XMLMapperBuilder
 import org.apache.ibatis.mapping.BoundSql
 import org.apache.ibatis.parsing.PropertyParser
 import org.apache.ibatis.session.Configuration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -252,6 +254,53 @@ class XmlMapperPreparationProjectionParityTest {
         assertFalse(projected.contains("example.Payload"))
         assertFalse(projected.contains("example.Driver"))
         assertTrue(projected.contains("SELECT 1"))
+    }
+
+    @Test
+    fun invalidIncludePropertiesFailBeforeCallerDiscovery() {
+        val namespace = "example.Malformed"
+        for (declaration in listOf(
+            """<property value="x"/>""",
+            """<property name="v"/>""",
+            """<property name="v" value="first"/><property name="v" value="second"/>""",
+        )) {
+            val xml = mapperDocument(
+                namespace,
+                """
+                    <sql id="leaf">SELECT 1</sql>
+                    <sql id="wrapper"><include refid="leaf">$declaration</include></sql>
+                    <select id="find"><include refid="wrapper"/></select>
+                """.trimIndent(),
+            )
+            assertThrows(BuilderException::class.java) { parseMapper(Configuration(), xml, "invalid.xml") }
+            val fixture = inlineFixture(xml, namespace)
+            val contract = MyBatisInvocationContractFactory.build(fixture.source)
+            assertEquals("mybatis-xml-mapper-parse-failure", contract.blockingProblems.single().code)
+            assertTrue(contract.requirements.isEmpty())
+        }
+    }
+
+    @Test
+    fun includeFormattingDoesNotCopyInheritedProperties() {
+        val namespace = "example.Scopes"
+        val inherited = (1..256).joinToString("") { """<property name="p$it" value="x"/>""" }
+        fun nested(child: String): Fixture {
+            val edges = """<include refid="leaf">$child</include>""".repeat(256)
+            val body = """
+                <sql id="leaf">x</sql>
+                <sql id="many">$edges</sql>
+                <select id="find">SELECT <include refid="many">$inherited</include></select>
+            """.trimIndent()
+            return inlineFixture(mapperDocument(namespace, body), namespace)
+        }
+        ready(nested(""))
+        ready(nested("  \n  "))
+        ready(nested("<!-- shared -->"))
+        val copying = nested("""<property name="p1" value="override"/>""")
+        val result = XmlMapperPreparationProjection.project(copying.source, copying.statementId, null)
+        assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
+        result as XmlMapperPreparationProjection.Result.Failed
+        assertEquals("xml-include-expansion-budget-exceeded", result.failure.code)
     }
 
     @Test

@@ -1131,6 +1131,28 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun explicitEmptyIncludeKeyRemainsDistinctFromAMissingName() {
+        val source = xmlSource(
+            body = """
+                <sql id="leaf">SELECT ${rawOpen}}, ${rawOpen} }, ${rawOpen}prefix}id</sql>
+                <select id="find">
+                    <include refid="leaf">
+                        <property name="" value="a"/>
+                        <property name=" " value="b"/>
+                        <property name="prefix" value=""/>
+                    </include>
+                </select>
+            """.trimIndent(),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        assertFalse(contract.isPreparationBlocked)
+        assertTrue(contract.requirements.isEmpty())
+        val prepared = xmlSuccess(request(source, contract, environment(contract, emptyList())))
+        assertEquals("SELECT a, b, id", normalizeSql(prepared.sqlWithPlaceholders))
+        assertTrue(prepared.rawInterpolations.isEmpty())
+    }
+
+    @Test
     fun escapedIncludePropertyKeepsRuntimeCallerApproval() {
         val source = xmlSource(
             body = """

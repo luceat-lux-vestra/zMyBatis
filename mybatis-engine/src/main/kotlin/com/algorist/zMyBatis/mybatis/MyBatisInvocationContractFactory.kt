@@ -550,7 +550,9 @@ object MyBatisInvocationContractFactory {
                             ?: return
                         if (!fragmentStack.add(refid)) return
 
-                        val childVariables = mergeIncludeProperties(node, variables)
+                        // Ready projections validate every selected include before discovery.
+                        val declarations = checkNotNull(includePropertyDeclarations(node))
+                        val childVariables = mergeIncludeProperties(declarations, variables)
                         val fragmentSource = fragment.document.sourceEvidence()
                         fragment.element.childNodes.forEachNode { child ->
                             inspectNode(

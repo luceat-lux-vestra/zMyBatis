@@ -7,19 +7,30 @@ import org.w3c.dom.Element
 
 private const val PROPERTY_OPEN = "\${"
 
-// XMLIncludeTransformer parses property values against the inherited scope only.
-// Names are literal, and even an empty parent scope consumes one level of escaping.
-internal fun mergeIncludeProperties(include: Element, inherited: Properties): Properties {
+// The mapper DTD requires both attributes but accepts empty CDATA. A child
+// scope can shadow its parent, but stock MyBatis rejects duplicate local keys.
+internal fun includePropertyDeclarations(include: Element): Map<String, String>? {
     val children = include.childNodes
-    var merged: Properties? = null
+    val declarations = mutableMapOf<String, String>()
     for (index in 0 until children.length) {
         val property = children.item(index) as? Element ?: continue
-        if (property.tagName != "property") continue
-        if (merged == null) merged = Properties().apply { putAll(inherited) }
-        val value = PropertyParser.parse(property.getAttribute("value"), inherited)
-        merged.setProperty(property.getAttribute("name"), value)
+        if (property.tagName != "property") return null
+        val name = property.getAttributeNode("name")?.value ?: return null
+        val value = property.getAttributeNode("value")?.value ?: return null
+        if (declarations.put(name, value) != null) return null
     }
-    return merged ?: inherited
+    return declarations
+}
+
+// XMLIncludeTransformer parses values against the inherited scope only.
+// Even an empty parent scope consumes one level of escaping.
+internal fun mergeIncludeProperties(declarations: Map<String, String>, inherited: Properties): Properties {
+    if (declarations.isEmpty()) return inherited
+    val merged = Properties().apply { putAll(inherited) }
+    for ((name, value) in declarations) {
+        merged.setProperty(name, PropertyParser.parse(value, inherited))
+    }
+    return merged
 }
 
 internal fun applyIncludeProperties(text: String, variables: Properties): String =

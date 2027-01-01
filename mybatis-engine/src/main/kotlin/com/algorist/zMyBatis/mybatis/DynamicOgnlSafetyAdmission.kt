@@ -763,7 +763,9 @@ internal object DynamicOgnlSafetyAdmission {
     ): WalkOutcome {
         val refid = applyIncludeProperties(element.getAttribute("refid"), includeProps)
         if (refid.isBlank()) return WalkOutcome.Ok(state)
-        val mergedProps = mergeIncludeProperties(element, includeProps)
+        val declarations = includePropertyDeclarations(element)
+            ?: return WalkOutcome.Failed(unsupported("Include[properties]"))
+        val mergedProps = mergeIncludeProperties(declarations, includeProps)
         val targets = fragmentIndex.resolve(refid, namespace)
         if (targets.isEmpty()) return WalkOutcome.Ok(state)
         return walkIncludeTargets(targets, fragmentIndex, mergedProps, state, depth, budget)
