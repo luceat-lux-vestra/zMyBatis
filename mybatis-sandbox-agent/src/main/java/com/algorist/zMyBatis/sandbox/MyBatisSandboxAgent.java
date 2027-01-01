@@ -372,6 +372,7 @@ public final class MyBatisSandboxAgent {
 
         boolean valueReady;
         Object copiedValue = null;
+        boolean copiedEnumName = false;
         boolean valueBindingFailure = false;
         String valueDiagnosticType = null;
 
@@ -392,6 +393,7 @@ public final class MyBatisSandboxAgent {
                 if (copy.supported) {
                     valueReady = true;
                     copiedValue = copy.value;
+                    copiedEnumName = rawValue instanceof SandboxEnumValue;
                 } else {
                     valueReady = false;
                     valueBindingFailure = false;
@@ -406,7 +408,7 @@ public final class MyBatisSandboxAgent {
         }
 
         MappingMetadata metadata = valueReady
-            ? effectiveMappingMetadata(configuration, mapping, copiedValue)
+            ? effectiveMappingMetadata(configuration, mapping, copiedValue, copiedEnumName)
             : rawMappingMetadata(mapping);
 
         Map<String, Object> entry = new LinkedHashMap<>();
@@ -456,19 +458,25 @@ public final class MyBatisSandboxAgent {
     private static MappingMetadata effectiveMappingMetadata(
             Configuration configuration,
             ParameterMapping mapping,
-            Object runtimeValue) {
+            Object runtimeValue,
+            boolean copiedEnumName) {
         JdbcType mappingJdbcType = mapping.getJdbcType();
         JdbcType effectiveJdbcType = (runtimeValue == null && mappingJdbcType == null)
             ? configuration.getJdbcTypeForNull()
             : mappingJdbcType;
+        // A typed bind alias can retain the sandbox wrapper's placeholder handler.
+        // Resolve the exported constant name only for that proven enum mapping.
+        boolean enumAlias = copiedEnumName && mapping.getJavaType() == SandboxEnumValue.class
+            && mapping.getTypeHandler() == ObjectTypeHandler.INSTANCE && mappingJdbcType == JdbcType.VARCHAR;
+        TypeHandler<?> mappingHandler = enumAlias ? null : mapping.getTypeHandler();
         TypeHandler<?> effectiveHandler = resolveEffectiveHandler(
             configuration,
-            mapping.getTypeHandler(),
+            mappingHandler,
             runtimeValue,
             effectiveJdbcType
         );
         String effectiveJavaType = resolveEffectiveJavaType(
-            mapping.getTypeHandler(),
+            mappingHandler,
             mapping.getJavaType(),
             runtimeValue
         );

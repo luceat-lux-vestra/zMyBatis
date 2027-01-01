@@ -92,9 +92,7 @@ object XmlMapperPreparationEngine {
         // mapper DTO identity can justify binding through that projection.
         val xmlDto = projection.normalizedDtoParameterType
         if (xmlDto != null && boundSql.mappings.isNotEmpty()) {
-            val mapperDto = payload.dtoIds.singleOrNull()?.let { id ->
-                request.parameterContract.requirement(id)?.expectedType?.javaTypeIdentity?.declarationName
-            }
+            val mapperDto = payload.dtoBinaryNames.values.singleOrNull()
             if (mapperDto != xmlDto) {
                 return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "xml-preparation-dto-property-type-unproven")
             }

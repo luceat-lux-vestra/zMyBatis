@@ -739,6 +739,60 @@ class PreparedPlanSqlMaterializerTest {
     }
 
     @Test
+    fun mssqlSetByteUsesUnsignedTinyintWhileSetShortKeepsSign() {
+        for (value in listOf(-128, -1, 0, 42, 127)) {
+            val input = InputValue.IntegerValue(value.toBigInteger())
+            val parameters = listOf(
+                binding(0, input, JAVA_BYTE, null, HANDLER_BYTE),
+                binding(1, input, JAVA_BYTE, java.sql.JDBCType.TINYINT.name, HANDLER_BYTE),
+                binding(2, input, JAVA_SHORT, null, HANDLER_SHORT),
+            )
+            val plan = plan(SQL_SELECT_THREE_Q, parameters, DB_MSSQL, SqlDialect.MSSQL)
+            val tiny = "CAST(${if (value < 0) value + 256 else value} AS tinyint)"
+            val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
+            assertEquals("SELECT $tiny, $tiny, CAST($value AS smallint)", artifact.executionSql)
+        }
+    }
+
+    @Test
+    fun mssqlBinaryNullWidthControlsIsNullFallbackLength() {
+        val sql = "SELECT DATALENGTH(ISNULL(?, CONVERT(varbinary(max), REPLICATE(CAST('x' AS varchar(max)), 9000))))"
+        val widths = mapOf(
+            java.sql.JDBCType.BINARY to "8000",
+            java.sql.JDBCType.VARBINARY to "8000",
+            java.sql.JDBCType.LONGVARBINARY to "max",
+            java.sql.JDBCType.BLOB to "max",
+        )
+        for ((jdbc, width) in widths) {
+            val effective = binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, jdbc.name)
+            for (parameter in listOf(typedNull(0, jdbc.name), effective)) {
+                val plan = plan(sql, listOf(parameter), DB_MSSQL, SqlDialect.MSSQL)
+                val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
+                assertEquals(sql.replace("?", "CAST(NULL AS varbinary($width))"), artifact.executionSql)
+            }
+        }
+    }
+
+    @Test
+    fun oracleFloatingNullsUseNumberForNvlFallbacks() {
+        val sql = "SELECT NVL(?, 16777217) FROM dual"
+        for (jdbc in listOf(java.sql.JDBCType.REAL, java.sql.JDBCType.FLOAT, java.sql.JDBCType.DOUBLE)) {
+            val effective = binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, jdbc.name)
+            for (parameter in listOf(typedNull(0, jdbc.name), effective)) {
+                val plan = plan(sql, listOf(parameter), DB_ORACLE, SqlDialect.ORACLE)
+                val artifact = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator))
+                assertEquals("SELECT NVL(CAST(NULL AS NUMBER), 16777217) FROM dual", artifact.executionSql)
+            }
+        }
+    }
+
+    @Test
+    fun plainObjectHandlerCannotProveAnEnumName() {
+        val text = binding(0, InputValue.Text("OPEN"), JAVA_OBJECT, JDBC_VARCHAR, HANDLER_OBJECT)
+        assertEquals(SqlDialectLiteralRenderer.RenderResult.MetadataUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, text))
+    }
+
+    @Test
     fun mssqlExplicitNullDeclarationsMatchDriverTypes() {
         val sql = "SELECT SQL_VARIANT_PROPERTY(ISNULL(?, 0), 'BaseType')"
         for ((jdbc, type) in mapOf(java.sql.JDBCType.TINYINT to "tinyint", java.sql.JDBCType.REAL to "float")) {

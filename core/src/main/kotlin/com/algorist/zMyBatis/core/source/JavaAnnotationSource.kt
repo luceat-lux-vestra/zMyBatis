@@ -31,6 +31,8 @@ class JavaEnumMetadata(
 class JavaDtoProperties(
     types: Map<String, JavaTypeIdentity>,
     defaultPrimitiveFields: Set<String> = emptySet(),
+    /** JVM name from the source declaration, separate from the canonical method signature. */
+    val binaryName: String? = null,
 ) {
     val types: Map<String, JavaTypeIdentity> = Collections.unmodifiableMap(LinkedHashMap(types))
 
@@ -41,9 +43,10 @@ class JavaDtoProperties(
     }
 
     override fun equals(other: Any?): Boolean =
-        other is JavaDtoProperties && types == other.types && defaultPrimitiveFields == other.defaultPrimitiveFields
+        other is JavaDtoProperties && binaryName == other.binaryName &&
+            types == other.types && defaultPrimitiveFields == other.defaultPrimitiveFields
 
-    override fun hashCode(): Int = Objects.hash(types, defaultPrimitiveFields)
+    override fun hashCode(): Int = Objects.hash(types, defaultPrimitiveFields, binaryName)
 }
 
 data class JavaMethodParameterMetadata(

@@ -67,8 +67,9 @@ internal object SqlDialectLiteralRenderer {
         SqlLiteralSemanticType.BIG_INTEGER to SQL_NUMBER_UPPER,
         SqlLiteralSemanticType.BIG_DECIMAL to SQL_NUMBER_UPPER,
         SqlLiteralSemanticType.BOOLEAN to SQL_NUMBER_UPPER,
-        SqlLiteralSemanticType.FLOAT to "BINARY_FLOAT",
-        SqlLiteralSemanticType.DOUBLE to "BINARY_DOUBLE",
+        // Oracle JDBC setNull maps standard REAL, FLOAT and DOUBLE to VARNUM.
+        SqlLiteralSemanticType.FLOAT to SQL_NUMBER_UPPER,
+        SqlLiteralSemanticType.DOUBLE to SQL_NUMBER_UPPER,
         SqlLiteralSemanticType.STRING to SQL_ORACLE_VARCHAR2,
         SqlLiteralSemanticType.UUID to SQL_ORACLE_VARCHAR2,
         SqlLiteralSemanticType.BINARY to "RAW(2000)",
@@ -86,7 +87,6 @@ internal object SqlDialectLiteralRenderer {
         SqlLiteralSemanticType.FLOAT to SQL_REAL_LOWER,
         SqlLiteralSemanticType.DOUBLE to "float",
         SqlLiteralSemanticType.BOOLEAN to "bit",
-        SqlLiteralSemanticType.BINARY to "varbinary(max)",
         SqlLiteralSemanticType.LOCAL_DATE to SQL_DATE_LOWER,
         SqlLiteralSemanticType.LOCAL_TIME to SQL_TIME_LOWER,
         SqlLiteralSemanticType.LOCAL_DATE_TIME to "datetime2",
@@ -304,6 +304,12 @@ internal object SqlDialectLiteralRenderer {
     }
 
     private fun renderMssqlNull(semanticType: SqlLiteralSemanticType, jdbcType: String?): RenderResult = when {
+        // The declared width determines how ISNULL converts a longer fallback.
+        semanticType == SqlLiteralSemanticType.BINARY -> when (jdbcType) {
+            SqlSemanticTypeResolver.JDBC_BINARY, SqlSemanticTypeResolver.JDBC_VARBINARY -> castNull("varbinary(8000)")
+            SqlSemanticTypeResolver.JDBC_LONGVARBINARY, SqlSemanticTypeResolver.JDBC_BLOB -> castNull("varbinary(max)")
+            else -> RenderResult.ValueUnsupported
+        }
         jdbcType == SqlSemanticTypeResolver.JDBC_TINYINT -> castNull("tinyint")
         // Microsoft JDBC 13.2 Parameter.getTypeDefinition uses FLOAT for a REAL
         // null under ordinary unencrypted parameter binding (no Always Encrypted).

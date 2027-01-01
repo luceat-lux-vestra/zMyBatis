@@ -23,6 +23,7 @@ import com.algorist.zMyBatis.core.source.SourceRevision
 import com.algorist.zMyBatis.core.source.SourceSnapshot
 import com.algorist.zMyBatis.core.source.StatementKind
 import com.algorist.zMyBatis.core.source.StatementSourceGraph
+import com.algorist.zMyBatis.core.source.XmlMapperMethodCapture
 import com.algorist.zMyBatis.core.source.XmlStatementId
 import com.algorist.zMyBatis.mybatis.MyBatisInvocationContractFactory
 import com.algorist.zMyBatis.mybatis.XmlMapperPreparationEngine
@@ -607,6 +608,72 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         assertTrue(defaults("Computed", "public int getId() { return 7; }").isEmpty())
     }
 
+    fun testDtoEligibilityUsesTheEditedDeclaration() {
+        val dto = myFixture.addFileToProject(
+            "fixture/Filter.java",
+            "package fixture; public class Filter implements java.io.Serializable { public int id; }",
+        )
+        myFixture.addFileToProject(ORDER_MAPPER_PATH, "package fixture; interface OrderMapper { Object find(Filter filter); }")
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val document = checkNotNull(FileDocumentManager.getInstance().getDocument(dto.virtualFile))
+        WriteCommandAction.runWriteCommandAction(project) {
+            document.setText("package fixture; public class Filter { public int id; }")
+        }
+        assertFalse(PsiDocumentManager.getInstance(project).isCommitted(document))
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statementId(ORDER_MAPPER_CLASS, "find")))
+        assertEquals("int", capture.parameters.single().dtoProperties?.types?.get("id")?.value)
+        assertEquals(document.text, capture.additionalSourceSnapshots.single().content)
+    }
+
+    private fun dtoSource(capture: XmlMapperMethodCapture, xml: String): XmlMapperPreparationSource {
+        val statement = capture.statementId
+        val graph = StatementSourceGraph(
+            CapturedStatement(statement, StatementKind.SELECT, SourceRange(0, xml.length)),
+            listOf(SourceSnapshot(statement.sourceFileId, SourceRevision("xml-r1"), xml)),
+            emptyList(),
+        )
+        return XmlMapperPreparationSource(graph, mapperMethod = capture)
+    }
+
+    private fun prepareDto(capture: XmlMapperMethodCapture, xml: String, json: String): PreparationResult {
+        val source = dtoSource(capture, xml)
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val requirement = contract.requirements.single()
+        val input = InputCodec.decode(json, requirement) as InputDecodeResult.Success
+        val provided = ProvidedInput(requirement.id, input.value, ExecutionInputOrigin.USER_ENTERED)
+        val env = InputEnvironment.validate(contract, listOf(provided)) as InputEnvironmentResult.Success
+        val request = MyBatisPreparationRequest.create(source, contract, env.environment) as PreparationRequestResult.Ready
+        return XmlMapperPreparationEngine.prepare(request.request)
+    }
+
+    fun testNestedDtoRequiresTheCapturedBinaryNameInXml() {
+        myFixture.addFileToProject(
+            "fixture/Outer.java",
+            "package fixture; public class Outer { public static class Query { public int id; } }",
+        )
+        myFixture.addFileToProject(ORDER_MAPPER_PATH, "package fixture; interface OrderMapper { Object find(Outer.Query query); }")
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statementId(ORDER_MAPPER_CLASS, "find")))
+        val canonical = "fixture.Outer.Query"
+        assertEquals(canonical, capture.parameters.single().typeIdentity.value)
+        fun xml(type: String) = """
+            <?xml version="1.0" encoding="UTF-8" ?>
+            <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+            <mapper namespace="$ORDER_MAPPER_CLASS">
+                <select id="find" parameterType="$type">SELECT #{id}</select>
+            </mapper>
+        """.trimIndent()
+        fun prepare(type: String) = prepareDto(capture, xml(type), """{"id":7}""")
+        val invalid = dtoSource(capture, xml("fixture\$Outer\$Query"))
+        assertTrue(MyBatisInvocationContractFactory.build(invalid).isPreparationBlocked)
+        val result = prepare("fixture.Outer\$Query") as PreparationResult.Success
+        assertEquals(InputValue.IntegerValue(7.toBigInteger()), result.execution.orderedBindings.single().value)
+        for (wrong in listOf(canonical, "fixture.Other\$Query", "other.Outer\$Query")) {
+            val failure = prepare(wrong) as PreparationResult.Failed
+            assertEquals("xml-preparation-dto-property-type-unproven", failure.failure.code)
+        }
+    }
+
     fun testDtoPropertyTypeSurvivesJsonAndBindAliasWithSourceFreshness() {
         val dto = myFixture.addFileToProject(
             "fixture/Query.java",
@@ -635,21 +702,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
                 </select>
             </mapper>
         """.trimIndent()
-        val graph = StatementSourceGraph(
-            CapturedStatement(statement, StatementKind.SELECT, SourceRange(0, xml.length)),
-            listOf(SourceSnapshot(statement.sourceFileId, SourceRevision("xml-r1"), xml)),
-            emptyList(),
-        )
-        val source = XmlMapperPreparationSource(graph, mapperMethod = capture)
-        val contract = MyBatisInvocationContractFactory.build(source)
-        val requirement = contract.requirements.single()
-        fun prepare(json: String): PreparationResult {
-            val input = InputCodec.decode(json, requirement) as InputDecodeResult.Success
-            val provided = ProvidedInput(requirement.id, input.value, ExecutionInputOrigin.USER_ENTERED)
-            val env = InputEnvironment.validate(contract, listOf(provided)) as InputEnvironmentResult.Success
-            val request = MyBatisPreparationRequest.create(source, contract, env.environment) as PreparationRequestResult.Ready
-            return XmlMapperPreparationEngine.prepare(request.request)
-        }
+        fun prepare(json: String): PreparationResult = prepareDto(capture, xml, json)
         val result = prepare("""{"day":"2026-01-01","id":7}""") as PreparationResult.Success
         val day = InputValue.DateValue(java.time.LocalDate.of(2026, 1, 1))
         assertEquals(

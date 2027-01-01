@@ -368,6 +368,19 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun negativeZeroCannotLoseItsSignDuringBindingCapture() {
+        for (type in listOf(Float::class.java.name, Double::class.java.name)) {
+            val rejected = prepareDtoProperty(type, "-1e-1000") as PreparationResult.Failed
+            assertEquals(PreparationFailureKind.UNSUPPORTED_BINDING_VALUE, rejected.failure.kind)
+            val zero = prepareDtoProperty(type, "0.0") as PreparationResult.Success
+            assertEquals(0, (zero.execution.orderedBindings.single().value as InputValue.DecimalValue).value.signum())
+        }
+        for (zero in listOf(-0.0f, -0.0)) {
+            assertEquals(null, MyBatisValueConversion.toCoreValue(zero, null, DTO_FIELD, null))
+        }
+    }
+
+    @Test
     fun decimalDtoPropertiesAcceptIntegralTokensWithoutLosingRangeChecks() {
         val types = listOf(java.math.BigDecimal::class.java.name, "float", "double", "java.lang.Float", "java.lang.Double")
         for (type in types) {

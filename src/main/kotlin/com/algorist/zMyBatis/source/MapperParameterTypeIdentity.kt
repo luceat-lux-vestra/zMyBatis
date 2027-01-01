@@ -12,6 +12,7 @@ import com.intellij.psi.PsiModifier
 import com.intellij.psi.PsiPrimitiveType
 import com.intellij.psi.PsiType
 import com.intellij.psi.PsiWildcardType
+import com.intellij.psi.util.ClassUtil
 import com.intellij.psi.util.InheritanceUtil
 
 internal fun PsiType.mapperParameterTypeIdentity(): JavaTypeIdentity? {
@@ -62,7 +63,7 @@ internal fun declaredDtoProperties(type: PsiClass): JavaDtoProperties {
         val identity = dtoGetter(candidates)?.returnType?.mapperParameterTypeIdentity()
         if (identity == null) types.remove(property) else types[property] = identity
     }
-    return JavaDtoProperties(types, defaultPrimitiveFields(type, getters.keys))
+    return JavaDtoProperties(types, defaultPrimitiveFields(type, getters.keys), ClassUtil.getJVMClassName(type))
 }
 
 private fun dtoGetter(candidates: List<PsiMethod>): PsiMethod? {

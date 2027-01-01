@@ -505,6 +505,32 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         assertTrue(capture.additionalAuthoritySnapshots.any { it.fileId.value == "vfs:${query.containingFile.virtualFile.url}" })
     }
 
+    fun testDtoEligibilityUsesTheEditedDeclaration() {
+        val dto = myFixture.addClass(
+            "package fixture; public class Filter implements java.io.Serializable { public int id; }",
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface FilterMapper {
+                @Select("SELECT #{id}") Object find(Filter filter);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(Filter", "find")
+        val document = checkNotNull(FileDocumentManager.getInstance().getDocument(dto.containingFile.virtualFile))
+        WriteCommandAction.runWriteCommandAction(project) {
+            document.setText("package fixture; public class Filter { public int id; }")
+        }
+        assertFalse(PsiDocumentManager.getInstance(project).isCommitted(document))
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        assertEquals("int", capture.parameters.single().dtoProperties?.types?.get("id")?.value)
+        assertTrue(capture.additionalAuthoritySnapshots.any { it.content == document.text })
+    }
+
     fun testUncommittedEnumInterfaceParentIsCapturedBeforeGetterDiscovery() {
         val parent = myFixture.addClass(
             """package fixture; public interface Parent { default String getName() { return "label"; } }""",

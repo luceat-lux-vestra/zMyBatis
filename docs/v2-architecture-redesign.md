@@ -179,12 +179,15 @@ SHA-256 `fingerprint`.
      projection rather than failing with `CLASS_LOADING_UNSUPPORTED`. Keep `parameterMap`, `lang`,
      `selectKey`, custom `typeHandler`, and arbitrary `#{..., javaType=...}` strictly refused.
    - For active bindings the original normalized class name must match the single captured
-     mapper DTO exactly. A short alias or a different package cannot establish getter types.
+     mapper DTO exactly. Capture the JVM binary name from synchronized Java source for
+     XML matching and retain the canonical Java type in the method signature. A short
+     alias or a different package cannot establish getter types.
    - For an XML-only DTO the projected map has no declared property types. Preparation refuses
      active bound mappings, including aliases, before creating an execution plan. An unselected
      branch with no active mappings does not require a property binding.
    - XML mapper methods and Java annotations capture direct instance field and getter types
-     from plain, non-generic Java classes in source. The DTO source participates in freshness
+     from plain, non-generic Java classes in source. Synchronize editable parameter
+     declarations before determining DTO eligibility. The DTO source participates in freshness
      checks. The engine converts supplied properties to supported declared types before OGNL
      evaluates aliases or loops. Nested JSON arrays use the declared component type and
      range checks at every array level. It does not load the application class or invoke its getters.
@@ -338,6 +341,9 @@ ordinary Oracle VARCHAR2 literal can lose national characters during conversion.
 For MySQL and MariaDB, the outer CAST AS CHAR on decoded hex text applies the connection
 character set and collation.
 
+Negative floating zero, including negative underflow to zero, is refused before
+BigDecimal conversion can discard its sign. This also applies to generated values.
+
 SQL Server 2008 or newer with Microsoft JDBC 13.2 requires sendTimeAsDatetime=false for
 LocalTime and datetimeParameterType=datetime2 (including its default) for LocalDateTime.
 The corresponding TIME and TIMESTAMP nulls require the same evidence. Ambiguous settings
@@ -370,6 +376,9 @@ Microsoft JDBC 13.2 uses JVM-local calendar fields for setTimestamp without a Ca
 SQL Server rejects non-null Instant and java.util.Date because a UTC datetimeoffset can change
 a date cast. The driver's sendStringParametersAsUnicode setting affects even setNull.
 Explicit JDBC TINYINT and REAL nulls use tinyint and float respectively.
+Microsoft JDBC setByte transmits one unsigned byte. A Java byte of -1 maps to tinyint 255.
+BINARY and VARBINARY nulls use varbinary(8000), while LONGVARBINARY and BLOB nulls
+use varbinary(max). Oracle JDBC setNull uses NUMBER for standard REAL, FLOAT and DOUBLE.
 Oracle refuses effective JDBC OTHER nulls because driver acceptance is unproven.
 Explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver defaults.
 Other string nulls fail closed without connection evidence. For non-null text, only the stock
@@ -382,7 +391,7 @@ rejects UUID objects while accepting caller-supplied strings.
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
 | **String / Char / Enum** | `CAST(E'...' AS varchar)`. Reject NUL, unpaired UTF-16 and national setters | Quoted text or `CAST(CONVERT(X'...' USING utf8mb4) AS CHAR)` | `CAST(... AS VARCHAR2(4000))`. Reject national setters | `NStringTypeHandler` only, `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |
-| **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (parenthesize negatives), `BigInteger` uses `DECIMAL(p, 0)` | `v` (`(v)` when `< 0`) | `CAST(v AS smallint/bigint)` or `(v)`. `BigInteger` requires exactly 38 digits | Cast to `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` or `NUMERIC(p, 0)` | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
+| **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (parenthesize negatives), `BigInteger` uses `DECIMAL(p, 0)` | `v` (`(v)` when `< 0`) | `Byte` uses unsigned `tinyint`, `Short` uses `smallint`, `Int` uses integer expressions, `Long` uses `bigint`. `BigInteger` requires exactly 38 digits | Cast to `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` or `NUMERIC(p, 0)` | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
 | **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)`. `Float` requires binary float4 | Finite numbers only. Refuse `Float` if its decimal text parses to a different double than the widened binary value | `BigDecimal` within `NUMBER` bounds only. Float and Double require driver settings absent from the plan. | `CAST(v AS float)` for widened `Float` and `Double`. `BigDecimal` requires computed precision 38 so both driver modes agree on `decimal(38,s)` | Cast to `REAL`, `DOUBLE PRECISION` or `NUMERIC(p, s)` | `Float` widened to `Double` and `Double`: `v` (`(v)` when `< 0`); `BigDecimal`: typed refusal (fail closed: SQLite has no lossless exact decimal literal class and rounds fractional literals to IEEE-754 `REAL`) |
 | **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE` / `FALSE` | `1` / `0` |
 | **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | `0xhex` | `X'hex'` | `X'hex'` |

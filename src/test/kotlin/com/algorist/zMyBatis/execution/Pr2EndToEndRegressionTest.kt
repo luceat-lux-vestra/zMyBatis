@@ -1410,6 +1410,30 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED, rejected.failure.kind)
     }
 
+    fun testEnumNameWithExplicitVarcharMatchesImplicitBinding() {
+        val status = JavaMethodParameterMetadata(
+            0, PARAM_STATUS, JavaTypeIdentity(TYPE_CUSTOM_STATUS_ENUM), PARAM_STATUS,
+            enumMetadata = JavaEnumMetadata(listOf(ENUM_ZEBRA, ENUM_ALPHA), overridesToString = true),
+        )
+        val pg = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
+        val source = xmlSource(
+            body = """<select id="find"><bind name="x" value="status"/>SELECT #{x}, #{x,jdbcType=VARCHAR}</select>""",
+            parameters = listOf(status),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val env = environment(contract, listOf(contract.requirements.single().id to InputValue.Text(ENUM_ZEBRA)))
+        val bound = prepareXml(source, contract, env, pg.effectiveDatabaseId)
+        val (implicit, explicit) = bound.orderedBindings
+        assertEquals(InputValue.Text(ENUM_ZEBRA), explicit.value)
+        assertEquals(implicit.metadata.mappingJavaTypeIdentity, explicit.metadata.mappingJavaTypeIdentity)
+        assertEquals(implicit.metadata.typeHandlerIdentity, explicit.metadata.typeHandlerIdentity)
+        assertEquals(java.sql.JDBCType.VARCHAR.name, explicit.metadata.jdbcTypeIdentity)
+        val result = NativeExecutionPlanMaterializer.materialize(freeze(bound, pg), DatabaseToolsSqlLexicalContextValidator(project))
+        val artifact = (result as PreparedPlanSqlMaterializationResult.Ready).artifact
+        val literal = "CAST(E'$ENUM_ZEBRA' AS varchar)"
+        assertEquals("SELECT $literal, $literal", normalize(artifact.executionSql))
+    }
+
     fun testEnumWithCustomToStringIsRefusedInRawInterpolationButAllowedInBoundPlaceholder() {
         val pgTarget = target(ConventionalMyBatisDatabaseIds.POSTGRESQL, SqlDialect.POSTGRESQL)
         val customEnumParam = JavaMethodParameterMetadata(

@@ -121,7 +121,9 @@ internal object SqlNumericLiteralRenderer {
         text: String,
         isNegative: Boolean,
     ): RenderResult = when (semanticType) {
-        SqlLiteralSemanticType.BYTE, SqlLiteralSemanticType.SHORT -> RenderResult.Ready("CAST($text AS smallint)")
+        // Microsoft JDBC setByte transmits the low eight bits as unsigned TINYINT.
+        SqlLiteralSemanticType.BYTE -> RenderResult.Ready("CAST(${value.toByte().toUByte()} AS tinyint)")
+        SqlLiteralSemanticType.SHORT -> RenderResult.Ready("CAST($text AS smallint)")
         SqlLiteralSemanticType.INTEGER -> RenderResult.Ready(
             when {
                 value == INT_MIN -> "CAST('$text' AS int)"

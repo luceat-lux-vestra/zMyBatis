@@ -214,6 +214,11 @@ For ISNULL with a fractional fallback, tests check decimal(38, 0) for supported 
 NUMERIC nulls and reject exact-number nulls with only a Java type and JDBC OTHER.
 SQL_VARIANT_PROPERTY fixtures check TINYINT and REAL null declarations for declared and
 effective JDBC types. Oracle rejects JDBC OTHER nulls even with an Integer mapping.
+Oracle REAL, FLOAT and DOUBLE nulls use NUMBER in NVL. SQL Server byte tests cover
+the unsigned TINYINT conversion at both signed byte limits and retain signed SMALLINT
+for shorts. DATALENGTH and ISNULL artifact tests distinguish varbinary(8000) for
+BINARY and VARBINARY nulls from varbinary(max) for LONGVARBINARY and BLOB nulls.
+They check the SQL for a 9,000-byte fallback without executing it on SQL Server.
 MySQL tests cover default, enabled, disabled and unknown fractional-second settings,
 including URL overrides, unavailable metadata and a change between approval and dispatch.
 They also check whole seconds, exact microseconds and excess precision.
@@ -233,6 +238,10 @@ An XML-only DTO cannot derive the getter type for a date from JSON text. Direct 
 bind aliases fail before a plan is created. Tests also reject DTO stringification in `bind`
 and retain ordinary field binding on a mapper-backed DTO with captured property types.
 Active mappings reject a normalized XML class name that differs from the mapper DTO.
+The nested DTO fixture checks the JVM binary name in XML and the canonical name in
+the Java method signature. It rejects mismatched packages, owners and separators.
+Both capture adapters read a separate uncommitted DTO after its last implements
+clause is removed and verify the synchronized source snapshot.
 Tests convert JSON arrays in primitive array fields and lists of string arrays, with negative
 controls for primitive nulls, overflow and incompatible element types.
 DTO capture refuses a static getter that shadows a defaultable field. It accepts primitive
@@ -247,7 +256,9 @@ blocking an independent scalar argument. The PostgreSQL renderer test checks a D
 for a JSON date string after mapper-backed DTO preparation.
 The engine rejects structured JSON for scalar and temporal properties while preserving
 declared string-keyed maps. Decimal properties accept integral tokens, including exact
-large BigDecimal values. Float and Double retain their finite range checks. A null reference can skip a conditional
+large BigDecimal values. Float and Double retain their finite range checks. Negative zero
+from narrowing or runtime capture fails before conversion to BigDecimal loses its sign.
+Positive zero remains supported. A null reference can skip a conditional
 binding, including an enum property with no captured constants. Primitive nulls, active null
 DTO bindings and non-null enum properties without constant metadata remain unsupported.
 Stock MyBatis comparisons cover bare and qualified reads of omitted declared references
@@ -288,7 +299,9 @@ placeholder evidence and distinguishes generated list indexes from caller-suppli
 A parser counter verifies that repeated assignments share
 root extraction while each observation still resolves the active aliases independently.
 The bound enum test checks PostgreSQL materialization of the constant name even when a custom
-`toString()` prevents raw interpolation.
+`toString()` prevents raw interpolation. A bound alias with explicit VARCHAR must preserve the
+same name and string handler as the implicit mapping. An unrelated ObjectTypeHandler
+cannot establish enum provenance.
 
 `Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
 Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions

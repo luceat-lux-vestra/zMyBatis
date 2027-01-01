@@ -32,9 +32,11 @@ internal object MyBatisInvocationParameterObjectFactory {
         val parameterType: MyBatisParameterType,
         val aliasToRequirementId: Map<String, InputRequirementId>,
         val directRequirementId: InputRequirementId?,
-        val dtoIds: Set<InputRequirementId> = emptySet(),
+        val dtoBinaryNames: Map<InputRequirementId, String> = emptyMap(),
         val untypedDtoIds: Set<InputRequirementId> = emptySet(),
-    )
+    ) {
+        val dtoIds: Set<InputRequirementId> get() = dtoBinaryNames.keys
+    }
 
     sealed interface Result {
         data class Success(val payload: Ready) : Result
@@ -129,16 +131,16 @@ internal object MyBatisInvocationParameterObjectFactory {
             buildMultiParameterPayload(parameters, requirementsByIndex, values)
         }
         if (result !is Result.Success) return result
-        val beans = linkedSetOf<InputRequirementId>()
+        val beans = linkedMapOf<InputRequirementId, String>()
         val untyped = linkedSetOf<InputRequirementId>()
         for (parameter in parameters) {
             val requirement = requirementsByIndex.getValue(parameter.index)
             if (requirement.expectedType.shape != InputShape.OBJECT) continue
             if (MyBatisValueConversion.isObjectType(parameter.typeIdentity.declarationName)) continue
-            beans += requirement.id
+            beans[requirement.id] = parameter.dtoProperties?.binaryName ?: parameter.typeIdentity.declarationName
             if (parameter.dtoProperties == null) untyped += requirement.id
         }
-        return Result.Success(result.payload.copy(dtoIds = beans, untypedDtoIds = untyped))
+        return Result.Success(result.payload.copy(dtoBinaryNames = beans, untypedDtoIds = untyped))
     }
 
     private sealed interface ConvertedParameters {

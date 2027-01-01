@@ -239,6 +239,10 @@ internal object MyBatisValueConversion {
         else -> arrayToCoreValue(value, property)
     }
 
+    // BigDecimal cannot preserve the sign of negative zero, including a value
+    // produced by a dynamic expression rather than the caller's input.
+    private fun Double.canCaptureDecimal(): Boolean = isFinite() && toBits() != (-0.0).toBits()
+
     private fun numberToCoreValue(value: Number): InputValue? = when (value) {
         is BigInteger -> InputValue.IntegerValue(value)
         is Byte -> InputValue.IntegerValue(BigInteger.valueOf(value.toLong()))
@@ -246,8 +250,8 @@ internal object MyBatisValueConversion {
         is Int -> InputValue.IntegerValue(BigInteger.valueOf(value.toLong()))
         is Long -> InputValue.IntegerValue(BigInteger.valueOf(value))
         is BigDecimal -> InputValue.DecimalValue(value)
-        is Float -> if (value.isFinite()) InputValue.DecimalValue(BigDecimal(value.toString())) else null
-        is Double -> if (value.isFinite()) InputValue.DecimalValue(BigDecimal(value.toString())) else null
+        is Float -> if (value.toDouble().canCaptureDecimal()) InputValue.DecimalValue(BigDecimal(value.toString())) else null
+        is Double -> if (value.canCaptureDecimal()) InputValue.DecimalValue(BigDecimal(value.toString())) else null
         else -> null
     }
 
@@ -663,11 +667,11 @@ internal object MyBatisValueConversion {
     private fun decimalRuntimeValue(value: BigDecimal, rawTypeName: String): RuntimeValueResult = when (rawTypeName) {
         "float", "java.lang.Float" -> {
             val converted = value.toFloat()
-            if (converted.isFinite()) RuntimeValueResult.Ready(converted) else outOfRange()
+            if (converted.toDouble().canCaptureDecimal()) RuntimeValueResult.Ready(converted) else outOfRange()
         }
         "double", "java.lang.Double" -> {
             val converted = value.toDouble()
-            if (converted.isFinite()) RuntimeValueResult.Ready(converted) else outOfRange()
+            if (converted.canCaptureDecimal()) RuntimeValueResult.Ready(converted) else outOfRange()
         }
         "java.math.BigDecimal" -> RuntimeValueResult.Ready(value)
         else -> typeMismatch()

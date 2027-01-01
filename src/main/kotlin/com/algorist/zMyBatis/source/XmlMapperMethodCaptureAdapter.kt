@@ -464,7 +464,9 @@ object XmlMapperMethodCaptureAdapter {
 
     private fun parameterSources(type: PsiClass): List<PsiClass> = when {
         type.isEnum -> JavaAnnotationSourceCaptureAdapter.enumHierarchy(type)
-        type.isDirectSourceDto() -> listOf(type)
+        // Eligibility can change in an uncommitted document. Discover the
+        // editable file first and classify the synchronized declaration later.
+        JavaAnnotationSourceCaptureAdapter.isEditableJavaSource(type) -> listOf(type)
         else -> emptyList()
     }
 
@@ -500,7 +502,7 @@ object XmlMapperMethodCaptureAdapter {
 
         return TypeCaptureResult.Captured(
             enumMetadata = if (psiClass.isEnum) JavaAnnotationSourceCaptureAdapter.enumMetadata(hierarchy) else null,
-            dtoProperties = if (psiClass.isEnum) null else declaredDtoProperties(psiClass),
+            dtoProperties = if (psiClass.isDirectSourceDto()) declaredDtoProperties(psiClass) else null,
             additionalSnapshots = snapshots.values.toList(),
         )
     }
