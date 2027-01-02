@@ -703,6 +703,25 @@ class PreparedPlanSqlMaterializerTest {
                 binding(0, InputValue.BooleanValue(false), JAVA_BOOLEAN, null, HANDLER_BOOLEAN),
             ),
         )
+        for ((decimalText, expectedSql) in listOf(
+            "1" to onePlusZero,
+            "0" to "(0 + 0)",
+            "1.5" to "1.5",
+            "-5" to "(-5)",
+        )) {
+            val decimalBinding = binding(
+                0,
+                InputValue.DecimalValue(BigDecimal(decimalText)),
+                JAVA_BIG_DECIMAL,
+                null,
+                HANDLER_BIG_DECIMAL,
+            )
+            assertEquals(
+                decimalText,
+                SqlDialectLiteralRenderer.RenderResult.Ready(expectedSql),
+                SqlDialectLiteralRenderer.render(SqlDialect.ORACLE, decimalBinding),
+            )
+        }
     }
 
     @Test

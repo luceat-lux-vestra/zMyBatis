@@ -24,6 +24,9 @@ import com.intellij.sql.psi.SqlTokens
  * - MySQL/MariaDB ambiguous backslash-before-quote when `NO_BACKSLASH_ESCAPES` is unknown
  * - H2 compatibility-mode-only bracket quoting (`[...]`)
  */
+private fun com.intellij.lexer.Lexer.matchesSqlKeyword(keyword: String): Boolean =
+    tokenEnd - tokenStart == keyword.length && tokenSequence.contentEquals(keyword, ignoreCase = true)
+
 internal class DatabaseToolsSqlLexicalContextValidator(
     private val project: Project,
 ) : SqlLexicalContextValidator {
@@ -39,6 +42,7 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             ?: return SqlLexicalContextValidationResult.REJECTED
 
         val pagination = if (dialect == SqlDialect.MYSQL) MysqlPagination() else null
+        val rowsFrame = if (dialect == SqlDialect.MYSQL) MysqlRowsFrame() else null
         val arrays = if (dialect == SqlDialect.H2) H2Arrays() else null
         var matchedOffsets = 0
         lexer.start(sql)
@@ -53,10 +57,12 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             if (arrays?.accepts(lexer, tokenType, isMarker) == false) return SqlLexicalContextValidationResult.REJECTED
             if (isMarker) matchedOffsets++
             pagination?.observe(lexer, tokenType, isMarker)
+            rowsFrame?.observe(lexer, tokenType, isMarker)
             lexer.advance()
         }
         if (arrays?.isOpen == true || matchedOffsets != expectedOffsets.size) return SqlLexicalContextValidationResult.REJECTED
-        return SqlLexicalContextValidationResult.validWithMysqlLimits(pagination?.offsets.orEmpty())
+        val mysqlIntegerOffsets = pagination?.offsets.orEmpty() + rowsFrame?.offsets.orEmpty()
+        return SqlLexicalContextValidationResult.validWithMysqlLimits(mysqlIntegerOffsets)
     }
 
     // Only an ARRAY constructor establishes bracket context. A compatibility mode can
@@ -92,7 +98,7 @@ internal class DatabaseToolsSqlLexicalContextValidator(
 
         fun observe(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
             if (token in SqlTokens.WS_OR_COMMENTS) return
-            if (lexer.matchesKeyword("LIMIT")) {
+            if (lexer.matchesSqlKeyword("LIMIT")) {
                 position = Position.FIRST
                 return
             }
@@ -106,16 +112,104 @@ internal class DatabaseToolsSqlLexicalContextValidator(
                         Position.OUTSIDE
                     }
                 }
-                Position.SEPARATOR -> if (token == SqlCommonTokens.SQL_COMMA || lexer.matchesKeyword("OFFSET")) {
+                Position.SEPARATOR -> if (token == SqlCommonTokens.SQL_COMMA || lexer.matchesSqlKeyword("OFFSET")) {
                     Position.SECOND
                 } else {
                     Position.OUTSIDE
                 }
             }
         }
+    }
 
-        private fun com.intellij.lexer.Lexer.matchesKeyword(keyword: String): Boolean =
-            tokenEnd - tokenStart == keyword.length && tokenSequence.contentEquals(keyword, ignoreCase = true)
+    /**
+     * Match MySQL `ROWS` window-frame bounds (`ROWS ? PRECEDING|FOLLOWING` and
+     * `ROWS BETWEEN <bound> AND <bound>`) so unsigned integer markers remain literals.
+     */
+    private class MysqlRowsFrame {
+        val offsets = mutableSetOf<Int>()
+        private enum class State {
+            OUTSIDE,
+            AFTER_ROWS,
+            SINGLE_MARKER,
+            BETWEEN_FIRST,
+            BETWEEN_FIRST_MARKER,
+            BETWEEN_AFTER_UNBOUNDED,
+            BETWEEN_AFTER_CURRENT,
+            BETWEEN_EXPECT_AND,
+            BETWEEN_SECOND,
+            BETWEEN_SECOND_MARKER,
+        }
+        private var state = State.OUTSIDE
+        private var pendingMarker: Int? = null
+
+        fun observe(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
+            if (token in SqlTokens.WS_OR_COMMENTS) return
+            if (lexer.matchesSqlKeyword("ROWS")) {
+                pendingMarker = null
+                state = State.AFTER_ROWS
+                return
+            }
+            state = when (state) {
+                State.OUTSIDE -> State.OUTSIDE
+                State.AFTER_ROWS -> when {
+                    isMarker -> {
+                        pendingMarker = lexer.tokenStart
+                        State.SINGLE_MARKER
+                    }
+                    lexer.matchesSqlKeyword("BETWEEN") -> State.BETWEEN_FIRST
+                    else -> State.OUTSIDE
+                }
+                State.SINGLE_MARKER -> {
+                    if (isDirection(lexer)) pendingMarker?.let(offsets::add)
+                    pendingMarker = null
+                    State.OUTSIDE
+                }
+                State.BETWEEN_FIRST -> when {
+                    isMarker -> {
+                        pendingMarker = lexer.tokenStart
+                        State.BETWEEN_FIRST_MARKER
+                    }
+                    token == SqlTokens.SQL_INTEGER_TOKEN -> {
+                        pendingMarker = null
+                        State.BETWEEN_FIRST_MARKER
+                    }
+                    lexer.matchesSqlKeyword("UNBOUNDED") -> State.BETWEEN_AFTER_UNBOUNDED
+                    lexer.matchesSqlKeyword("CURRENT") -> State.BETWEEN_AFTER_CURRENT
+                    else -> State.OUTSIDE
+                }
+                State.BETWEEN_FIRST_MARKER -> {
+                    if (isDirection(lexer)) {
+                        pendingMarker?.let(offsets::add)
+                        pendingMarker = null
+                        State.BETWEEN_EXPECT_AND
+                    } else {
+                        pendingMarker = null
+                        State.OUTSIDE
+                    }
+                }
+                State.BETWEEN_AFTER_UNBOUNDED ->
+                    if (isDirection(lexer)) State.BETWEEN_EXPECT_AND else State.OUTSIDE
+                State.BETWEEN_AFTER_CURRENT ->
+                    if (lexer.matchesSqlKeyword("ROW")) State.BETWEEN_EXPECT_AND else State.OUTSIDE
+                State.BETWEEN_EXPECT_AND ->
+                    if (lexer.matchesSqlKeyword("AND")) State.BETWEEN_SECOND else State.OUTSIDE
+                State.BETWEEN_SECOND -> when {
+                    isMarker -> {
+                        pendingMarker = lexer.tokenStart
+                        State.BETWEEN_SECOND_MARKER
+                    }
+                    else -> State.OUTSIDE
+                }
+                State.BETWEEN_SECOND_MARKER -> {
+                    if (isDirection(lexer)) pendingMarker?.let(offsets::add)
+                    pendingMarker = null
+                    State.OUTSIDE
+                }
+            }
+        }
+
+        private fun isDirection(lexer: com.intellij.lexer.Lexer): Boolean =
+            lexer.matchesSqlKeyword("PRECEDING") || lexer.matchesSqlKeyword("FOLLOWING")
     }
 
     private fun createSqlLexer(dialect: SqlDialect): com.intellij.lexer.Lexer? {

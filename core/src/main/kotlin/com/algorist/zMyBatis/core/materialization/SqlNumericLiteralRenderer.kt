@@ -26,6 +26,7 @@ internal object SqlNumericLiteralRenderer {
     private const val ORACLE_MAX_NUMBER_DIGITS = 38
     private const val ORACLE_MIN_NUMBER_EXPONENT = -130
     private const val ORACLE_MAX_NUMBER_EXPONENT = 125
+    private const val SQL_BIGINT = "bigint"
 
     fun renderInteger(
         dialect: SqlDialect,
@@ -102,13 +103,13 @@ internal object SqlNumericLiteralRenderer {
         text: String,
         isNegative: Boolean,
     ): RenderResult = when (semanticType) {
-        SqlLiteralSemanticType.BYTE, SqlLiteralSemanticType.SHORT -> RenderResult.Ready("CAST('$text' AS smallint)")
-        SqlLiteralSemanticType.INTEGER -> RenderResult.Ready("CAST('$text' AS integer)")
-        SqlLiteralSemanticType.LONG -> RenderResult.Ready("CAST('$text' AS bigint)")
+        SqlLiteralSemanticType.BYTE, SqlLiteralSemanticType.SHORT -> RenderResult.Ready(castLiteral(text, "smallint"))
+        SqlLiteralSemanticType.INTEGER -> RenderResult.Ready(castLiteral(text, "integer"))
+        SqlLiteralSemanticType.LONG -> RenderResult.Ready(castLiteral(text, SQL_BIGINT))
         SqlLiteralSemanticType.BIG_INTEGER -> {
             val digits = if (isNegative) text.length - 1 else text.length
             if (digits > POSTGRESQL_MAX_NUMERIC_INTEGER_DIGITS) RenderResult.ValueUnsupported
-            else RenderResult.Ready("CAST('$text' AS numeric)")
+            else RenderResult.Ready(castLiteral(text, "numeric"))
         }
         else -> RenderResult.MetadataUnsupported
     }
@@ -120,17 +121,17 @@ internal object SqlNumericLiteralRenderer {
         isNegative: Boolean,
     ): RenderResult = when (semanticType) {
         // Microsoft JDBC setByte transmits the low eight bits as unsigned TINYINT.
-        SqlLiteralSemanticType.BYTE -> RenderResult.Ready("CAST(${value.toByte().toUByte()} AS tinyint)")
-        SqlLiteralSemanticType.SHORT -> RenderResult.Ready("CAST($text AS smallint)")
+        SqlLiteralSemanticType.BYTE -> RenderResult.Ready(castValue(value.toByte().toUByte().toString(), "tinyint"))
+        SqlLiteralSemanticType.SHORT -> RenderResult.Ready(castValue(text, "smallint"))
         SqlLiteralSemanticType.INTEGER -> RenderResult.Ready(
             when {
-                value == INT_MIN -> "CAST('$text' AS int)"
+                value == INT_MIN -> castLiteral(text, "int")
                 isNegative -> "($text)"
-                else -> "CAST($text AS int)"
+                else -> castValue(text, "int")
             },
         )
         SqlLiteralSemanticType.LONG -> RenderResult.Ready(
-            if (value == LONG_MIN) "CAST('$text' AS bigint)" else "CAST($text AS bigint)",
+            if (value == LONG_MIN) castLiteral(text, SQL_BIGINT) else castValue(text, SQL_BIGINT),
         )
         SqlLiteralSemanticType.BIG_INTEGER -> renderMssqlExact(BigDecimal(value))
         else -> RenderResult.MetadataUnsupported
@@ -181,16 +182,16 @@ internal object SqlNumericLiteralRenderer {
         value: BigInteger,
         text: String,
     ): RenderResult = when (semanticType) {
-        SqlLiteralSemanticType.BYTE -> RenderResult.Ready("CAST('$text' AS TINYINT)")
-        SqlLiteralSemanticType.SHORT -> RenderResult.Ready("CAST('$text' AS SMALLINT)")
-        SqlLiteralSemanticType.INTEGER -> RenderResult.Ready("CAST('$text' AS INTEGER)")
-        SqlLiteralSemanticType.LONG -> RenderResult.Ready("CAST('$text' AS BIGINT)")
+        SqlLiteralSemanticType.BYTE -> RenderResult.Ready(castLiteral(text, "TINYINT"))
+        SqlLiteralSemanticType.SHORT -> RenderResult.Ready(castLiteral(text, "SMALLINT"))
+        SqlLiteralSemanticType.INTEGER -> RenderResult.Ready(castLiteral(text, "INTEGER"))
+        SqlLiteralSemanticType.LONG -> RenderResult.Ready(castLiteral(text, "BIGINT"))
         SqlLiteralSemanticType.BIG_INTEGER -> {
             val digits = value.abs().toString().length.coerceAtLeast(1)
             if (digits > H2_MAX_NUMERIC_PRECISION) {
                 RenderResult.ValueUnsupported
             } else {
-                RenderResult.Ready("CAST('$text' AS NUMERIC($digits, 0))")
+                RenderResult.Ready(castLiteral(text, "NUMERIC($digits, 0)"))
             }
         }
         else -> RenderResult.MetadataUnsupported
@@ -200,15 +201,15 @@ internal object SqlNumericLiteralRenderer {
         semanticType: SqlLiteralSemanticType,
         value: BigDecimal,
     ): RenderResult = when (semanticType) {
-        SqlLiteralSemanticType.FLOAT -> RenderResult.Ready("CAST('${value.toFloat()}' AS real)")
-        SqlLiteralSemanticType.DOUBLE -> RenderResult.Ready("CAST('${value.toDouble()}' AS double precision)")
+        SqlLiteralSemanticType.FLOAT -> RenderResult.Ready(castLiteral(value.toFloat().toString(), "real"))
+        SqlLiteralSemanticType.DOUBLE -> RenderResult.Ready(castLiteral(value.toDouble().toString(), "double precision"))
         SqlLiteralSemanticType.BIG_DECIMAL -> {
             val formatted = boundedPlainString(
                 value,
                 maxIntegerDigits = POSTGRESQL_MAX_NUMERIC_INTEGER_DIGITS,
                 maxScale = POSTGRESQL_MAX_NUMERIC_SCALE,
             ) ?: return RenderResult.ValueUnsupported
-            RenderResult.Ready("CAST('$formatted' AS numeric)")
+            RenderResult.Ready(castLiteral(formatted, "numeric"))
         }
         else -> RenderResult.MetadataUnsupported
     }
@@ -230,7 +231,12 @@ internal object SqlNumericLiteralRenderer {
                     maxIntegerDigits = ORACLE_MAX_NUMBER_EXPONENT + 1,
                     maxScale = -ORACLE_MIN_NUMBER_EXPONENT + ORACLE_MAX_NUMBER_DIGITS,
                 ) ?: return RenderResult.ValueUnsupported
-                RenderResult.Ready(safeNumericToken(formatted, isNegative))
+                val rendered = if (!isNegative && '.' !in formatted) {
+                    plusZero(formatted)
+                } else {
+                    safeNumericToken(formatted, isNegative)
+                }
+                RenderResult.Ready(rendered)
             }
         }
         else -> RenderResult.MetadataUnsupported
@@ -241,8 +247,8 @@ internal object SqlNumericLiteralRenderer {
         value: BigDecimal,
     ): RenderResult = when (semanticType) {
         // The ordinary Microsoft driver declares setFloat as float and widens the REAL input.
-        SqlLiteralSemanticType.FLOAT -> RenderResult.Ready("CAST(${value.toFloat().toDouble()} AS float)")
-        SqlLiteralSemanticType.DOUBLE -> RenderResult.Ready("CAST(${value.toDouble()} AS float)")
+        SqlLiteralSemanticType.FLOAT -> RenderResult.Ready(castValue(value.toFloat().toDouble().toString(), "float"))
+        SqlLiteralSemanticType.DOUBLE -> RenderResult.Ready(castValue(value.toDouble().toString(), "float"))
         SqlLiteralSemanticType.BIG_DECIMAL -> renderMssqlExact(value)
         else -> RenderResult.MetadataUnsupported
     }
@@ -256,22 +262,22 @@ internal object SqlNumericLiteralRenderer {
         // setBigDecimal defaults to precision 38. The plan lacks calcBigDecimalPrecision,
         // so only emit a cast when the calculated declaration agrees with that default.
         if (precision != MSSQL_MAX_DECIMAL_PRECISION) return RenderResult.ValueUnsupported
-        return RenderResult.Ready("CAST('$formatted' AS decimal($precision, $scale))")
+        return RenderResult.Ready(castLiteral(formatted, "decimal($precision, $scale)"))
     }
 
     private fun renderH2Decimal(
         semanticType: SqlLiteralSemanticType,
         value: BigDecimal,
     ): RenderResult = when (semanticType) {
-        SqlLiteralSemanticType.FLOAT -> RenderResult.Ready("CAST('${value.toFloat()}' AS REAL)")
-        SqlLiteralSemanticType.DOUBLE -> RenderResult.Ready("CAST('${value.toDouble()}' AS DOUBLE PRECISION)")
+        SqlLiteralSemanticType.FLOAT -> RenderResult.Ready(castLiteral(value.toFloat().toString(), "REAL"))
+        SqlLiteralSemanticType.DOUBLE -> RenderResult.Ready(castLiteral(value.toDouble().toString(), "DOUBLE PRECISION"))
         SqlLiteralSemanticType.BIG_DECIMAL -> {
             val (formatted, precision, scale) = boundedDecimalFormat(
                 value,
                 maxPrecision = H2_MAX_NUMERIC_PRECISION,
                 maxScale = H2_MAX_NUMERIC_PRECISION,
             ) ?: return RenderResult.ValueUnsupported
-            RenderResult.Ready("CAST('$formatted' AS NUMERIC($precision, $scale))")
+            RenderResult.Ready(castLiteral(formatted, "NUMERIC($precision, $scale)"))
         }
         else -> RenderResult.MetadataUnsupported
     }
@@ -330,7 +336,7 @@ internal object SqlNumericLiteralRenderer {
             maxPrecision = MYSQL_MAX_DECIMAL_PRECISION,
             maxScale = MYSQL_MAX_DECIMAL_SCALE,
         ) ?: return RenderResult.ValueUnsupported
-        return RenderResult.Ready("CAST('$formatted' AS DECIMAL($precision, $scale))")
+        return RenderResult.Ready(castLiteral(formatted, "DECIMAL($precision, $scale)"))
     }
 
     private fun approximateNumericToken(text: String): String =
@@ -355,6 +361,10 @@ internal object SqlNumericLiteralRenderer {
         SqlLiteralSemanticType.BIG_DECIMAL -> RenderResult.ValueUnsupported
         else -> RenderResult.MetadataUnsupported
     }
+
+    private fun castLiteral(text: String, sqlType: String): String = "CAST('$text' AS $sqlType)"
+
+    private fun castValue(text: String, sqlType: String): String = "CAST($text AS $sqlType)"
 
     private fun plusZero(text: String): String = "($text + 0)"
 

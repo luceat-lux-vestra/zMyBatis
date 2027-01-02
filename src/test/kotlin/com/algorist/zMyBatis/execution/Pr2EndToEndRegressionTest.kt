@@ -879,6 +879,32 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         }
     }
 
+    fun testMysqlRowsWindowFramePreservesUnsignedIntegerBounds() {
+        val mysql = target(ConventionalMyBatisDatabaseIds.MYSQL, SqlDialect.MYSQL)
+        val cases = listOf(
+            "SELECT SUM(amount) OVER (ORDER BY id ROWS #{n} PRECEDING) FROM t" to
+                "SELECT SUM(amount) OVER (ORDER BY id ROWS 5 PRECEDING) FROM t",
+            "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN #{n} PRECEDING AND #{n} FOLLOWING) FROM t" to
+                "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM t",
+            "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND #{n} FOLLOWING) FROM t" to
+                "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 5 FOLLOWING) FROM t",
+            "SELECT #{n} preceding FROM t ORDER BY #{n}" to
+                "SELECT (5 + 0) preceding FROM t ORDER BY (5 + 0)",
+        )
+        val validator = DatabaseToolsSqlLexicalContextValidator(project)
+        for ((sql, expected) in cases) {
+            val source = xmlSource(
+                body = """<select id="find">$sql</select>""",
+                parameters = listOf(parameter(0, "n", Int::class.javaObjectType.name, "n")),
+            )
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val env = environment(contract, listOf(contract.requirements.single().id to InputValue.IntegerValue(BigInteger.valueOf(5))))
+            val prepared = prepareXml(source, contract, env, mysql.effectiveDatabaseId)
+            val result = NativeExecutionPlanMaterializer.materialize(freeze(prepared, mysql), validator)
+            assertEquals(expected, normalize((result as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql))
+        }
+    }
+
     private fun mysqlPage(value: InputValue, clause: String): PreparedPlanSqlMaterializationResult {
         val mysql = target(ConventionalMyBatisDatabaseIds.MYSQL, SqlDialect.MYSQL)
         val type = if (value is InputValue.IntegerValue) BigInteger::class.java.name else BigDecimal::class.java.name
