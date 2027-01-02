@@ -136,27 +136,29 @@ internal class DatabaseToolsSqlLexicalContextValidator(
     }
 
     /**
-     * Track top-level items directly inside MySQL `ORDER BY` and `GROUP BY` clauses at each
-     * parenthesis depth so non-negative integers avoid column-ordinal coercion while literals
-     * in window frames (`ROWS`/`RANGE`) and window functions (`LAG`/`LEAD`/`NTILE`) stay bare.
+     * Track top-level items inside MySQL `ORDER BY`, `GROUP BY`, and `PARTITION BY` clauses
+     * (including redundant leading `(` and unary `+`) so non-negative integers avoid ordinal
+     * coercion while window-frame bounds and window-function arguments stay bare.
      */
     private class MysqlOrderingItem {
         val offsets = mutableSetOf<Int>()
         private val clauseDepths = ArrayDeque<Int>()
         private var parenDepth = 0
-        private var afterOrderOrGroup = false
+        private var afterClauseKeyword = false
         private var expectItemStart = false
 
         fun observe(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
             if (token in SqlTokens.WS_OR_COMMENTS) return
             if (handleDelimiter(lexer)) return
-            if (afterOrderOrGroup) {
-                enterClauseIfBy(lexer)
-                return
+            if (afterClauseKeyword) {
+                afterClauseKeyword = false
+                if (lexer.matchesSqlKeyword("BY")) {
+                    enterClause()
+                    return
+                }
             }
-            if (lexer.matchesSqlKeyword("ORDER") || lexer.matchesSqlKeyword("GROUP")) {
-                popCurrentDepth()
-                afterOrderOrGroup = true
+            if (isClauseStart(lexer)) {
+                afterClauseKeyword = true
                 expectItemStart = false
                 return
             }
@@ -167,8 +169,10 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             if (lexer.tokenEnd - lexer.tokenStart != 1) return false
             return when (lexer.tokenSequence.firstOrNull()) {
                 '(' -> {
+                    val transparent = expectItemStart && clauseDepths.lastOrNull() == parenDepth
                     parenDepth++
-                    clearFlags()
+                    if (transparent) clauseDepths.addLast(parenDepth) else expectItemStart = false
+                    afterClauseKeyword = false
                     true
                 }
                 ')' -> {
@@ -186,13 +190,10 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             }
         }
 
-        private fun enterClauseIfBy(lexer: com.intellij.lexer.Lexer) {
-            afterOrderOrGroup = false
-            if (lexer.matchesSqlKeyword("BY")) {
-                popCurrentDepth()
-                clauseDepths.addLast(parenDepth)
-                expectItemStart = true
-            }
+        private fun enterClause() {
+            if (clauseDepths.lastOrNull() == parenDepth) clauseDepths.removeLast()
+            clauseDepths.addLast(parenDepth)
+            expectItemStart = true
         }
 
         private fun advanceItem(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
@@ -201,6 +202,7 @@ internal class DatabaseToolsSqlLexicalContextValidator(
                     offsets += lexer.tokenStart
                     expectItemStart = false
                 }
+                isUnaryPlus(lexer) && expectItemStart -> Unit
                 token == SqlCommonTokens.SQL_COMMA -> expectItemStart = true
                 isOrderingTerminator(lexer) -> {
                     clauseDepths.removeLast()
@@ -210,14 +212,16 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             }
         }
 
-        private fun popCurrentDepth() {
-            if (clauseDepths.lastOrNull() == parenDepth) clauseDepths.removeLast()
-        }
-
         private fun clearFlags() {
-            afterOrderOrGroup = false
+            afterClauseKeyword = false
             expectItemStart = false
         }
+
+        private fun isClauseStart(lexer: com.intellij.lexer.Lexer): Boolean =
+            lexer.matchesSqlKeyword("ORDER") || lexer.matchesSqlKeyword("GROUP") || lexer.matchesSqlKeyword("PARTITION")
+
+        private fun isUnaryPlus(lexer: com.intellij.lexer.Lexer): Boolean =
+            lexer.tokenEnd - lexer.tokenStart == 1 && lexer.tokenSequence.firstOrNull() == '+'
 
         private fun isOrderingTerminator(lexer: com.intellij.lexer.Lexer): Boolean =
             lexer.tokenSequence.toString().uppercase(Locale.ROOT) in ORDERING_TERMINATORS

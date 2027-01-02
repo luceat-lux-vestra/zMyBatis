@@ -902,6 +902,18 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 "SELECT id FROM t ORDER BY LAG(amount, 5) OVER (ORDER BY id), (5 + 0)",
             "SELECT rows #{n} preceding FROM t ORDER BY #{n}" to
                 "SELECT rows 5 preceding FROM t ORDER BY (5 + 0)",
+            "SELECT price, id FROM products ORDER BY (#{n}), id" to
+                "SELECT price, id FROM products ORDER BY ((5 + 0)), id",
+            "SELECT price, id FROM products ORDER BY +#{n}, ((+#{n}))" to
+                "SELECT price, id FROM products ORDER BY +(5 + 0), ((+(5 + 0)))",
+            "SELECT a, COUNT(*) FROM t GROUP BY a, (#{n})" to
+                "SELECT a, COUNT(*) FROM t GROUP BY a, ((5 + 0))",
+            "SELECT id FROM t ORDER BY a, order, #{n}" to
+                "SELECT id FROM t ORDER BY a, order, (5 + 0)",
+            "SELECT SUM(amount) OVER (PARTITION BY #{n} ORDER BY id ROWS #{n} PRECEDING) FROM t" to
+                "SELECT SUM(amount) OVER (PARTITION BY (5 + 0) ORDER BY id ROWS 5 PRECEDING) FROM t",
+            "SELECT id FROM t ORDER BY (LAG(amount, #{n}) OVER (ORDER BY id)), #{n}" to
+                "SELECT id FROM t ORDER BY (LAG(amount, 5) OVER (ORDER BY id)), (5 + 0)",
         )
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
         for ((sql, expected) in cases) {
