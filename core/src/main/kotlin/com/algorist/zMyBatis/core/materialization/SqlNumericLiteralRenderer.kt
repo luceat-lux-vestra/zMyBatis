@@ -178,7 +178,7 @@ internal object SqlNumericLiteralRenderer {
         isNegative: Boolean,
         mysqlBareInteger: Boolean,
     ): RenderResult = when {
-        mysqlBareInteger -> if (isNegative || value.bitLength() > Long.SIZE_BITS) {
+        mysqlBareInteger -> if (isNegative || value > LONG_MAX) {
             RenderResult.ValueUnsupported
         } else {
             RenderResult.Ready(text)
@@ -388,12 +388,20 @@ internal object SqlNumericLiteralRenderer {
         val decimal = BigDecimal(token)
         val scale = decimal.scale()
         if (scale !in -SQLITE_EXACT_SCALE_LIMIT..SQLITE_EXACT_SCALE_LIMIT) return false
-        val significand = decimal.unscaledValue().toDouble()
-        val reconstructed = if (scale >= 0) {
+        val unscaled = decimal.unscaledValue().abs()
+        if (unscaled > LONG_MAX) return false
+        if (unscaled.signum() != 0 &&
+            unscaled.shiftRight(unscaled.lowestSetBit) > SQLITE_DOUBLE_MAX_EXACT_SIGNIFICAND
+        ) {
+            return false
+        }
+        val significand = unscaled.toDouble()
+        val magnitude = if (scale >= 0) {
             significand / 10.0.pow(scale)
         } else {
             significand * 10.0.pow(-scale)
         }
+        val reconstructed = if (decimal.signum() < 0) -magnitude else magnitude
         return reconstructed.toBits() == expected.toBits()
     }
 

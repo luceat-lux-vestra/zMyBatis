@@ -21,9 +21,6 @@ internal object DynamicForeachProvenanceScanner {
             emptyMap()
         }
 
-    fun forMapperDocuments(contents: List<String>): Map<String, InternalBindingKind> =
-        scanDocuments(contents, "/mapper")
-
     private fun scanDocuments(
         contents: List<String>,
         rootPath: String,

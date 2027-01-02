@@ -655,6 +655,22 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
             SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, subnormal),
         )
+        val maxFloat = binding(0, InputValue.DecimalValue(BigDecimal(Float.MAX_VALUE.toString())), JAVA_FLOAT, null, HANDLER_FLOAT)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, maxFloat),
+        )
+        val inexactFloat = binding(
+            0,
+            InputValue.DecimalValue(BigDecimal(Float.fromBits(0x3f800003).toString())),
+            JAVA_FLOAT,
+            null,
+            HANDLER_FLOAT,
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, inexactFloat),
+        )
         val unitDouble = binding(0, InputValue.DecimalValue(BigDecimal("1.0")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.Ready("1.0"),
@@ -719,10 +735,15 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
             SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, negBig, mysqlBareInteger = true),
         )
-        val hugeBig = binding(0, InputValue.IntegerValue(BigInteger.ONE.shiftLeft(64)), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)
+        val longMax = binding(0, InputValue.IntegerValue(BigInteger.valueOf(Long.MAX_VALUE)), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready(Long.MAX_VALUE.toString()),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, longMax, mysqlBareInteger = true),
+        )
+        val overflowLong = binding(0, InputValue.IntegerValue(BigInteger.ONE.shiftLeft(63)), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
-            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, hugeBig, mysqlBareInteger = true),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, overflowLong, mysqlBareInteger = true),
         )
         val fractional = binding(0, InputValue.DecimalValue(BigDecimal("1.5")), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL)
         assertEquals(

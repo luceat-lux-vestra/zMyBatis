@@ -84,9 +84,9 @@ object XmlMapperPreparationEngine {
         payload: MyBatisInvocationParameterObjectFactory.Ready,
         hasDynamicDocuments: Boolean,
     ): IsolatedMyBatisSandbox.Result {
-        val foreachLocals = DynamicForeachProvenanceScanner.forMapperDocuments(
-            projection.documents.map { it.content },
-        )
+        // SlotTrackingXmlScriptBuilder records exact post-<include>-expansion foreach provenance
+        // per bind slot inside the sandbox; passing an empty raw-XML map prevents unexpanded
+        // ${property} declarations from suppressing runtime-observed foreach locals.
         val projectedRoot = projection.documents.singleOrNull { it.rootStatementDocument }
             ?: return IsolatedMyBatisSandbox.Result.Failed(
                 PreparationFailure(PreparationFailureKind.PREPARATION_INVARIANT, INVARIANT_FAILURE),
@@ -100,7 +100,7 @@ object XmlMapperPreparationEngine {
             parameterType = payload.parameterType,
             parameterObject = payload.parameterObject,
             databaseId = request.effectiveDatabaseId?.value,
-            foreachLocals = foreachLocals,
+            foreachLocals = emptyMap(),
             fresh = hasDynamicDocuments,
         )
     }

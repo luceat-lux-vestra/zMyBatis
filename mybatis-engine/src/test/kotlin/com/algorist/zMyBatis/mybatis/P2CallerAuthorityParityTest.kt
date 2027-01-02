@@ -68,6 +68,7 @@ private const val COLLECTION_ALIAS = "collection"
 private const val BYTE_ARRAY_METHOD = "bytes"
 private const val ARRAY_ALIAS = "array"
 private const val BOXED_LONG = "java.lang.Long"
+private const val LONG_LIST_TYPE = "java.util.List<java.lang.Long>"
 private const val VALUE_ALIAS = "value"
 private const val DTO_FIELD = "field"
 private const val ENABLED = "enabled"
@@ -144,7 +145,7 @@ class P2CallerAuthorityParityTest {
 
         collectionCase(
             methodName = "list",
-            declaredType = "java.util.List<java.lang.Long>",
+            declaredType = LONG_LIST_TYPE,
             value = InputValue.ListValue(listOf(integer(1), integer(2))),
             runtimeValue = listOf(1L, 2L),
             requiredAliases = setOf(COLLECTION_ALIAS, "list"),
@@ -697,7 +698,6 @@ class P2CallerAuthorityParityTest {
 
     @Test
     fun foreachResolvesConflictingItemAndIndexRolesPerSlot() {
-        val listType = "java.util.List<java.lang.Long>"
         val idsName = "ids"
         val namesList = "otherIds"
         val source = xmlSource(
@@ -706,8 +706,8 @@ class P2CallerAuthorityParityTest {
                     """<foreach collection="$namesList" index="i" separator=",">#{i}</foreach>""",
             ),
             mapperParameters = listOf(
-                parameter(0, idsName, listType, idsName),
-                parameter(1, namesList, listType, namesList),
+                parameter(0, idsName, LONG_LIST_TYPE, idsName),
+                parameter(1, namesList, LONG_LIST_TYPE, namesList),
             ),
         )
         val contract = MyBatisInvocationContractFactory.build(source)
@@ -724,6 +724,36 @@ class P2CallerAuthorityParityTest {
         val second = prepared.orderedBindings[1].origin as com.algorist.zMyBatis.core.preparation.PreparedBindingOrigin.MyBatisAdditional
         assertEquals(com.algorist.zMyBatis.core.input.InternalBindingKind.FOREACH_ITEM, first.internalBinding.kind)
         assertEquals(com.algorist.zMyBatis.core.input.InternalBindingKind.FOREACH_INDEX, second.internalBinding.kind)
+    }
+
+    @Test
+    fun foreachIncludePropertyPreservesTrackedLocalProvenance() {
+        val collectionParam = "ids"
+        val secondaryParam = "otherIds"
+        val fragmentXml = """
+            <sql id="foreachPropFrag"><foreach collection="$collectionParam" item="${rawOpen}local}" separator=",">#{${rawOpen}local}}</foreach></sql>
+            <select id="find">SELECT <include refid="foreachPropFrag"><property name="local" value="i"/></include></select>
+        """.trimIndent()
+        val source = xmlSource(
+            fragmentXml,
+            mapperParameters = listOf(
+                parameter(0, collectionParam, LONG_LIST_TYPE, collectionParam),
+                parameter(1, secondaryParam, LONG_LIST_TYPE, secondaryParam),
+            ),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val env = environment(
+            contract,
+            listOf(
+                contract.requirements[0].id to InputValue.ListValue(listOf(integer(33))),
+                contract.requirements[1].id to InputValue.ListValue(listOf(integer(44))),
+            ),
+        )
+        val prepared = xmlSuccess(request(source, contract, env))
+        val binding = prepared.orderedBindings.single()
+        val origin = binding.origin as com.algorist.zMyBatis.core.preparation.PreparedBindingOrigin.MyBatisAdditional
+        assertEquals(com.algorist.zMyBatis.core.input.InternalBindingKind.FOREACH_ITEM, origin.internalBinding.kind)
+        assertEquals("i", origin.internalBinding.name)
     }
 
     @Test
@@ -1284,7 +1314,7 @@ class P2CallerAuthorityParityTest {
 
     @Test
     fun rawTokenUnderCompositeParameterShadowKeepsListIndexesGenerated() {
-        val source = shadowedIndexSource("java.util.List<java.lang.Long>")
+        val source = shadowedIndexSource(LONG_LIST_TYPE)
         val contract = MyBatisInvocationContractFactory.build(source)
         val ids = contract.requirements.single()
         assertFalse(ids.usesRawInterpolation)
