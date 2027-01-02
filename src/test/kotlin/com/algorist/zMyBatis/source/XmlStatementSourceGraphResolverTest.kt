@@ -651,6 +651,105 @@ class XmlStatementSourceGraphResolverTest {
         effectiveDatabaseId = databaseId,
     )
 
+    private val propOpen = String(charArrayOf('$', '{'))
+
+    @Test
+    fun mapperLocalNestedIncludeSelectedByPropertyResolvesReachableGraph() {
+        val ns = "a.Mapper"
+        val findStmt = "find"
+        val root = document(
+            "prop-root.xml",
+            """
+                <mapper namespace="$ns">
+                  <sql id="leafA">42</sql>
+                  <sql id="leafB">99</sql>
+                  <sql id="pick"><include refid="${propOpen}target}"/></sql>
+                  <select id="$findStmt">
+                    <include refid="pick"><property name="target" value="leafA"/></include>
+                    <include refid="pick"><property name="target" value="leafB"/></include>
+                  </select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val graph = resolved(resolve(root, rootId(root, ns, findStmt)))
+        assertEquals(listOf("vfs:prop-root.xml"), graph.sourceSnapshots.map { it.fileId.value })
+        assertTrue(graph.dependencies.size >= 2)
+    }
+
+    @Test
+    fun crossFilePropertySelectedIncludePreservesRootAndQualifiedNamespaces() {
+        val ns = "a.Mapper"
+        val findStmt = "find"
+        val rootFile = "prop-ns-root.xml"
+        val sharedFile = "prop-ns-shared.xml"
+        val shared = document(
+            sharedFile,
+            """
+                <mapper namespace="shared.Mapper">
+                  <sql id="target">99</sql>
+                  <sql id="entry"><include refid="${propOpen}next}"/></sql>
+                </mapper>
+            """.trimIndent(),
+        )
+        val unused = document(
+            "prop-ns-unused.xml",
+            """
+                <mapper namespace="unused.Mapper">
+                  <sql id="broken"><include refid="missing"><invalidChild/></include></sql>
+                </mapper>
+            """.trimIndent(),
+        )
+        val root = document(
+            rootFile,
+            """
+                <mapper namespace="$ns">
+                  <sql id="target">42</sql>
+                  <select id="$findStmt">
+                    <include refid="shared.Mapper.entry"><property name="next" value="target"/></include>
+                    <include refid="shared.Mapper.entry"><property name="next" value="shared.Mapper.target"/></include>
+                  </select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val graph = resolved(resolve(rootId(root, ns, findStmt), root, shared, unused))
+        assertEquals(listOf("vfs:$rootFile", "vfs:$sharedFile"), graph.sourceSnapshots.map { it.fileId.value })
+    }
+
+    @Test
+    fun unresolvedAndCyclicPropertySelectedIncludesFailClosed() {
+        val ns = "a.Mapper"
+        val findStmt = "find"
+        val unresolvedDoc = document(
+            "prop-unresolved.xml",
+            """
+                <mapper namespace="$ns">
+                  <sql id="pick"><include refid="${propOpen}missing}"/></sql>
+                  <select id="$findStmt"><include refid="pick"/></select>
+                </mapper>
+            """.trimIndent(),
+        )
+        assertTrue(
+            failed(resolve(unresolvedDoc, rootId(unresolvedDoc, ns, findStmt)))
+                is XmlStatementSourceGraphFailure.UnsupportedReference,
+        )
+
+        val cyclicDoc = document(
+            "prop-cyclic.xml",
+            """
+                <mapper namespace="$ns">
+                  <sql id="loop"><include refid="${propOpen}target}"/></sql>
+                  <select id="$findStmt">
+                    <include refid="loop"><property name="target" value="loop"/></include>
+                  </select>
+                </mapper>
+            """.trimIndent(),
+        )
+        assertTrue(
+            failed(resolve(cyclicDoc, rootId(cyclicDoc, ns, findStmt)))
+                is XmlStatementSourceGraphFailure.DependencyCycle,
+        )
+    }
+
     private fun resolved(result: XmlStatementSourceGraphResult) =
         (result as XmlStatementSourceGraphResult.Resolved).graph
 

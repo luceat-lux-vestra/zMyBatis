@@ -834,16 +834,6 @@ class XmlMapperForeachPreparationTest {
                     assertTrue(thrown is java.lang.reflect.InvocationTargetException)
                     assertSame(failure, (thrown as java.lang.reflect.InvocationTargetException).targetException)
                 }
-
-                // Keep legacy compatibility facade verified until PR 3 removes it.
-                val legacyResult = runCatching {
-                    IsolatedDynamicMyBatisPreparation.snapshotMappings(loader, configuration, boundSql, values, mappings, emptyMap())
-                }
-                if (failure is Exception && failure !is CancellationException) {
-                    assertTrue(legacyResult.getOrThrow().single().runtimeValue is MyBatisRuntimeValueSnapshot.Failed)
-                } else {
-                    assertSame(failure, legacyResult.exceptionOrNull())
-                }
             }
         }
     }

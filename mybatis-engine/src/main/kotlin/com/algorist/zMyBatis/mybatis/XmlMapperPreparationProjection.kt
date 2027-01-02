@@ -257,7 +257,7 @@ internal object XmlMapperPreparationProjection {
                     val include = edge.include.payload
                     val declarations = includePropertyDeclarations(include)
                         ?: return FragmentsOutcome.Failed(PreparationFailure(PreparationFailureKind.MYBATIS_PARSE, PARSE_FAILURE))
-                    include to IncludeTarget(edge.target.payload.element, declarations)
+                    IncludeEdgeKey(include, edge.inheritedProperties) to IncludeTarget(edge.target.payload.element, declarations)
                 }
                 if (targets.isNotEmpty() && !IncludeExpansionBudget(targets).accepts(projectedRoot)) {
                     return FragmentsOutcome.Failed(
@@ -271,33 +271,45 @@ internal object XmlMapperPreparationProjection {
         }
     }
 
+    private data class IncludeEdgeKey(val include: Element, val inheritedProperties: Map<String, String>)
+
     private data class IncludeTarget(val fragment: Element, val declarations: Map<String, String>)
 
     // The resolver visits a shared fragment once, but MyBatis clones it at every use.
     // Walk the selected edges per occurrence before either caller discovery or mapper
     // parsing. Measure each replacement before building the next property scope.
-    private class IncludeExpansionBudget(private val targets: Map<Element, IncludeTarget>) {
+    private class IncludeExpansionBudget(private val targets: Map<IncludeEdgeKey, IncludeTarget>) {
         private var remainingNodes = DynamicOgnlSafetyAdmission.MAX_DYNAMIC_NODES
         private var sourceChars = DynamicOgnlSafetyAdmission.MAX_XML_LENGTH.toLong()
         private var expandedChars = sourceChars
 
-        fun accepts(root: Element): Boolean = visit(root, Properties(), 0)
+        fun accepts(root: Element): Boolean = visit(root, Properties(), emptyMap(), 0)
 
-        private fun visit(node: Node, variables: Properties, depth: Int): Boolean {
+        private fun visit(
+            node: Node,
+            variables: Properties,
+            propertyMap: Map<String, String>,
+            depth: Int,
+        ): Boolean {
             if (depth > DynamicOgnlSafetyAdmission.MAX_DYNAMIC_DEPTH || --remainingNodes < 0) return false
             if (!charge(node, variables)) return false
             val children = node.childNodes
             for (index in 0 until children.length) {
-                if (!visit(children.item(index), variables, depth + 1)) return false
+                if (!visit(children.item(index), variables, propertyMap, depth + 1)) return false
             }
             if (node !is Element || node.tagName != "include") return true
-            val target = targets[node] ?: return false
+            val target = targets[IncludeEdgeKey(node, propertyMap)] ?: return false
             // All property values have passed the length check above. Only now
             // may we allocate them, using the same scope as caller discovery.
             if (target.declarations.isNotEmpty()) remainingNodes -= variables.size
             if (remainingNodes < 0) return false
-            return visit(target.fragment, mergeIncludeProperties(target.declarations, variables), depth + 1)
+            val childVariables = mergeIncludeProperties(target.declarations, variables)
+            val childMap = if (target.declarations.isEmpty()) propertyMap else toStringMap(childVariables)
+            return visit(target.fragment, childVariables, childMap, depth + 1)
         }
+
+        private fun toStringMap(properties: Properties): Map<String, String> =
+            properties.stringPropertyNames().associateWith { properties.getProperty(it) }
 
         private fun charge(node: Node, variables: Properties): Boolean {
             if (!chargeValue(node, variables)) return false
@@ -347,11 +359,14 @@ internal object XmlMapperPreparationProjection {
         ownerNamespace: String,
     ): List<XmlIncludeGraphResolver.IncludeRef<Element>> =
         descendantIncludes(parent).map { include ->
+            val declarations = includePropertyDeclarations(include)
             XmlIncludeGraphResolver.IncludeRef(
                 refid = include.getAttribute("refid"),
                 ownerFileId = ownerFileId,
                 ownerNamespace = ownerNamespace,
                 payload = include,
+                properties = declarations.orEmpty(),
+                hasInvalidProperties = declarations == null,
             )
         }.toList()
 
@@ -390,6 +405,8 @@ internal object XmlMapperPreparationProjection {
     ): PreparationFailure = when (failure) {
         is XmlIncludeGraphResolver.ResolutionFailure.UnsupportedReference ->
             PreparationFailure(PreparationFailureKind.UNSUPPORTED_SEMANTIC, UNSUPPORTED_REFERENCE)
+        is XmlIncludeGraphResolver.ResolutionFailure.InvalidIncludeProperties ->
+            PreparationFailure(PreparationFailureKind.MYBATIS_PARSE, PARSE_FAILURE)
         is XmlIncludeGraphResolver.ResolutionFailure.MissingFragment,
         is XmlIncludeGraphResolver.ResolutionFailure.AmbiguousFragment,
         -> PreparationFailure(PreparationFailureKind.MYBATIS_PARSE, ROOT_STATEMENT_MISSING)

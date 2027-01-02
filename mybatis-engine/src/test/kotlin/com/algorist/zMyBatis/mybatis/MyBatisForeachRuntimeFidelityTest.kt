@@ -79,15 +79,15 @@ class MyBatisForeachRuntimeFidelityTest {
               <foreach collection="ids" item="item" separator=",">#{item}</foreach>
             </script>
         """.trimIndent()
-        val isolated = IsolatedDynamicMyBatisPreparation.prepare(
+        val isolated = IsolatedMyBatisSandbox.prepareScript(
             script = script,
-            parameterType = MyBatisParameterType.Single(List::class.java),
-            parameterValues = mapOf("ids" to listOf(17L)),
-            admittedForeachLocals = mapOf("item" to InternalBindingKind.FOREACH_ITEM),
+            parameterType = MyBatisParameterType.Multi,
+            parameterObject = linkedMapOf("ids" to listOf(17L)),
+            foreachLocals = mapOf("item" to InternalBindingKind.FOREACH_ITEM),
         )
 
-        assertTrue(isolated is IsolatedDynamicMyBatisPreparation.Result.Ready)
-        isolated as IsolatedDynamicMyBatisPreparation.Result.Ready
+        assertTrue(isolated is IsolatedMyBatisSandbox.Result.Ready)
+        isolated as IsolatedMyBatisSandbox.Result.Ready
         val mapping = isolated.boundSql.mappings.single()
         val foreachLocal = requireNotNull(mapping.foreachLocal)
 
