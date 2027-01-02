@@ -57,7 +57,7 @@ internal object SqlSemanticTypeResolver {
     private const val JDBC_DOUBLE = "DOUBLE"
     private const val JDBC_BOOLEAN = "BOOLEAN"
     private const val JDBC_BIT = "BIT"
-    private const val JDBC_VARCHAR = "VARCHAR"
+    const val JDBC_VARCHAR = "VARCHAR"
     const val JDBC_CHAR = "CHAR"
     const val JDBC_NVARCHAR = "NVARCHAR"
     const val JDBC_NCHAR = "NCHAR"

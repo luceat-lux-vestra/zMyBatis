@@ -367,8 +367,9 @@ and unverified driver or server versions block these declarations. Non-null lega
 java.sql.Time and java.sql.Timestamp remain unsupported.
 
 MySQL NStringTypeHandler bindings require Connector/J 8 or 9 with a plain single-host URL,
-no useConfigs/propertiesTransform, and an explicit UTF-8 characterEncoding (utf-8/utf8)
-everywhere it appears; otherwise national text fails closed to avoid dropping _utf8 semantics.
+no useConfigs/propertiesTransform, an explicit UTF-8 characterEncoding (utf-8/utf8)
+everywhere it appears, and no non-utf8mb4 connectionCollation; otherwise national text
+fails closed to avoid dropping _utf8 semantics.
 
 Fractional MySQL TIME and DATETIME values require a MySQL datasource with Connector/J 8
 or 9, server version 5.6.4 or newer and verified fractional-second settings. A plain
@@ -408,7 +409,8 @@ Above those limits use nvarchar(max) and varbinary(max) respectively.
 Oracle JDBC setNull uses NUMBER for standard REAL, FLOAT and DOUBLE.
 Oracle refuses effective JDBC OTHER nulls because driver acceptance is unproven.
 Explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver defaults.
-Other string nulls fail closed without connection evidence. For non-null text, only the stock
+VARCHAR and CHAR nulls also use nvarchar(4000) when sendStringParametersAsUnicode is
+verified true (including its default); other string nulls fail closed without connection evidence. For non-null text, only the stock
 `NStringTypeHandler` proves `setNString`. The ordinary string and character setters depend on
 connection settings even when the mapping includes a national JDBC type hint.
 MySQL Connector/J 9.4 serializes

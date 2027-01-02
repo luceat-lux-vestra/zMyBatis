@@ -263,9 +263,12 @@ private fun mysqlBindingModes(
     val settings = verifiedMysqlSettings(driverClass, driverVersion, serverVersion, url, properties)
         ?: return JdbcBindingModes()
     val encodings = settings.filter { it.first.equals("characterEncoding", ignoreCase = true) }
+    val collations = settings.filter { it.first.equals("connectionCollation", ignoreCase = true) }
     return JdbcBindingModes(
         mysqlFractionalSeconds = settings.all { (key, value) -> mysqlFractionalSettingSupported(key, value) },
-        mysqlUtf8 = encodings.isNotEmpty() && encodings.all { isUtf8Encoding(it.second) },
+        mysqlUtf8 = encodings.isNotEmpty() &&
+            encodings.all { isUtf8Encoding(it.second) } &&
+            collations.all { it.second.startsWith("utf8mb4_", ignoreCase = true) },
     )
 }
 

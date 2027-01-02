@@ -1870,6 +1870,7 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun mssqlNullTypesRequireKnownStringEncoding() {
         val national = setOf("NVARCHAR", "NCHAR")
+        val unicodeMode = JdbcBindingModes(mssqlSendStringParametersAsUnicode = true)
         for (jdbc in national + listOf(JDBC_VARCHAR, "CHAR", "LONGVARCHAR")) {
             val expected = if (jdbc in national) {
                 SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS nvarchar(4000))")
@@ -1879,6 +1880,13 @@ class PreparedPlanSqlMaterializerTest {
             val effective = binding(0, InputValue.NullValue, JAVA_OBJECT, null, HANDLER_OBJECT, jdbc)
             assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, typedNull(0, jdbc)))
             assertEquals(expected, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, effective))
+            val unicodeExpected = if (jdbc == "LONGVARCHAR") {
+                SqlDialectLiteralRenderer.RenderResult.ValueUnsupported
+            } else {
+                SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS nvarchar(4000))")
+            }
+            assertEquals(unicodeExpected, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, typedNull(0, jdbc), bindingModes = unicodeMode))
+            assertEquals(unicodeExpected, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, effective, bindingModes = unicodeMode))
         }
     }
 

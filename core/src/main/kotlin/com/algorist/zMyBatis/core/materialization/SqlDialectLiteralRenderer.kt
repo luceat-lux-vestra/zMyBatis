@@ -120,7 +120,7 @@ internal object SqlDialectLiteralRenderer {
         if (!supportsDeclaration(dialect, semanticType, binding, jdbcType, bindingModes)) {
             return RenderResult.ValueUnsupported
         }
-        if (binding.value == InputValue.NullValue) return renderNull(dialect, semanticType, jdbcType)
+        if (binding.value == InputValue.NullValue) return renderNull(dialect, semanticType, jdbcType, bindingModes)
 
         if (!supportsNonNullSetter(dialect, semanticType, binding, bindingModes)) return RenderResult.ValueUnsupported
         return renderNonNull(dialect, semanticType, binding, bindingModes, mysqlBareInteger)
@@ -341,6 +341,7 @@ internal object SqlDialectLiteralRenderer {
         dialect: SqlDialect,
         semanticType: SqlLiteralSemanticType,
         jdbcType: String?,
+        bindingModes: JdbcBindingModes,
     ): RenderResult {
         // Microsoft JDBC maps unsupported setNull types to BINARY. Never
         // substitute the caller's Java type or an untyped SQL NULL for OTHER.
@@ -361,12 +362,16 @@ internal object SqlDialectLiteralRenderer {
                 else -> castNull(POSTGRES_NULL_TYPES[semanticType])
             }
             SqlDialect.ORACLE -> castNull(ORACLE_NULL_TYPES[semanticType])
-            SqlDialect.MSSQL -> renderMssqlNull(semanticType, jdbcType)
+            SqlDialect.MSSQL -> renderMssqlNull(semanticType, jdbcType, bindingModes)
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
     }
 
-    private fun renderMssqlNull(semanticType: SqlLiteralSemanticType, jdbcType: String?): RenderResult = when {
+    private fun renderMssqlNull(
+        semanticType: SqlLiteralSemanticType,
+        jdbcType: String?,
+        bindingModes: JdbcBindingModes,
+    ): RenderResult = when {
         semanticType == SqlLiteralSemanticType.BINARY -> renderMssqlBinaryNull(jdbcType)
         // setNull does not use setByte. A Java Byte alone cannot establish a tinyint declaration.
         semanticType == SqlLiteralSemanticType.BYTE ->
@@ -380,13 +385,15 @@ internal object SqlDialectLiteralRenderer {
             castNull(SQL_MSSQL_DECIMAL)
         semanticType == SqlLiteralSemanticType.BIG_INTEGER || semanticType == SqlLiteralSemanticType.BIG_DECIMAL ->
             RenderResult.ValueUnsupported
-        semanticType == SqlLiteralSemanticType.STRING -> renderMssqlStringNull(jdbcType)
+        semanticType == SqlLiteralSemanticType.STRING -> renderMssqlStringNull(jdbcType, bindingModes)
         else -> castNull(MSSQL_NULL_TYPES[semanticType])
     }
 
     // The connection's sendStringParametersAsUnicode flag also affects setNull.
-    private fun renderMssqlStringNull(jdbcType: String?): RenderResult = when (jdbcType) {
+    private fun renderMssqlStringNull(jdbcType: String?, modes: JdbcBindingModes): RenderResult = when (jdbcType) {
         SqlSemanticTypeResolver.JDBC_NVARCHAR, SqlSemanticTypeResolver.JDBC_NCHAR -> castNull(SQL_NVARCHAR)
+        SqlSemanticTypeResolver.JDBC_VARCHAR, SqlSemanticTypeResolver.JDBC_CHAR ->
+            if (modes.mssqlSendStringParametersAsUnicode) castNull(SQL_NVARCHAR) else RenderResult.ValueUnsupported
         else -> RenderResult.ValueUnsupported
     }
 
