@@ -9,7 +9,7 @@ import org.junit.Test
 class MyBatisForeachCapturedIdentityAdversarialTest {
     @Test
     fun capturedPropertyOutsideAdmittedLocalSetIsNeverClaimed() {
-        val result = IsolatedDynamicMyBatisPreparation.prepare(
+        val result = IsolatedMyBatisSandbox.prepareScript(
             script = """
                 <script>
                   select
@@ -17,14 +17,14 @@ class MyBatisForeachCapturedIdentityAdversarialTest {
                 </script>
             """.trimIndent(),
             parameterType = MyBatisParameterType.Multi,
-            parameterValues = mapOf("ids" to listOf(41L)),
-            admittedForeachLocals = mapOf(
+            parameterObject = linkedMapOf("ids" to listOf(41L)),
+            foreachLocals = mapOf(
                 "differentLocal" to InternalBindingKind.FOREACH_ITEM,
             ),
         )
 
-        assertTrue(result is IsolatedDynamicMyBatisPreparation.Result.Ready)
-        result as IsolatedDynamicMyBatisPreparation.Result.Ready
+        assertTrue(result is IsolatedMyBatisSandbox.Result.Ready)
+        result as IsolatedMyBatisSandbox.Result.Ready
         val mapping = result.boundSql.mappings.single()
 
         assertEquals("item", mapping.property)

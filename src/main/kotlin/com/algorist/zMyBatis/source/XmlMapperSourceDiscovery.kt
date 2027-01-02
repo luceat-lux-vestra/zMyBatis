@@ -60,6 +60,8 @@ data class XmlMapperIncludeReference(
     val refid: String,
     val owner: XmlMapperDeclarationRef,
     val sourceRange: SourceRange,
+    val properties: Map<String, String> = emptyMap(),
+    val hasInvalidProperties: Boolean = false,
 )
 
 enum class XmlUnsupportedSemanticsKind {
@@ -148,6 +150,7 @@ object XmlMapperSourceDiscovery {
         var rootSeen = false
         var currentOwner: XmlMapperDeclarationRef? = null
         var currentOwnerDepth = -1
+        var activeInclude: PendingInclude? = null
         var startTagIndex = 0
 
         while (reader.hasNext()) {
@@ -219,6 +222,19 @@ object XmlMapperSourceDiscovery {
                         continue
                     }
 
+                    val pending = activeInclude
+                    if (pending != null) {
+                        if (depth == pending.depth + 1 && localName == "property" && isUnqualifiedElement(reader)) {
+                            val name = reader.getAttributeValue(null, "name")
+                            val value = reader.getAttributeValue(null, "value")
+                            if (name == null || value == null || pending.properties.put(name, value) != null) {
+                                pending.hasInvalidProperties = true
+                            }
+                        } else {
+                            pending.hasInvalidProperties = true
+                        }
+                    }
+
                     if (localName == "include") {
                         if (!isUnqualifiedElement(reader)) {
                             return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
@@ -229,11 +245,23 @@ object XmlMapperSourceDiscovery {
                         if (refid == null || refid.isBlank()) {
                             return failed(XmlMapperDiscoveryFailure.INVALID_INCLUDE)
                         }
-                        includes += XmlMapperIncludeReference(refid, owner, sourceRange)
+                        if (activeInclude == null) {
+                            activeInclude = PendingInclude(refid, owner, sourceRange, depth)
+                        }
                     }
                 }
 
                 XMLStreamConstants.END_ELEMENT -> {
+                    activeInclude?.takeIf { depth == it.depth }?.let { pending ->
+                        includes += XmlMapperIncludeReference(
+                            refid = pending.refid,
+                            owner = pending.owner,
+                            sourceRange = pending.sourceRange,
+                            properties = pending.properties.toMap(),
+                            hasInvalidProperties = pending.hasInvalidProperties,
+                        )
+                        activeInclude = null
+                    }
                     if (currentOwner != null && depth == currentOwnerDepth) {
                         currentOwner = null
                         currentOwnerDepth = -1
@@ -286,6 +314,15 @@ object XmlMapperSourceDiscovery {
             )
         }
     }
+
+    private class PendingInclude(
+        val refid: String,
+        val owner: XmlMapperDeclarationRef,
+        val sourceRange: SourceRange,
+        val depth: Int,
+        val properties: MutableMap<String, String> = LinkedHashMap(),
+        var hasInvalidProperties: Boolean = false,
+    )
 
     private fun statementKind(localName: String): StatementKind? =
         when (localName) {

@@ -11,6 +11,8 @@ package com.algorist.zMyBatis.core.source
 object XmlIncludeGraphResolver {
     const val MAX_FRAGMENT_VISITS: Int = 16_384
     const val MAX_EDGE_VISITS: Int = 65_536
+    const val MAX_PROPERTY_WORK: Int = 65_536
+    const val MAX_EXPANDED_VALUE_LENGTH: Int = 65_536
 
     data class FragmentIdentity(
         val sourceFileId: SourceFileId,
@@ -37,15 +39,22 @@ object XmlIncludeGraphResolver {
         val ownerFileId: SourceFileId,
         val ownerNamespace: String,
         val payload: R,
+        val properties: Map<String, String> = emptyMap(),
+        val hasInvalidProperties: Boolean = false,
     )
 
     data class ResolvedEdge<F, R>(
         val include: IncludeRef<R>,
         val target: FragmentNode<F>,
+        val inheritedProperties: Map<String, String> = emptyMap(),
     )
 
     sealed interface ResolutionFailure<out F, out R, out E> {
         data class UnsupportedReference<R>(
+            val include: IncludeRef<R>,
+        ) : ResolutionFailure<Nothing, R, Nothing>
+
+        data class InvalidIncludeProperties<R>(
             val include: IncludeRef<R>,
         ) : ResolutionFailure<Nothing, R, Nothing>
 
@@ -121,25 +130,29 @@ object XmlIncludeGraphResolver {
         private val maxFragmentVisits: Int,
         private val maxEdgeVisits: Int,
     ) {
-        private val states = LinkedHashMap<FragmentIdentity, VisitState>()
+        private val states = LinkedHashMap<VisitKey, VisitState>()
+        private val seenFragmentIds = LinkedHashSet<FragmentIdentity>()
         private val visitedOrder = mutableListOf<FragmentNode<F>>()
         private val resolvedEdges = mutableListOf<ResolvedEdge<F, R>>()
         private var fragmentVisits = 0
         private var edgeVisits = 0
+        private var propertyWork = 0
 
         fun run(rootIncludes: List<IncludeRef<R>>): ResolutionResult<F, R, E> {
+            val rootProperties = emptyMap<String, String>()
             for (include in rootIncludes) {
                 if (++edgeVisits > maxEdgeVisits) {
                     return ResolutionResult.Failed(
                         ResolutionFailure.BudgetExceeded("xml-include-edge-visit-budget-exceeded"),
                     )
                 }
-                when (val resolved = resolveTarget(include)) {
-                    is TargetResult.Failed -> return ResolutionResult.Failed(resolved.failure)
-                    is TargetResult.Resolved -> {
-                        val target = resolved.node
-                        resolvedEdges += ResolvedEdge(include, target)
-                        traverseFrom(target)?.let { return ResolutionResult.Failed(it) }
+                when (val resolved = resolveEdge(include, rootProperties)) {
+                    is EdgeResult.Failed -> return ResolutionResult.Failed(resolved.failure)
+                    is EdgeResult.Resolved -> {
+                        resolvedEdges += ResolvedEdge(include, resolved.target, rootProperties)
+                        traverseFrom(resolved.target, resolved.childProperties)?.let {
+                            return ResolutionResult.Failed(it)
+                        }
                     }
                 }
             }
@@ -149,12 +162,65 @@ object XmlIncludeGraphResolver {
             )
         }
 
-        private fun resolveTarget(include: IncludeRef<R>): TargetResult<F, R> {
-            val rawRefid = include.refid
-            if (rawRefid.isBlank() || containsPropertyPlaceholder(rawRefid)) {
-                return TargetResult.Failed(ResolutionFailure.UnsupportedReference(include))
+        private fun resolveEdge(
+            include: IncludeRef<R>,
+            inheritedProperties: Map<String, String>,
+        ): EdgeResult<F, R, E> {
+            if (include.hasInvalidProperties) {
+                return EdgeResult.Failed(ResolutionFailure.InvalidIncludeProperties(include))
             }
-            val canonicalName = if ('.' in rawRefid) rawRefid else "${include.ownerNamespace}.$rawRefid"
+            val expandedRefid = if (inheritedProperties.isEmpty()) {
+                include.refid
+            } else {
+                XmlIncludePropertySubstitutor.substitute(
+                    include.refid,
+                    inheritedProperties,
+                    MAX_EXPANDED_VALUE_LENGTH,
+                ) ?: return EdgeResult.Failed(ResolutionFailure.BudgetExceeded(PROPERTY_BUDGET_EXCEEDED))
+            }
+            if (expandedRefid.isBlank() || containsPropertyPlaceholder(expandedRefid)) {
+                return EdgeResult.Failed(ResolutionFailure.UnsupportedReference(include))
+            }
+            val canonicalName = if ('.' in expandedRefid) {
+                expandedRefid
+            } else {
+                "${include.ownerNamespace}.$expandedRefid"
+            }
+            val target = when (val selection = selectFragment(include, canonicalName)) {
+                is TargetResult.Failed -> return EdgeResult.Failed(selection.failure)
+                is TargetResult.Resolved -> selection.node
+            }
+            val childProperties = mergeProperties(include, inheritedProperties)
+                ?: return EdgeResult.Failed(ResolutionFailure.BudgetExceeded(PROPERTY_BUDGET_EXCEEDED))
+            return EdgeResult.Resolved(target, childProperties)
+        }
+
+        private fun mergeProperties(
+            include: IncludeRef<R>,
+            inheritedProperties: Map<String, String>,
+        ): Map<String, String>? {
+            if (include.properties.isEmpty()) return inheritedProperties
+            if (!chargePropertyWork(inheritedProperties.size + include.properties.size)) return null
+            val merged = XmlIncludePropertySubstitutor.merge(
+                include.properties,
+                inheritedProperties,
+                MAX_EXPANDED_VALUE_LENGTH,
+            ) ?: return null
+            val addedChars = include.properties.keys.sumOf { key -> merged[key]?.length ?: 0 }
+            return if (chargePropertyWork(addedChars)) merged else null
+        }
+
+        private fun chargePropertyWork(cost: Int): Boolean {
+            val next = propertyWork.toLong() + cost.toLong()
+            if (next > MAX_PROPERTY_WORK) return false
+            propertyWork = next.toInt()
+            return true
+        }
+
+        private fun selectFragment(
+            include: IncludeRef<R>,
+            canonicalName: String,
+        ): TargetResult<F, R> {
             val candidates = candidatesByCanonicalName[canonicalName].orEmpty()
             return when (
                 val selection = selectDatabaseIdVariant(
@@ -182,20 +248,24 @@ object XmlIncludeGraphResolver {
             }
         }
 
-        private fun traverseFrom(start: FragmentNode<F>): ResolutionFailure<F, R, E>? {
-            when (states[start.identity]) {
+        private fun traverseFrom(
+            start: FragmentNode<F>,
+            properties: Map<String, String>,
+        ): ResolutionFailure<F, R, E>? {
+            val startKey = VisitKey(start.identity, properties)
+            when (states[startKey]) {
                 VisitState.VISITED -> return null
                 VisitState.VISITING -> error("fragment cannot be VISITING without an active traversal frame")
                 null -> Unit
             }
 
             val frames = mutableListOf<Frame<F, R>>()
-            enterUnvisitedNode(start, frames)?.let { return it }
+            enterUnvisitedNode(start, startKey, frames)?.let { return it }
 
             while (frames.isNotEmpty()) {
                 val frame = frames.last()
                 if (frame.nextIndex >= frame.includes.size) {
-                    states[frame.node.identity] = VisitState.VISITED
+                    states[frame.key] = VisitState.VISITED
                     frames.removeAt(frames.lastIndex)
                 } else {
                     processNextInclude(frame, frames)?.let { return it }
@@ -212,48 +282,59 @@ object XmlIncludeGraphResolver {
                 return ResolutionFailure.BudgetExceeded("xml-include-edge-visit-budget-exceeded")
             }
             val include = frame.includes[frame.nextIndex++]
-            return when (val resolved = resolveTarget(include)) {
-                is TargetResult.Failed -> resolved.failure
-                is TargetResult.Resolved -> {
-                    resolvedEdges += ResolvedEdge(include, resolved.node)
-                    processTargetNode(resolved.node, frames)
+            return when (val resolved = resolveEdge(include, frame.key.properties)) {
+                is EdgeResult.Failed -> resolved.failure
+                is EdgeResult.Resolved -> {
+                    resolvedEdges += ResolvedEdge(include, resolved.target, frame.key.properties)
+                    processTargetNode(resolved.target, resolved.childProperties, frames)
                 }
             }
         }
 
         private fun processTargetNode(
             target: FragmentNode<F>,
+            properties: Map<String, String>,
             frames: MutableList<Frame<F, R>>,
-        ): ResolutionFailure<F, R, E>? = when (states[target.identity]) {
-            VisitState.VISITED -> null
-            VisitState.VISITING -> buildCycleFailure(target, frames)
-            null -> enterUnvisitedNode(target, frames)
+        ): ResolutionFailure<F, R, E>? {
+            val targetKey = VisitKey(target.identity, properties)
+            return when (states[targetKey]) {
+                VisitState.VISITED -> null
+                VisitState.VISITING -> buildCycleFailure(target, targetKey, frames)
+                null -> enterUnvisitedNode(target, targetKey, frames)
+            }
         }
 
         private fun buildCycleFailure(
             target: FragmentNode<F>,
+            targetKey: VisitKey,
             frames: List<Frame<F, R>>,
         ): ResolutionFailure<F, R, E> {
-            val activeNodes = frames.map { it.node }
-            val cycleStart = activeNodes.indexOfFirst { it.identity == target.identity }
+            val cycleStart = frames.indexOfFirst { it.key == targetKey }
             check(cycleStart >= 0) { "VISITING fragment must have an active traversal frame" }
-            return ResolutionFailure.DependencyCycle(activeNodes.subList(cycleStart, activeNodes.size) + target)
+            return ResolutionFailure.DependencyCycle(
+                frames.subList(cycleStart, frames.size).map { it.node } + target,
+            )
         }
 
         private fun enterUnvisitedNode(
             node: FragmentNode<F>,
+            key: VisitKey,
             frames: MutableList<Frame<F, R>>,
         ): ResolutionFailure<F, R, E>? {
             beforeEnterNode(node)?.let { return ResolutionFailure.NodeRejected(it) }
             if (++fragmentVisits > maxFragmentVisits) {
                 return ResolutionFailure.BudgetExceeded("xml-include-fragment-visit-budget-exceeded")
             }
-            states[node.identity] = VisitState.VISITING
-            visitedOrder += node
-            frames += Frame(node, includesOf(node))
+            states[key] = VisitState.VISITING
+            if (seenFragmentIds.add(node.identity)) {
+                visitedOrder += node
+            }
+            frames += Frame(node, key, includesOf(node))
             return null
         }
     }
+
+    private const val PROPERTY_BUDGET_EXCEEDED = "xml-include-expansion-budget-exceeded"
 
     fun containsPropertyPlaceholder(value: String): Boolean {
         var index = value.indexOf('$')
@@ -266,11 +347,28 @@ object XmlIncludeGraphResolver {
         return false
     }
 
+    private data class VisitKey(
+        val identity: FragmentIdentity,
+        val properties: Map<String, String>,
+    )
+
     private data class Frame<F, R>(
         val node: FragmentNode<F>,
+        val key: VisitKey,
         val includes: List<IncludeRef<R>>,
         var nextIndex: Int = 0,
     )
+
+    private sealed interface EdgeResult<out F, out R, out E> {
+        data class Resolved<F>(
+            val target: FragmentNode<F>,
+            val childProperties: Map<String, String>,
+        ) : EdgeResult<F, Nothing, Nothing>
+
+        data class Failed<F, R, E>(
+            val failure: ResolutionFailure<F, R, E>,
+        ) : EdgeResult<F, R, E>
+    }
 
     private sealed interface TargetResult<out F, out R> {
         data class Resolved<F>(val node: FragmentNode<F>) : TargetResult<F, Nothing>

@@ -346,6 +346,8 @@ object XmlStatementSourceGraphResolver {
                     ownerFileId = discovery.sourceFileId,
                     ownerNamespace = qualifyingNamespace,
                     payload = include,
+                    properties = include.properties,
+                    hasInvalidProperties = include.hasInvalidProperties,
                 )
             }
 
@@ -365,7 +367,7 @@ object XmlStatementSourceGraphResolver {
                 requiredFileId = edge.target.identity.sourceFileId,
                 referenceRange = edge.include.payload.sourceRange,
             )
-        }
+        }.distinct()
         val graph = StatementSourceGraph(
             rootStatement = CapturedStatement(
                 id = rootStatementId,
@@ -386,6 +388,12 @@ object XmlStatementSourceGraphResolver {
             >,
     ): XmlStatementSourceGraphFailure = when (failure) {
         is XmlIncludeGraphResolver.ResolutionFailure.UnsupportedReference ->
+            XmlStatementSourceGraphFailure.UnsupportedReference(
+                ownerFileId = failure.include.ownerFileId,
+                refid = failure.include.payload.refid,
+                referenceRange = failure.include.payload.sourceRange,
+            )
+        is XmlIncludeGraphResolver.ResolutionFailure.InvalidIncludeProperties ->
             XmlStatementSourceGraphFailure.UnsupportedReference(
                 ownerFileId = failure.include.ownerFileId,
                 refid = failure.include.payload.refid,

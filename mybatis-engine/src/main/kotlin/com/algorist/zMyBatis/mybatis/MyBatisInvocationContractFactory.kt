@@ -551,7 +551,7 @@ object MyBatisInvocationContractFactory {
             variables: Properties,
             rootNamespace: String,
             fragments: Map<String, FragmentRef>,
-            fragmentStack: MutableSet<String>,
+            fragmentStack: MutableSet<Pair<String, Map<String, String>>>,
             source: SourceEvidence,
             scan: ScanState,
         ) {
@@ -564,11 +564,13 @@ object MyBatisInvocationContractFactory {
                         val fragment = checkNotNull(fragments[canonicalRefid]) {
                             "projected include must resolve in root namespace"
                         }
-                        if (!fragmentStack.add(canonicalRefid)) return
-
                         // Ready projections validate every selected include before discovery.
                         val declarations = checkNotNull(includePropertyDeclarations(node))
                         val childVariables = mergeIncludeProperties(declarations, variables)
+                        val stackKey = canonicalRefid to childVariables.stringPropertyNames()
+                            .associateWith { childVariables.getProperty(it) }
+                        if (!fragmentStack.add(stackKey)) return
+
                         val fragmentSource = fragment.document.sourceEvidence()
                         fragment.element.childNodes.forEachNode { child ->
                             inspectNode(
@@ -581,7 +583,7 @@ object MyBatisInvocationContractFactory {
                                 scan,
                             )
                         }
-                        fragmentStack.remove(canonicalRefid)
+                        fragmentStack.remove(stackKey)
                         return
                     }
 

@@ -1,13 +1,25 @@
 package com.algorist.zMyBatis.core.preparation
 
 import com.algorist.zMyBatis.core.input.ExecutionInputOrigin
+import com.algorist.zMyBatis.core.input.ExpectedInputType
 import com.algorist.zMyBatis.core.input.InputAlias
+import com.algorist.zMyBatis.core.input.InputAliasKind
+import com.algorist.zMyBatis.core.input.InputContractProblem
+import com.algorist.zMyBatis.core.input.InputContractProblemKind
 import com.algorist.zMyBatis.core.input.InputEnvironment
 import com.algorist.zMyBatis.core.input.InputEnvironmentResult
+import com.algorist.zMyBatis.core.input.InputEvidence
+import com.algorist.zMyBatis.core.input.InputKind
+import com.algorist.zMyBatis.core.input.InputProvenance
+import com.algorist.zMyBatis.core.input.InputRequiredness
+import com.algorist.zMyBatis.core.input.InputRequirement
+import com.algorist.zMyBatis.core.input.InputRequirementId
+import com.algorist.zMyBatis.core.input.InputScalarType
+import com.algorist.zMyBatis.core.input.InputShape
 import com.algorist.zMyBatis.core.input.InputValue
-import com.algorist.zMyBatis.core.input.JavaAnnotationParameterContractFactory
 import com.algorist.zMyBatis.core.input.ParameterContract
 import com.algorist.zMyBatis.core.input.ProvidedInput
+import com.algorist.zMyBatis.core.input.SourceEvidence
 import com.algorist.zMyBatis.core.source.CapturedStatement
 import com.algorist.zMyBatis.core.source.JavaAnnotationStatementCapture
 import com.algorist.zMyBatis.core.source.JavaMethodParameterMetadata
@@ -32,7 +44,7 @@ class PreparationTest {
     @Test
     fun requestRejectsStatementIdentityDrift() {
         val original = capture(methodName = "find")
-        val contract = JavaAnnotationParameterContractFactory.build(original)
+        val contract = buildTestContract(original)
         val environment = environment(contract)
         val drifted = capture(methodName = "other")
 
@@ -50,7 +62,7 @@ class PreparationTest {
     @Test
     fun requestRejectsSourceRevisionDrift() {
         val original = capture(revision = "revision-1")
-        val contract = JavaAnnotationParameterContractFactory.build(original)
+        val contract = buildTestContract(original)
         val environment = environment(contract)
         val drifted = capture(revision = "revision-2")
 
@@ -68,7 +80,7 @@ class PreparationTest {
     @Test
     fun requestRejectsEnvironmentBuiltForDifferentContractShape() {
         val capture = capture()
-        val original = JavaAnnotationParameterContractFactory.build(capture)
+        val original = buildTestContract(capture)
         val environment = environment(original)
         val changedAliases = original.aliases.map { alias: InputAlias -> alias.copy(name = "renamed") }
         val changedContract = ParameterContract(
@@ -94,10 +106,10 @@ class PreparationTest {
     @Test
     fun blockedContractCannotBecomePreparationRequest() {
         val staticCapture = capture()
-        val staticContract = JavaAnnotationParameterContractFactory.build(staticCapture)
+        val staticContract = buildTestContract(staticCapture)
         val environment = environment(staticContract)
         val dynamicCapture = capture(sql = "<script>select #{id}</script>")
-        val blockedContract = JavaAnnotationParameterContractFactory.build(dynamicCapture)
+        val blockedContract = buildTestContract(dynamicCapture, blocked = true)
 
         val result = MyBatisPreparationRequest.create(
             PreparationSource.JavaAnnotation(dynamicCapture),
@@ -113,7 +125,7 @@ class PreparationTest {
     @Test
     fun requestRejectsDatabaseIdSelectionPreparationDrift() {
         val selected = capture(databaseId = MyBatisDatabaseId("PostgreSQL"))
-        val contract = JavaAnnotationParameterContractFactory.build(selected)
+        val contract = buildTestContract(selected)
         val environment = environment(contract)
 
         val result = MyBatisPreparationRequest.create(
@@ -132,7 +144,7 @@ class PreparationTest {
     @Test
     fun preparedExecutionCopiesMutableCollectionsAndAllowsIndependentRawAndBoundUsage() {
         val capture = capture()
-        val contract = JavaAnnotationParameterContractFactory.build(capture)
+        val contract = buildTestContract(capture)
         val requirement = contract.requirements.single()
         val revisions = linkedMapOf(SourceFileId("mapper.java") to SourceRevision("revision-1"))
         val metadata = PreparedBindingMetadata(
@@ -187,6 +199,45 @@ class PreparationTest {
         )
         assertEquals(requirement.id, mixedUsageExecution.orderedBindings.single().requirementId)
         assertEquals(requirement.id, mixedUsageExecution.rawInterpolations.single().requirementId)
+    }
+
+    private fun buildTestContract(
+        capture: JavaAnnotationStatementCapture,
+        blocked: Boolean = false,
+    ): ParameterContract {
+        val snapshot = capture.sourceGraph.sourceSnapshots.single()
+        val evidence = SourceEvidence(snapshot.fileId, snapshot.revision, capture.sourceGraph.rootStatement.sourceRange)
+        val param = capture.parameters.single()
+        val provenance = InputProvenance(
+            listOf(InputEvidence.MapperMethodParameter(param.index, param.sourceName, param.typeIdentity, evidence)),
+        )
+        val reqId = InputRequirementId("param:${param.index}")
+        val requirement = InputRequirement(
+            id = reqId,
+            kind = InputKind.BOUND,
+            expectedType = ExpectedInputType(InputShape.SCALAR, InputScalarType.INTEGER, param.typeIdentity),
+            requiredness = InputRequiredness.REQUIRED,
+            provenance = provenance,
+        )
+        val alias = InputAlias(
+            name = checkNotNull(param.myBatisParamAlias),
+            requirementId = reqId,
+            kind = InputAliasKind.EXPLICIT_PARAM,
+            provenance = provenance,
+        )
+        val problems = if (blocked) {
+            listOf(InputContractProblem(InputContractProblemKind.UNSUPPORTED, "dynamic-script-blocked", null, evidence.let { null }))
+        } else {
+            emptyList()
+        }
+        return ParameterContract(
+            statementId = capture.sourceGraph.rootStatement.id,
+            requirements = if (blocked) emptyList() else listOf(requirement),
+            aliases = if (blocked) emptyList() else listOf(alias),
+            internalBindings = emptyList(),
+            blockingProblems = problems,
+            sourceRevisions = mapOf(snapshot.fileId to snapshot.revision),
+        )
     }
 
     private fun environment(contract: ParameterContract): InputEnvironment {
