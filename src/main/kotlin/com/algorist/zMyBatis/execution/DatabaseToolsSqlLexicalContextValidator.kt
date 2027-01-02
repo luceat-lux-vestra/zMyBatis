@@ -474,6 +474,7 @@ internal class DatabaseToolsSqlLexicalContextValidator(
      * the literal terminates between modes. Fail closed on such tokens.
      */
     private fun hasAmbiguousMySqlBackslashQuote(sql: String, start: Int, end: Int): Boolean {
+        if (start >= end || sql[start] == '`') return false
         var quoteIndex = start
         while (quoteIndex < end && sql[quoteIndex] != '\'' && sql[quoteIndex] != '"') {
             quoteIndex++

@@ -309,14 +309,15 @@ public final class MyBatisSandboxAgent {
                 boundSql,
                 parameterObject,
                 mappings,
-                slotSession,
                 foreachLocalKinds
             );
         } catch (SandboxDtoMap.DtoPropertyUnprovenException failure) {
             return failure("DTO_PROPERTY_UNPROVEN", null);
         }
         for (int i = 0; i < snapshots.size(); i++) {
-            snapshots.get(i).put("constantNullBinding", slotSession.isConstantNullSlot(i));
+            Map<String, Object> snapshot = snapshots.get(i);
+            snapshot.put("constantNullBinding", slotSession.isConstantNullSlot(i));
+            applyTrackedForeachProvenance(snapshot, slotSession, foreachLocalKinds, i);
         }
         return ready(
             extracted.sql(),
@@ -328,14 +329,20 @@ public final class MyBatisSandboxAgent {
         );
     }
 
-    private static List<Map<String, Object>> snapshotMappings(
-            ClassLoader loader,
-            Configuration configuration,
-            BoundSql boundSql,
-            Object parameterObject,
-            List<ParameterMapping> mappings,
-            Map<String, String> foreachLocalKinds) {
-        return snapshotMappings(loader, configuration, boundSql, parameterObject, mappings, null, foreachLocalKinds);
+    private static void applyTrackedForeachProvenance(
+            Map<String, Object> snapshot,
+            SlotTrackingSession slotSession,
+            Map<String, String> foreachLocalKinds,
+            int slotIndex) {
+        if (!Boolean.TRUE.equals(snapshot.get("capturedValue"))) {
+            return;
+        }
+        String activeRoot = slotSession.foreachLocalRoot(slotIndex);
+        String activeKind = slotSession.foreachLocalKind(slotIndex);
+        boolean admitted = activeRoot != null && activeKind != null
+            && (foreachLocalKinds == null || foreachLocalKinds.isEmpty() || foreachLocalKinds.containsKey(activeRoot));
+        snapshot.put("foreachLocalRoot", admitted ? activeRoot : null);
+        snapshot.put("foreachLocalKind", admitted ? activeKind : null);
     }
 
     private static List<Map<String, Object>> snapshotMappings(
@@ -344,11 +351,9 @@ public final class MyBatisSandboxAgent {
             BoundSql boundSql,
             Object parameterObject,
             List<ParameterMapping> mappings,
-            SlotTrackingSession slotSession,
             Map<String, String> foreachLocalKinds) {
         List<Map<String, Object>> snapshots = new ArrayList<>(mappings.size());
-        for (int i = 0; i < mappings.size(); i++) {
-            ParameterMapping mapping = mappings.get(i);
+        for (ParameterMapping mapping : mappings) {
             if (mapping == null) {
                 throw new IllegalStateException("mybatis-null-parameter-mapping");
             }
@@ -359,9 +364,7 @@ public final class MyBatisSandboxAgent {
                     boundSql,
                     parameterObject,
                     mapping,
-                    slotSession,
-                    foreachLocalKinds,
-                    i
+                    foreachLocalKinds
                 )
             );
         }
@@ -374,9 +377,7 @@ public final class MyBatisSandboxAgent {
             BoundSql boundSql,
             Object parameterObject,
             ParameterMapping mapping,
-            SlotTrackingSession slotSession,
-            Map<String, String> foreachLocalKinds,
-            int slotIndex) {
+            Map<String, String> foreachLocalKinds) {
         String property = mapping.getProperty();
         boolean additional = property != null && boundSql.hasAdditionalParameter(property);
         boolean capturedValue = mapping.hasValue();
@@ -384,20 +385,11 @@ public final class MyBatisSandboxAgent {
         String foreachLocalRoot = null;
         String foreachLocalKind = null;
         if (capturedValue && property != null && foreachLocalKinds != null && !foreachLocalKinds.isEmpty()) {
-            if (slotSession != null) {
-                String activeRoot = slotSession.foreachLocalRoot(slotIndex);
-                String activeKind = slotSession.foreachLocalKind(slotIndex);
-                if (activeRoot != null && activeKind != null && activeKind.equals(foreachLocalKinds.get(activeRoot))) {
-                    foreachLocalRoot = activeRoot;
-                    foreachLocalKind = activeKind;
-                }
-            } else {
-                String root = new PropertyTokenizer(property).getName();
-                String kind = foreachLocalKinds.get(root);
-                if (kind != null) {
-                    foreachLocalRoot = root;
-                    foreachLocalKind = kind;
-                }
+            String root = new PropertyTokenizer(property).getName();
+            String kind = foreachLocalKinds.get(root);
+            if (kind != null) {
+                foreachLocalRoot = root;
+                foreachLocalKind = kind;
             }
         }
 

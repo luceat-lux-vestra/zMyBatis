@@ -118,6 +118,11 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
                 validator.validateBindMarkerOffsets(ambiguousSql, SqlDialect.MYSQL, listOf(ambiguousSql.indexOf('?'))),
             )
         }
+        val quotedIdentSql = "SELECT `a\\'b\\'c`, ? FROM t"
+        assertEquals(
+            SqlLexicalContextValidationResult.VALID,
+            validator.validateBindMarkerOffsets(quotedIdentSql, SqlDialect.MYSQL, listOf(quotedIdentSql.indexOf('?'))),
+        )
     }
 
     fun testOracleAlternativeQuotingAndComments() {

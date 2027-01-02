@@ -1006,10 +1006,12 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
             val compiler = checkNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
             assertEquals(0, compiler.run(null, null, null, "-d", outDir.toString(), srcFile.toString()))
             java.util.jar.JarOutputStream(jarFile.outputStream()).use { jar ->
-                Files.walk(outDir).filter { Files.isRegularFile(it) }.forEach { cls ->
-                    jar.putNextEntry(java.util.jar.JarEntry("fixture/${cls.fileName}"))
-                    jar.write(Files.readAllBytes(cls))
-                    jar.closeEntry()
+                Files.walk(outDir).use { paths ->
+                    paths.filter { Files.isRegularFile(it) }.forEach { cls ->
+                        jar.putNextEntry(java.util.jar.JarEntry("fixture/${cls.fileName}"))
+                        jar.write(Files.readAllBytes(cls))
+                        jar.closeEntry()
+                    }
                 }
             }
             VfsRootAccess.allowRootAccess(testRootDisposable, jarFile.absolutePath)

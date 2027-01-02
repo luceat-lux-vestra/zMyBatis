@@ -316,11 +316,11 @@ final class SlotTrackingSession {
             if (name != null && !name.isEmpty()) {
                 activeForeachLocals.add(name);
                 activeForeachLocals.add("");
-            }
-            // Stock OGNL has already evaluated this bind. Only its literal null proves
-            // independence from DTOs without evaluating an expression a second time.
-            if (name != null && !name.isEmpty() && "null".equals(expression.strip())) {
-                constantNullNames.add(name);
+                // Stock OGNL has already evaluated this bind. Only its literal null proves
+                // independence from DTOs without evaluating an expression a second time.
+                if ("null".equals(expression.strip())) {
+                    constantNullNames.add(name);
+                }
             }
         }
 

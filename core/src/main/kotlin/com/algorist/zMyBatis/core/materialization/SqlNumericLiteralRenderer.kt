@@ -6,6 +6,7 @@ import com.algorist.zMyBatis.core.materialization.SqlDialectLiteralRenderer.Rend
 import com.algorist.zMyBatis.core.preparation.PreparedBinding
 import java.math.BigDecimal
 import java.math.BigInteger
+import kotlin.math.pow
 
 internal object SqlNumericLiteralRenderer {
     val BYTE_MIN: BigInteger = BigInteger.valueOf(Byte.MIN_VALUE.toLong())
@@ -177,9 +178,7 @@ internal object SqlNumericLiteralRenderer {
         isNegative: Boolean,
         mysqlBareInteger: Boolean,
     ): RenderResult = when {
-        mysqlBareInteger -> if (
-            isNegative || (semanticType == SqlLiteralSemanticType.BIG_INTEGER && text.length > MYSQL_MAX_DECIMAL_PRECISION)
-        ) {
+        mysqlBareInteger -> if (isNegative || value.bitLength() > Long.SIZE_BITS) {
             RenderResult.ValueUnsupported
         } else {
             RenderResult.Ready(text)
@@ -362,7 +361,7 @@ internal object SqlNumericLiteralRenderer {
             // Xerial widens the JDBC float to SQLite REAL before binding.
             val doubleValue = value.toFloat().toDouble()
             val token = doubleValue.toString()
-            if (doubleValue != 0.0 && BigDecimal(token).scale() !in -SQLITE_EXACT_SCALE_LIMIT..SQLITE_EXACT_SCALE_LIMIT) {
+            if (doubleValue != 0.0 && !isSqliteExactFloatToken(doubleValue, token)) {
                 RenderResult.ValueUnsupported
             } else {
                 RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
@@ -385,6 +384,19 @@ internal object SqlNumericLiteralRenderer {
     }
 
     // Clinger's fast-path bounds prevent sqlite3AtoF 1-ULP drift on SQLite < 3.44.
+    private fun isSqliteExactFloatToken(expected: Double, token: String): Boolean {
+        val decimal = BigDecimal(token)
+        val scale = decimal.scale()
+        if (scale !in -SQLITE_EXACT_SCALE_LIMIT..SQLITE_EXACT_SCALE_LIMIT) return false
+        val significand = decimal.unscaledValue().toDouble()
+        val reconstructed = if (scale >= 0) {
+            significand / 10.0.pow(scale)
+        } else {
+            significand * 10.0.pow(-scale)
+        }
+        return reconstructed.toBits() == expected.toBits()
+    }
+
     private fun isSqliteExactDoubleToken(token: String): Boolean {
         val decimal = BigDecimal(token)
         return decimal.scale() in -SQLITE_EXACT_SCALE_LIMIT..SQLITE_EXACT_SCALE_LIMIT &&

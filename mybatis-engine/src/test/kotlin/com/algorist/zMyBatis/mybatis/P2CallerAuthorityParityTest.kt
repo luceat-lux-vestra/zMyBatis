@@ -696,6 +696,37 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun foreachResolvesConflictingItemAndIndexRolesPerSlot() {
+        val listType = "java.util.List<java.lang.Long>"
+        val idsName = "ids"
+        val namesList = "otherIds"
+        val source = xmlSource(
+            findSelect(
+                """SELECT <foreach collection="$idsName" item="i" separator=",">#{i}</foreach>, """ +
+                    """<foreach collection="$namesList" index="i" separator=",">#{i}</foreach>""",
+            ),
+            mapperParameters = listOf(
+                parameter(0, idsName, listType, idsName),
+                parameter(1, namesList, listType, namesList),
+            ),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val env = environment(
+            contract,
+            listOf(
+                contract.requirements[0].id to InputValue.ListValue(listOf(integer(11))),
+                contract.requirements[1].id to InputValue.ListValue(listOf(integer(22))),
+            ),
+        )
+        val prepared = xmlSuccess(request(source, contract, env))
+        assertEquals(2, prepared.orderedBindings.size)
+        val first = prepared.orderedBindings[0].origin as com.algorist.zMyBatis.core.preparation.PreparedBindingOrigin.MyBatisAdditional
+        val second = prepared.orderedBindings[1].origin as com.algorist.zMyBatis.core.preparation.PreparedBindingOrigin.MyBatisAdditional
+        assertEquals(com.algorist.zMyBatis.core.input.InternalBindingKind.FOREACH_ITEM, first.internalBinding.kind)
+        assertEquals(com.algorist.zMyBatis.core.input.InternalBindingKind.FOREACH_INDEX, second.internalBinding.kind)
+    }
+
+    @Test
     fun enumDtoPropertiesWithoutConstantMetadataStayUnsupported() {
         for (name in listOf("MONDAY", "BOGUS")) {
             val result = prepareDtoProperty(java.time.DayOfWeek::class.java.name, "\"$name\"") as PreparationResult.Failed

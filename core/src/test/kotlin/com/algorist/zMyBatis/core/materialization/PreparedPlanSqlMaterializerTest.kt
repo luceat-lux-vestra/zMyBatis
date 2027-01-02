@@ -660,6 +660,11 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialectLiteralRenderer.RenderResult.Ready("1.0"),
             SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, unitDouble),
         )
+        val tinyFloat = binding(0, InputValue.DecimalValue(BigDecimal("1E-30")), JAVA_FLOAT, null, HANDLER_FLOAT)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, tinyFloat),
+        )
     }
 
     @Test
@@ -713,6 +718,11 @@ class PreparedPlanSqlMaterializerTest {
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
             SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, negBig, mysqlBareInteger = true),
+        )
+        val hugeBig = binding(0, InputValue.IntegerValue(BigInteger.ONE.shiftLeft(64)), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, hugeBig, mysqlBareInteger = true),
         )
         val fractional = binding(0, InputValue.DecimalValue(BigDecimal("1.5")), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL)
         assertEquals(
