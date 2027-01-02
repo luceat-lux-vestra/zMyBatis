@@ -165,8 +165,10 @@ internal object SqlDialectLiteralRenderer {
         ) return false
 
         // SQL Server setTime and setTimestamp depend on sendTimeAsDatetime and datetimeParameterType.
+        // MySQL Connector/J setTimestamp converts via connectionTimeZone when preserveInstants=true.
         val restrictLegacySetters = when (dialect) {
             SqlDialect.MSSQL -> semanticType != SqlLiteralSemanticType.LOCAL_DATE
+            SqlDialect.MYSQL -> semanticType == SqlLiteralSemanticType.LOCAL_DATE_TIME
             SqlDialect.H2, SqlDialect.POSTGRESQL -> true
             else -> false
         }

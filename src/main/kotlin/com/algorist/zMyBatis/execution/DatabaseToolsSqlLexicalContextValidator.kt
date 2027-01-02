@@ -121,20 +121,56 @@ internal class DatabaseToolsSqlLexicalContextValidator(
         }
     }
 
+    /** Match MariaDB standard `OFFSET ? ROW(S)` and `FETCH FIRST|NEXT ? ROW(S)` bare-integer slots. */
+    private class MysqlFetchOffset {
+        val offsets = mutableSetOf<Int>()
+        private enum class State { OUTSIDE, AFTER_OFFSET, AFTER_FETCH, AFTER_FETCH_DIR, PENDING_MARKER }
+        private var state = State.OUTSIDE
+        private var pendingMarker: Int? = null
+
+        fun observe(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
+            if (token in SqlTokens.WS_OR_COMMENTS) return
+            when {
+                lexer.matchesSqlKeyword("OFFSET") -> reset(State.AFTER_OFFSET)
+                lexer.matchesSqlKeyword("FETCH") -> reset(State.AFTER_FETCH)
+                state == State.AFTER_FETCH &&
+                    (lexer.matchesSqlKeyword("FIRST") || lexer.matchesSqlKeyword("NEXT")) -> reset(State.AFTER_FETCH_DIR)
+                (state == State.AFTER_OFFSET || state == State.AFTER_FETCH_DIR) && isMarker -> {
+                    pendingMarker = lexer.tokenStart
+                    state = State.PENDING_MARKER
+                }
+                state == State.PENDING_MARKER &&
+                    (lexer.matchesSqlKeyword("ROW") || lexer.matchesSqlKeyword("ROWS")) -> {
+                    pendingMarker?.let(offsets::add)
+                    reset(State.OUTSIDE)
+                }
+                else -> reset(State.OUTSIDE)
+            }
+        }
+
+        private fun reset(next: State) {
+            pendingMarker = null
+            state = next
+        }
+    }
+
     /**
      * Collect MySQL bind markers proven to require bare integer literals (`LIMIT`/`OFFSET`,
-     * `ROWS`/`RANGE` window-frame bounds, and `LAG`/`LEAD`/`NTILE`/`NTH_VALUE` literal-only args).
+     * MariaDB `OFFSET`/`FETCH` row counts, `ROWS`/`RANGE` window-frame bounds, and
+     * `LAG`/`LEAD`/`NTILE`/`NTH_VALUE` literal-only args).
      * All other non-negative MySQL integers fail closed to `(n + 0)`.
      */
     private class MysqlIntegerContext {
         private val pagination = MysqlPagination()
+        private val fetchOffset = MysqlFetchOffset()
         private val windowFrame = MysqlWindowFrame()
         private val windowFunctionArg = MysqlWindowFunctionArg()
         val limitOffsets: Set<Int> get() = pagination.offsets
-        val bareIntegerOffsets: Set<Int> get() = windowFrame.offsets + windowFunctionArg.offsets
+        val bareIntegerOffsets: Set<Int> get() = windowFrame.offsets + windowFunctionArg.offsets + fetchOffset.offsets
 
         fun observe(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
             pagination.observe(lexer, token, isMarker)
+            fetchOffset.observe(lexer, token, isMarker)
             windowFrame.observe(lexer, token, isMarker)
             windowFunctionArg.observe(lexer, token, isMarker)
         }

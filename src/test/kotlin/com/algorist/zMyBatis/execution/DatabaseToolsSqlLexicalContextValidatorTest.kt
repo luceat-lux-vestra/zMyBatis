@@ -266,6 +266,39 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
         )
     }
 
+    fun testMysqlMariaDbOffsetFetchBareIntegerClassification() {
+        val validator = DatabaseToolsSqlLexicalContextValidator(project)
+
+        val rowsSql = "SELECT id FROM t ORDER BY id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
+        val firstOffset = rowsSql.indexOf('?')
+        val secondOffset = rowsSql.lastIndexOf('?')
+        val rowsResult = validator.validateBindMarkerOffsets(rowsSql, SqlDialect.MYSQL, listOf(firstOffset, secondOffset))
+        assertTrue(rowsResult.isValid)
+        assertFalse(rowsResult.isMysqlLimit(firstOffset))
+        assertFalse(rowsResult.isMysqlLimit(secondOffset))
+        assertTrue(rowsResult.isMysqlBareInteger(firstOffset))
+        assertTrue(rowsResult.isMysqlBareInteger(secondOffset))
+
+        val rowTiesSql = "SELECT id FROM t ORDER BY id OFFSET ? ROW FETCH FIRST ? ROW WITH TIES"
+        val rowOffsets = listOf(rowTiesSql.indexOf('?'), rowTiesSql.lastIndexOf('?'))
+        val rowResult = validator.validateBindMarkerOffsets(rowTiesSql, SqlDialect.MYSQL, rowOffsets)
+        assertTrue(rowResult.isValid)
+        assertTrue(rowResult.isMysqlBareInteger(rowOffsets[0]))
+        assertTrue(rowResult.isMysqlBareInteger(rowOffsets[1]))
+
+        val percentSql = "SELECT id FROM t ORDER BY id FETCH FIRST ? PERCENT ROWS ONLY"
+        val percentOffset = percentSql.indexOf('?')
+        val percentResult = validator.validateBindMarkerOffsets(percentSql, SqlDialect.MYSQL, listOf(percentOffset))
+        assertTrue(percentResult.isValid)
+        assertFalse(percentResult.isMysqlBareInteger(percentOffset))
+
+        val colSql = "SELECT id FROM t WHERE offset = ?"
+        val colOffset = colSql.indexOf('?')
+        val colResult = validator.validateBindMarkerOffsets(colSql, SqlDialect.MYSQL, listOf(colOffset))
+        assertTrue(colResult.isValid)
+        assertFalse(colResult.isMysqlBareInteger(colOffset))
+    }
+
     private companion object {
         private const val SQL_SELECT_QUOTED_Q = "SELECT '?'"
         private const val SQL_SELECT_DOUBLE_QUOTED_Q = "SELECT \"?\""

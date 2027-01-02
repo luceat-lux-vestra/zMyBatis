@@ -463,7 +463,7 @@ class PreparedPlanSqlMaterializerTest {
             ready(NativeExecutionPlanMaterializer.materialize(oraclePlan, acceptAllValidator)).executionSql,
         )
         val jdbc = listOf(
-            binding(0, date, "java.sql.Date", "DATE", "org.apache.ibatis.type.SqlDateTypeHandler"),
+            binding(0, date, "java.sql.Date", "DATE", HANDLER_SQL_DATE),
             binding(0, time, "java.sql.Time", "TIME", "org.apache.ibatis.type.SqlTimeTypeHandler"),
             sqlTimestamp,
             binding(0, date, "java.util.Date", "DATE", "org.apache.ibatis.type.DateOnlyTypeHandler"),
@@ -501,6 +501,36 @@ class PreparedPlanSqlMaterializerTest {
         assertEquals(
             "SELECT NULL",
             ready(NativeExecutionPlanMaterializer.materialize(nullPlan, acceptAllValidator)).executionSql,
+        )
+        for (candidate in listOf(sqlTimestamp, withUnknownHandler(sqlTimestamp))) {
+            assertFailure(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan(SQL_SELECT_ONE_Q, listOf(candidate), DB_MYSQL, SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+                PreparedPlanSqlMaterializationFailureKind.BINDING_VALUE_UNSUPPORTED,
+                CODE_BINDING_VALUE_UNSUPPORTED,
+            )
+        }
+        val mysqlLocalDateTime = binding(0, timestamp, JAVA_LOCAL_DATE_TIME, null, HANDLER_LOCAL_DATE_TIME)
+        val mysqlSqlDate = binding(0, date, "java.sql.Date", "DATE", HANDLER_SQL_DATE)
+        assertEquals(
+            "SELECT TIMESTAMP '2026-01-01 12:34:56'",
+            ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan(SQL_SELECT_ONE_Q, listOf(mysqlLocalDateTime), DB_MYSQL, SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+            ).executionSql,
+        )
+        assertEquals(
+            "SELECT DATE '2026-01-01'",
+            ready(
+                NativeExecutionPlanMaterializer.materialize(
+                    plan(SQL_SELECT_ONE_Q, listOf(mysqlSqlDate), DB_MYSQL, SqlDialect.MYSQL),
+                    acceptAllValidator,
+                ),
+            ).executionSql,
         )
     }
 
@@ -1221,7 +1251,7 @@ class PreparedPlanSqlMaterializerTest {
                 assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, candidate))
             }
         }
-        val sqlDate = binding(0, InputValue.DateValue(date), java.sql.Date::class.java.name, "DATE", "org.apache.ibatis.type.SqlDateTypeHandler")
+        val sqlDate = binding(0, InputValue.DateValue(date), java.sql.Date::class.java.name, "DATE", HANDLER_SQL_DATE)
         assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready("CAST('2026-01-01' AS date)"), SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, sqlDate))
         assertEquals(SqlDialectLiteralRenderer.RenderResult.Ready("CAST(NULL AS datetime2)"), SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, typedNull(0, JDBC_TIMESTAMP), bindingModes = verifiedMssql))
     }
@@ -2361,6 +2391,7 @@ class PreparedPlanSqlMaterializerTest {
         private const val JDBC_TIMESTAMP = "TIMESTAMP"
         private const val JAVA_LOCAL_DATE = "java.time.LocalDate"
         private const val HANDLER_LOCAL_DATE = "org.apache.ibatis.type.LocalDateTypeHandler"
+        private const val HANDLER_SQL_DATE = "org.apache.ibatis.type.SqlDateTypeHandler"
         private const val JAVA_LOCAL_TIME = "java.time.LocalTime"
         private const val HANDLER_LOCAL_TIME = "org.apache.ibatis.type.LocalTimeTypeHandler"
         private const val JAVA_LOCAL_DATE_TIME = "java.time.LocalDateTime"
