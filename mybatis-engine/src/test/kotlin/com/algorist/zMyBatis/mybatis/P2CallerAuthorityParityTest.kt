@@ -216,9 +216,15 @@ class P2CallerAuthorityParityTest {
     private fun prepareDtoProperty(type: String, json: String, path: String = DTO_FIELD): PreparationResult =
         prepareDtoSql(type, json, "SELECT #{$path}")
 
-    private fun prepareDtoSql(type: String, json: String?, sql: String, xmlType: String = "fixture.Query"): PreparationResult {
+    private fun prepareDtoSql(
+        type: String,
+        json: String?,
+        sql: String,
+        xmlType: String = "fixture.Query",
+        defaultFields: Set<String> = emptySet(),
+    ): PreparationResult {
         val dto = parameter(0, "query", "fixture.Query", null).copy(
-            dtoProperties = JavaDtoProperties(mapOf(DTO_FIELD to JavaTypeIdentity(type))),
+            dtoProperties = JavaDtoProperties(mapOf(DTO_FIELD to JavaTypeIdentity(type)), defaultFields),
         )
         val source = xmlSource(
             body = """<select id="find" parameterType="$xmlType">$sql</select>""",
@@ -420,9 +426,9 @@ class P2CallerAuthorityParityTest {
     fun omittedDeclaredDtoPropertyAndUnknownPropertyFollowStockConditions() {
         val missing = mapOf("missing" to ReflectionException::class.java, "_parameter.missing" to BuilderException::class.java)
         for (path in listOf(DTO_FIELD, "_parameter.field") + missing.keys) {
-            val sql = """SELECT 1 <if test="$path == null">WHERE active = 1</if>"""
+            val sql = selectIfActive("$path == null")
             val stock = stockScript(sql, NullableField::class.java)
-            val prepared = prepareDtoSql(String::class.java.name, null, sql)
+            val prepared = prepareDtoSql(String::class.java.name, null, sql, defaultFields = setOf(DTO_FIELD))
             val exception = missing[path]
             if (exception != null) {
                 assertThrows(exception) { stock.getBoundSql(NullableField()) }
@@ -433,6 +439,9 @@ class P2CallerAuthorityParityTest {
                 assertEquals(expected, normalizeSql((prepared as PreparationResult.Success).execution.sqlWithPlaceholders))
             }
         }
+        // Unproven reference getter (absent from defaultFields) must fail closed instead of inferring null.
+        val unproven = prepareDtoSql(String::class.java.name, null, selectIfActive("$DTO_FIELD != null"))
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, (unproven as PreparationResult.Failed).failure.kind)
     }
 
     @Test

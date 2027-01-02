@@ -326,7 +326,7 @@ object XmlStatementSourceGraphResolver {
             includesOf = { node ->
                 val candidate = node.payload
                 val owner = XmlMapperDeclarationRef.Fragment(candidate.declaration.id, candidate.declaration.databaseId)
-                includesForOwner(candidate.discovery, owner)
+                includesForOwner(candidate.discovery, owner, rootDiscovery.namespace)
             },
             beforeEnterNode = { node -> blockerByFileId[node.identity.sourceFileId] },
         )
@@ -335,6 +335,7 @@ object XmlStatementSourceGraphResolver {
     private fun includesForOwner(
         discovery: XmlMapperDocumentDiscovery,
         owner: XmlMapperDeclarationRef,
+        qualifyingNamespace: String = discovery.namespace,
     ): List<XmlIncludeGraphResolver.IncludeRef<XmlMapperIncludeReference>> =
         discovery.includes
             .filter { it.owner == owner }
@@ -343,7 +344,7 @@ object XmlStatementSourceGraphResolver {
                 XmlIncludeGraphResolver.IncludeRef(
                     refid = include.refid,
                     ownerFileId = discovery.sourceFileId,
-                    ownerNamespace = discovery.namespace,
+                    ownerNamespace = qualifyingNamespace,
                     payload = include,
                 )
             }

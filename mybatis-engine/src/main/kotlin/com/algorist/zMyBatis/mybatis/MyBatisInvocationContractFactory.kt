@@ -528,6 +528,7 @@ object MyBatisInvocationContractFactory {
             inspectNode(
                 node = rootStatement,
                 variables = Properties(),
+                rootNamespace = rootDocument.namespace,
                 fragments = fragments,
                 fragmentStack = linkedSetOf(),
                 source = rootDocument.sourceEvidence(),
@@ -543,6 +544,7 @@ object MyBatisInvocationContractFactory {
         private fun inspectNode(
             node: Node,
             variables: Properties,
+            rootNamespace: String,
             fragments: Map<String, FragmentRef>,
             fragmentStack: MutableSet<String>,
             source: SourceEvidence,
@@ -553,9 +555,10 @@ object MyBatisInvocationContractFactory {
                     if (node.tagName == "property") return
                     if (node.tagName == "include") {
                         val refid = applyIncludeProperties(node.getAttribute("refid"), variables)
-                        val fragment = fragments[qualifyRefid(node, refid, fragments)]
+                        val canonicalRefid = qualifyRefid(rootNamespace, refid, fragments)
+                        val fragment = fragments[canonicalRefid]
                             ?: return
-                        if (!fragmentStack.add(refid)) return
+                        if (!fragmentStack.add(canonicalRefid)) return
 
                         // Ready projections validate every selected include before discovery.
                         val declarations = checkNotNull(includePropertyDeclarations(node))
@@ -565,13 +568,14 @@ object MyBatisInvocationContractFactory {
                             inspectNode(
                                 child,
                                 childVariables,
+                                rootNamespace,
                                 fragments,
                                 fragmentStack,
                                 fragmentSource,
                                 scan,
                             )
                         }
-                        fragmentStack.remove(refid)
+                        fragmentStack.remove(canonicalRefid)
                         return
                     }
 
@@ -583,7 +587,7 @@ object MyBatisInvocationContractFactory {
                             inspectText(attribute, variables, scan, source)
                         }
                         scan.visitChildren(node) { child ->
-                            inspectNode(child, variables, fragments, fragmentStack, source, scan)
+                            inspectNode(child, variables, rootNamespace, fragments, fragmentStack, source, scan)
                         }
                     }
                 }
@@ -694,16 +698,12 @@ object MyBatisInvocationContractFactory {
         }
 
         private fun qualifyRefid(
-            include: Element,
+            rootNamespace: String,
             refid: String,
             fragments: Map<String, FragmentRef>,
         ): String {
             if ('.' in refid) return refid
-            val mapper = generateSequence(include.parentNode) { it.parentNode }
-                .filterIsInstance<Element>()
-                .firstOrNull { it.tagName == "mapper" }
-            val namespace = mapper?.getAttribute("namespace").orEmpty()
-            val qualified = "$namespace.$refid"
+            val qualified = "$rootNamespace.$refid"
             return if (qualified in fragments) qualified else refid
         }
 

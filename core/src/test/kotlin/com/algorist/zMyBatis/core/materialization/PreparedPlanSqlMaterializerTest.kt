@@ -175,7 +175,7 @@ class PreparedPlanSqlMaterializerTest {
                 binding(4, InputValue.DecimalValue(BigDecimal("11.25")), JAVA_FLOAT, "REAL", HANDLER_FLOAT),
                 binding(5, InputValue.DecimalValue(BigDecimal("12.5")), JAVA_DOUBLE, "DOUBLE", HANDLER_DOUBLE),
                 binding(6, InputValue.DecimalValue(BigDecimal("13.75")), JAVA_BIG_DECIMAL, JDBC_DECIMAL, HANDLER_BIG_DECIMAL),
-                binding(7, InputValue.BooleanValue(true), "java.lang.Boolean", "BOOLEAN", "org.apache.ibatis.type.BooleanTypeHandler"),
+                binding(7, InputValue.BooleanValue(true), JAVA_BOOLEAN, "BOOLEAN", HANDLER_BOOLEAN),
                 varchar(8, "captured-proof"),
                 binding(
                     9,
@@ -282,7 +282,7 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialect.ORACLE to SQL_BALANCE_NEG_FIVE,
             SqlDialect.MSSQL to SQL_BALANCE_NEG_FIVE,
             SqlDialect.H2 to "SELECT balance-CAST('-5' AS INTEGER) FROM accounts WHERE id = 1",
-            SqlDialect.SQLITE to SQL_BALANCE_NEG_FIVE,
+            SqlDialect.SQLITE to "SELECT balance-(-5 + 0) FROM accounts WHERE id = 1",
         )
         expectedByDialect.forEach { (dialect, expectedSql) ->
             val artifact = ready(
@@ -307,7 +307,7 @@ class PreparedPlanSqlMaterializerTest {
         val offsetDateTime = OffsetDateTime.of(2026, 11, 18, 12, 34, 56, 0, ZoneOffset.ofHours(9))
         val bindings = listOf(
             binding(0, InputValue.Text("a\\b"), JAVA_STRING, null, HANDLER_STRING),
-            binding(1, InputValue.BooleanValue(true), "java.lang.Boolean", null, "org.apache.ibatis.type.BooleanTypeHandler"),
+            binding(1, InputValue.BooleanValue(true), JAVA_BOOLEAN, null, HANDLER_BOOLEAN),
             binding(2, InputValue.UuidValue(uuid), "java.util.UUID", null, HANDLER_OBJECT),
             binding(3, InputValue.ArrayValue(listOf(InputValue.IntegerValue(BigInteger.valueOf(10)))), JAVA_BYTE_ARRAY, null, HANDLER_BYTE_ARRAY),
             binding(4, InputValue.Text("A"), "java.lang.Character", null, "org.apache.ibatis.type.CharacterTypeHandler"),
@@ -379,7 +379,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
         assertEquals(
-            "SELECT 'a\\b', 1, '$uuid', X'0a', 'A', NULL",
+            "SELECT 'a\\b', (1 + 0), '$uuid', X'0a', 'A', NULL",
             sqlite.executionSql,
         )
 
@@ -649,7 +649,25 @@ class PreparedPlanSqlMaterializerTest {
         )
         val plan = plan("SELECT ?, ?, ?, ?, ?", bindings, DB_SQLITE, SqlDialect.SQLITE)
         val sql = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator)).executionSql
-        assertEquals("SELECT '1', 1, 0.10000000149011612, (-0.10000000149011612), 0.1", sql)
+        assertEquals("SELECT '1', (1 + 0), 0.10000000149011612, (-0.10000000149011612), 0.1", sql)
+    }
+
+    @Test
+    fun sqliteIntegersAndBooleansRenderAsNonPositionalExpressions() {
+        val bindings = listOf(
+            binding(0, InputValue.IntegerValue(BigInteger.TWO), JAVA_INTEGER, null, HANDLER_INTEGER),
+            binding(1, InputValue.IntegerValue(BigInteger.valueOf(-3)), JAVA_INTEGER, null, HANDLER_INTEGER),
+            binding(2, InputValue.BooleanValue(true), JAVA_BOOLEAN, null, HANDLER_BOOLEAN),
+            binding(3, InputValue.BooleanValue(false), JAVA_BOOLEAN, null, HANDLER_BOOLEAN),
+        )
+        val sql = "SELECT a, b FROM t ORDER BY ? LIMIT ? OFFSET ?; SELECT ?"
+        val rendered = ready(
+            NativeExecutionPlanMaterializer.materialize(
+                plan(sql, bindings, DB_SQLITE, SqlDialect.SQLITE),
+                acceptAllValidator,
+            ),
+        ).executionSql
+        assertEquals("SELECT a, b FROM t ORDER BY (2 + 0) LIMIT (-3 + 0) OFFSET (1 + 0); SELECT (0 + 0)", rendered)
     }
 
     @Test
@@ -2181,6 +2199,8 @@ class PreparedPlanSqlMaterializerTest {
         private const val HANDLER_SHORT = "org.apache.ibatis.type.ShortTypeHandler"
         private const val JAVA_INTEGER = "java.lang.Integer"
         private const val HANDLER_INTEGER = "org.apache.ibatis.type.IntegerTypeHandler"
+        private const val JAVA_BOOLEAN = "java.lang.Boolean"
+        private const val HANDLER_BOOLEAN = "org.apache.ibatis.type.BooleanTypeHandler"
         private const val JAVA_LONG = "java.lang.Long"
         private const val HANDLER_LONG = "org.apache.ibatis.type.LongTypeHandler"
         private const val JAVA_FLOAT = "java.lang.Float"

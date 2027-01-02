@@ -194,8 +194,10 @@ internal object SqlDialectLiteralRenderer {
     private fun renderBoolean(dialect: SqlDialect, value: Boolean): RenderResult = when (dialect) {
         SqlDialect.POSTGRESQL, SqlDialect.MYSQL, SqlDialect.H2 ->
             RenderResult.Ready(if (value) "TRUE" else "FALSE")
-        SqlDialect.ORACLE, SqlDialect.SQLITE ->
+        SqlDialect.ORACLE ->
             RenderResult.Ready(if (value) "1" else "0")
+        SqlDialect.SQLITE ->
+            RenderResult.Ready(if (value) "(1 + 0)" else "(0 + 0)")
         SqlDialect.MSSQL ->
             RenderResult.Ready(if (value) "CAST(1 AS bit)" else "CAST(0 AS bit)")
         SqlDialect.ANSI -> RenderResult.MetadataUnsupported

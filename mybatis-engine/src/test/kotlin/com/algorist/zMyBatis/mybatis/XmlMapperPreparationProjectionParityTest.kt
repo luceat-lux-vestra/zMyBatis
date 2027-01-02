@@ -429,6 +429,57 @@ class XmlMapperPreparationProjectionParityTest {
         assertEquals("xml-preparation-external-entity-unsupported", result.failure.code)
     }
 
+    @Test
+    fun nestedUnqualifiedIncludeResolvesInRootStatementNamespace() {
+        val rootNs = "nested.Root"
+        val commonNs = "nested.Common"
+        val rootFile = SourceFileId("a.xml")
+        val commonFile = SourceFileId("b.xml")
+        val commonXml = mapperDocument(
+            commonNs,
+            """
+                <sql id="inner">2</sql>
+                <sql id="outer"><include refid="inner"/></sql>
+            """.trimIndent(),
+        )
+        val rootXml = mapperDocument(
+            rootNs,
+            """
+                <sql id="inner">1</sql>
+                <select id="find">
+                    SELECT <include refid="$commonNs.outer"/>
+                </select>
+            """.trimIndent(),
+        )
+        val rootSnapshot = SourceSnapshot(rootFile, SourceRevision("r-a"), rootXml)
+        val commonSnapshot = SourceSnapshot(commonFile, SourceRevision("r-b"), commonXml)
+        val stmtId = XmlStatementId(rootFile, rootNs, "find")
+        val graph = StatementSourceGraph(
+            CapturedStatement(stmtId, StatementKind.SELECT, SourceRange(0, rootXml.length)),
+            listOf(rootSnapshot, commonSnapshot),
+            emptyList(),
+        )
+        val fixture = Fixture(stmtId, listOf(commonSnapshot, rootSnapshot), XmlMapperPreparationSource(graph))
+        assertProjectionParity(fixture, mapOf<String, Any?>())
+
+        val rootWithoutInner = mapperDocument(
+            rootNs,
+            """
+                <select id="find">
+                    SELECT <include refid="$commonNs.outer"/>
+                </select>
+            """.trimIndent(),
+        )
+        val missingSnap = SourceSnapshot(rootFile, SourceRevision("r-a2"), rootWithoutInner)
+        val missingGraph = StatementSourceGraph(
+            CapturedStatement(stmtId, StatementKind.SELECT, SourceRange(0, rootWithoutInner.length)),
+            listOf(missingSnap, commonSnapshot),
+            emptyList(),
+        )
+        val missing = XmlMapperPreparationProjection.project(XmlMapperPreparationSource(missingGraph), stmtId, null)
+        assertTrue(missing is XmlMapperPreparationProjection.Result.Failed)
+    }
+
     private fun assertProjectionParity(
         fixture: Fixture,
         parameterObject: Any?,

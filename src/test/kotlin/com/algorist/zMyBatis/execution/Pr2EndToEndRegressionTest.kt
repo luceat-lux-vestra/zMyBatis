@@ -728,10 +728,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
     fun testSqliteMarkersKeepBothTokenBoundaries() {
         val sqlite = target(ConventionalMyBatisDatabaseIds.SQLITE, SqlDialect.SQLITE)
         val cases = listOf(
-            "SELECT#{n}" to "SELECT 42",
-            "SELECT #{n}UNION SELECT 9" to "SELECT 42 UNION SELECT 9",
-            "SELECT #{n} UNION SELECT 9" to "SELECT 42 UNION SELECT 9",
-            "SELECT (#{n})+1" to "SELECT (42)+1",
+            "SELECT#{n}" to "SELECT (42 + 0)",
+            "SELECT #{n}UNION SELECT 9" to "SELECT (42 + 0) UNION SELECT 9",
+            "SELECT #{n} UNION SELECT 9" to "SELECT (42 + 0) UNION SELECT 9",
+            "SELECT (#{n})+1" to "SELECT ((42 + 0))+1",
         )
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
         for ((sql, expected) in cases) {
@@ -1433,6 +1433,21 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val artifact = (result as PreparedPlanSqlMaterializationResult.Ready).artifact
         val literal = "CAST(E'$ENUM_ZEBRA' AS varchar)"
         assertEquals("SELECT $literal, $literal", normalize(artifact.executionSql))
+
+        // Stock EnumTypeHandler calls setObject(..., Types.CHAR) for jdbcType=CHAR (BPCHAR on PostgreSQL),
+        // so CHAR bind aliases must fail closed rather than silently emitting varchar.
+        val charSource = xmlSource(
+            body = """<select id="find"><bind name="x" value="status"/>SELECT #{x,jdbcType=CHAR}</select>""",
+            parameters = listOf(status),
+        )
+        val charContract = MyBatisInvocationContractFactory.build(charSource)
+        val charEnv = environment(charContract, listOf(charContract.requirements.single().id to InputValue.Text(ENUM_ZEBRA)))
+        val charBound = prepareXml(charSource, charContract, charEnv, pg.effectiveDatabaseId)
+        val charResult = NativeExecutionPlanMaterializer.materialize(
+            freeze(charBound, pg),
+            DatabaseToolsSqlLexicalContextValidator(project),
+        ) as PreparedPlanSqlMaterializationResult.Failed
+        assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED, charResult.failure.kind)
     }
 
     fun testEnumWithCustomToStringIsRefusedInRawInterpolationButAllowedInBoundPlaceholder() {

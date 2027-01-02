@@ -30,23 +30,23 @@ class JavaEnumMetadata(
 /** Source-declared property types, independent of the caller's JSON representation. */
 class JavaDtoProperties(
     types: Map<String, JavaTypeIdentity>,
-    defaultPrimitiveFields: Set<String> = emptySet(),
+    defaultFields: Set<String> = emptySet(),
     /** JVM name from the source declaration, separate from the canonical method signature. */
     val binaryName: String? = null,
 ) {
     val types: Map<String, JavaTypeIdentity> = Collections.unmodifiableMap(LinkedHashMap(types))
 
-    val defaultPrimitiveFields: Set<String> = Collections.unmodifiableSet(LinkedHashSet(defaultPrimitiveFields))
+    val defaultFields: Set<String> = Collections.unmodifiableSet(LinkedHashSet(defaultFields))
 
     init {
-        require(this.types.keys.containsAll(this.defaultPrimitiveFields))
+        require(this.types.keys.containsAll(this.defaultFields))
     }
 
     override fun equals(other: Any?): Boolean =
         other is JavaDtoProperties && binaryName == other.binaryName &&
-            types == other.types && defaultPrimitiveFields == other.defaultPrimitiveFields
+            types == other.types && defaultFields == other.defaultFields
 
-    override fun hashCode(): Int = Objects.hash(types, defaultPrimitiveFields, binaryName)
+    override fun hashCode(): Int = Objects.hash(types, defaultFields, binaryName)
 }
 
 data class JavaMethodParameterMetadata(

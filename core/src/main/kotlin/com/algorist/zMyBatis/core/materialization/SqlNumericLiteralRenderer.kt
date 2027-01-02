@@ -42,7 +42,7 @@ internal object SqlNumericLiteralRenderer {
             SqlDialect.POSTGRESQL -> renderPostgresInteger(semanticType, text, isNegative)
             SqlDialect.MSSQL -> renderMssqlInteger(semanticType, value, text, isNegative)
             SqlDialect.ORACLE -> renderOracleInteger(semanticType, value, text, isNegative)
-            SqlDialect.SQLITE -> renderSqliteInteger(semanticType, value, text, isNegative)
+            SqlDialect.SQLITE -> renderSqliteInteger(semanticType, value, text)
             SqlDialect.MYSQL -> renderMysqlInteger(semanticType, value, text, isNegative)
             SqlDialect.H2 -> renderH2Integer(semanticType, value, text)
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
@@ -154,7 +154,6 @@ internal object SqlNumericLiteralRenderer {
         semanticType: SqlLiteralSemanticType,
         value: BigInteger,
         text: String,
-        isNegative: Boolean,
     ): RenderResult = when {
         value !in LONG_MIN..LONG_MAX -> RenderResult.ValueUnsupported
         // MyBatis BigIntegerTypeHandler uses setBigDecimal. Xerial binds its digits as
@@ -162,7 +161,9 @@ internal object SqlNumericLiteralRenderer {
         semanticType == SqlLiteralSemanticType.BIG_INTEGER -> RenderResult.Ready("'$text'")
         // SQLite parses -9223372036854775808 as unary minus on a REAL literal.
         value == LONG_MIN -> RenderResult.Ready("(-9223372036854775807 - 1)")
-        else -> RenderResult.Ready(safeNumericToken(text, isNegative))
+        // Avoid bare integer literals, which SQLite treats as result-column ordinals
+        // in ORDER BY / GROUP BY; `(+ 0)` preserves INTEGER value without adding affinity.
+        else -> RenderResult.Ready("($text + 0)")
     }
 
     private fun renderMysqlInteger(

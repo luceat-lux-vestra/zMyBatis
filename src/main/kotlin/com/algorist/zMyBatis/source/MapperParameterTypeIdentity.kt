@@ -63,7 +63,7 @@ internal fun declaredDtoProperties(type: PsiClass): JavaDtoProperties {
         val identity = dtoGetter(candidates)?.returnType?.mapperParameterTypeIdentity()
         if (identity == null) types.remove(property) else types[property] = identity
     }
-    return JavaDtoProperties(types, defaultPrimitiveFields(type, getters.keys), ClassUtil.getJVMClassName(type))
+    return JavaDtoProperties(types, provenDefaultFields(type, types, getters.keys), ClassUtil.getJVMClassName(type))
 }
 
 private fun dtoGetter(candidates: List<PsiMethod>): PsiMethod? {
@@ -85,12 +85,17 @@ internal fun mapperGetterProperty(name: String): String? {
 }
 
 // Another field initializer can also write the omitted field. Never infer a JVM
-// default through application initialization code or a computed property.
-private fun defaultPrimitiveFields(type: PsiClass, getters: Set<String>): Set<String> {
+// default (0/false/null) through application initialization code or a computed property.
+private fun provenDefaultFields(
+    type: PsiClass,
+    types: Map<String, JavaTypeIdentity>,
+    getters: Set<String>,
+): Set<String> {
     if (type.constructors.isNotEmpty() || type.initializers.any { !it.hasModifierProperty(PsiModifier.STATIC) }) {
         return emptySet()
     }
     val fields = type.fields.filterNot { it.hasModifierProperty(PsiModifier.STATIC) }
     if (fields.any { it.hasInitializer() }) return emptySet()
-    return fields.filter { it.type is PsiPrimitiveType && isMapperProperty(it.name) && it.name !in getters }.mapTo(mutableSetOf()) { it.name }
+    return fields.filter { isMapperProperty(it.name) && it.name in types && it.name !in getters }
+        .mapTo(mutableSetOf()) { it.name }
 }

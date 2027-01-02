@@ -567,14 +567,14 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
         val properties = declaredDtoProperties(type)
         assertEquals(setOf("id"), properties.types.keys)
-        assertEquals(setOf("id"), properties.defaultPrimitiveFields)
+        assertEquals(setOf("id"), properties.defaultFields)
     }
 
     fun testStaticGetterBlocksBothFieldAndPrimitiveDefault() {
         val type = myFixture.addClass("package fixture; public class StaticGetter { public int id; public static int getId() { return 7; } }")
         val properties = declaredDtoProperties(type)
         assertFalse("id" in properties.types)
-        assertFalse("id" in properties.defaultPrimitiveFields)
+        assertFalse("id" in properties.defaultFields)
     }
 
     fun testPrimitiveBooleanGetterPairIsUnambiguous() {
@@ -592,20 +592,30 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
         val properties = declaredDtoProperties(type)
         assertEquals("boolean", properties.types["enabled"]?.value)
-        assertFalse("enabled" in properties.defaultPrimitiveFields)
+        assertFalse("enabled" in properties.defaultFields)
         assertFalse("boxed" in properties.types)
     }
 
     fun testPrimitiveDefaultsRequirePlainFieldsWithoutApplicationInitialization() {
         fun defaults(name: String, body: String) = declaredDtoProperties(
             myFixture.addClass("package fixture; public class $name { public int id; $body }"),
-        ).defaultPrimitiveFields
+        ).defaultFields
 
         assertEquals(setOf("id"), defaults("Plain", "static int count = 1;"))
         assertTrue(defaults("Constructed", "public Constructed() { id = 7; }").isEmpty())
         assertTrue(defaults("Initialized", "{ id = 7; }").isEmpty())
         assertTrue(defaults("Sibling", "int other = (id = 7);").isEmpty())
         assertTrue(defaults("Computed", "public int getId() { return 7; }").isEmpty())
+    }
+
+    fun testReferenceDefaultsExcludeComputedGettersAndInitializedFields() {
+        fun defaults(name: String, body: String) = declaredDtoProperties(
+            myFixture.addClass("package fixture; public class $name { $body }"),
+        ).defaultFields
+
+        assertEquals(setOf("label"), defaults("PlainRef", "public String label;"))
+        assertTrue(defaults("ComputedRef", """public String getLabel() { return "ACTIVE"; }""").isEmpty())
+        assertTrue(defaults("InitializedRef", """public String label = "ACTIVE";""").isEmpty())
     }
 
     fun testDtoEligibilityUsesTheEditedDeclaration() {

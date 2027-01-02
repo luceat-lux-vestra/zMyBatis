@@ -768,11 +768,12 @@ internal object DynamicOgnlSafetyAdmission {
         val mergedProps = mergeIncludeProperties(declarations, includeProps)
         val targets = fragmentIndex.resolve(refid, namespace)
         if (targets.isEmpty()) return WalkOutcome.Ok(state)
-        return walkIncludeTargets(targets, fragmentIndex, mergedProps, state, depth, budget)
+        return walkIncludeTargets(targets, namespace, fragmentIndex, mergedProps, state, depth, budget)
     }
 
     private fun walkIncludeTargets(
         targets: List<FragmentEntry>,
+        namespace: String,
         fragmentIndex: FragmentIndex,
         mergedProps: Properties,
         state: WalkTrackingState,
@@ -781,11 +782,11 @@ internal object DynamicOgnlSafetyAdmission {
     ): WalkOutcome {
         if (targets.size == 1) {
             val target = targets.single()
-            return walkChildren(target.element, target.namespace, fragmentIndex, mergedProps, state, depth + 1, budget)
+            return walkChildren(target.element, namespace, fragmentIndex, mergedProps, state, depth + 1, budget)
         }
         val states = mutableListOf<WalkTrackingState>()
         for (target in targets) {
-            when (val branch = walkChildren(target.element, target.namespace, fragmentIndex, mergedProps, state.fork(), depth + 1, budget)) {
+            when (val branch = walkChildren(target.element, namespace, fragmentIndex, mergedProps, state.fork(), depth + 1, budget)) {
                 is WalkOutcome.Ok -> states += branch.state
                 is WalkOutcome.Failed -> return branch
             }

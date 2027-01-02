@@ -247,7 +247,7 @@ internal object XmlMapperPreparationProjection {
                     includeRefsOf(
                         fragmentNode.payload.element,
                         fragmentNode.identity.sourceFileId,
-                        fragmentNode.identity.namespace,
+                        rootMapper.namespace,
                     )
                 },
             )

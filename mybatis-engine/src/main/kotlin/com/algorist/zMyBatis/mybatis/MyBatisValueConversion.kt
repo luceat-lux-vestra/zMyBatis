@@ -160,9 +160,11 @@ internal object MyBatisValueConversion {
         }
         for ((name, type) in properties.types) {
             if (name in converted) continue
-            val default = primitiveDefaults[type.declarationName]
-            // Unproven primitive reads remain absent and fail only if the mapper uses them.
-            if (default == null || name in properties.defaultPrimitiveFields) converted[name] = default
+            // Unproven omitted properties (computed getters, initialized fields, or classes
+            // with constructors/initializers) remain absent and fail closed if read.
+            if (name in properties.defaultFields) {
+                converted[name] = primitiveDefaults[type.declarationName]
+            }
         }
         return RuntimeValueResult.Ready(AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, converted))
     }
