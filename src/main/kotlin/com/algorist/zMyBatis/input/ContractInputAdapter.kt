@@ -30,6 +30,8 @@ import com.algorist.zMyBatis.core.source.StatementId
  */
 enum class ContractInputEditorKind {
     TEXT,
+    CHAR,
+    ENUM,
     BOOLEAN,
     INTEGER,
     DECIMAL,
@@ -38,6 +40,7 @@ enum class ContractInputEditorKind {
     TIME,
     DATE_TIME,
     INSTANT,
+    OFFSET_DATE_TIME,
     JSON_OBJECT,
     JSON_LIST,
     JSON_ARRAY,
@@ -147,35 +150,10 @@ object ContractInputPresentationFactory {
         if (requirement.kind == InputKind.RAW_INTERPOLATION) {
             return ContractInputEditorKind.RAW_TEXT
         }
-
         val expected = requirement.expectedType
         return when (expected.shape) {
-            InputShape.SCALAR -> when (expected.scalarType) {
-                InputScalarType.STRING -> ContractInputEditorKind.TEXT
-                InputScalarType.BOOLEAN -> ContractInputEditorKind.BOOLEAN
-                InputScalarType.INTEGER -> ContractInputEditorKind.INTEGER
-                InputScalarType.DECIMAL -> ContractInputEditorKind.DECIMAL
-                InputScalarType.UUID -> ContractInputEditorKind.UUID
-                InputScalarType.UNKNOWN -> null
-                InputScalarType.DATE,
-                InputScalarType.TIME,
-                InputScalarType.DATE_TIME,
-                InputScalarType.INSTANT,
-                -> null
-            }
-            InputShape.TEMPORAL -> when (expected.scalarType) {
-                InputScalarType.DATE -> ContractInputEditorKind.DATE
-                InputScalarType.TIME -> ContractInputEditorKind.TIME
-                InputScalarType.DATE_TIME -> ContractInputEditorKind.DATE_TIME
-                InputScalarType.INSTANT -> ContractInputEditorKind.INSTANT
-                InputScalarType.UNKNOWN -> null
-                InputScalarType.STRING,
-                InputScalarType.BOOLEAN,
-                InputScalarType.INTEGER,
-                InputScalarType.DECIMAL,
-                InputScalarType.UUID,
-                -> null
-            }
+            InputShape.SCALAR -> scalarEditorKind(expected.scalarType)
+            InputShape.TEMPORAL -> temporalEditorKind(expected.scalarType)
             InputShape.OBJECT -> ContractInputEditorKind.JSON_OBJECT
             InputShape.LIST -> ContractInputEditorKind.JSON_LIST
             InputShape.ARRAY -> ContractInputEditorKind.JSON_ARRAY
@@ -185,9 +163,35 @@ object ContractInputPresentationFactory {
         }
     }
 
+    private fun scalarEditorKind(scalarType: InputScalarType): ContractInputEditorKind? =
+        SCALAR_EDITOR_KINDS[scalarType]
+
+    private fun temporalEditorKind(scalarType: InputScalarType): ContractInputEditorKind? =
+        TEMPORAL_EDITOR_KINDS[scalarType]
+
+    private val SCALAR_EDITOR_KINDS: Map<InputScalarType, ContractInputEditorKind> = mapOf(
+        InputScalarType.STRING to ContractInputEditorKind.TEXT,
+        InputScalarType.CHAR to ContractInputEditorKind.CHAR,
+        InputScalarType.ENUM to ContractInputEditorKind.ENUM,
+        InputScalarType.BOOLEAN to ContractInputEditorKind.BOOLEAN,
+        InputScalarType.INTEGER to ContractInputEditorKind.INTEGER,
+        InputScalarType.DECIMAL to ContractInputEditorKind.DECIMAL,
+        InputScalarType.UUID to ContractInputEditorKind.UUID,
+    )
+
+    private val TEMPORAL_EDITOR_KINDS: Map<InputScalarType, ContractInputEditorKind> = mapOf(
+        InputScalarType.DATE to ContractInputEditorKind.DATE,
+        InputScalarType.TIME to ContractInputEditorKind.TIME,
+        InputScalarType.DATE_TIME to ContractInputEditorKind.DATE_TIME,
+        InputScalarType.INSTANT to ContractInputEditorKind.INSTANT,
+        InputScalarType.OFFSET_DATE_TIME to ContractInputEditorKind.OFFSET_DATE_TIME,
+    )
+
     private fun exampleText(requirement: InputRequirement): String? = when (requirement.expectedType.shape) {
         InputShape.SCALAR -> when (requirement.expectedType.scalarType) {
             InputScalarType.STRING -> "text"
+            InputScalarType.CHAR -> "A"
+            InputScalarType.ENUM -> requirement.expectedType.enumConstants?.firstOrNull() ?: "ENUM_VALUE"
             InputScalarType.BOOLEAN -> "true"
             InputScalarType.INTEGER -> "42"
             InputScalarType.DECIMAL -> "12.34"
@@ -196,6 +200,7 @@ object ContractInputPresentationFactory {
             InputScalarType.TIME,
             InputScalarType.DATE_TIME,
             InputScalarType.INSTANT,
+            InputScalarType.OFFSET_DATE_TIME,
             InputScalarType.UNKNOWN,
             -> null
         }
@@ -204,6 +209,7 @@ object ContractInputPresentationFactory {
             InputScalarType.TIME -> "12:34:56"
             InputScalarType.DATE_TIME -> "2026-09-14T12:34:56"
             InputScalarType.INSTANT -> "2026-09-14T03:34:56Z"
+            InputScalarType.OFFSET_DATE_TIME -> "2026-09-14T12:34:56+09:00"
             else -> null
         }
         InputShape.OBJECT -> if (XmlParameterObjectInputSupport.isXmlParameterObject(requirement.provenance)) {

@@ -28,8 +28,12 @@ class XmlMapperPreparationSource(
 ) : PreparationSource {
     private val additionalAuthoritySnapshot = buildList {
         addAll(additionalAuthoritySnapshots)
-        mapperMethod?.mapperSource?.let { snapshot ->
-            val existing = additionalAuthoritySnapshots.singleOrNull { it.fileId == snapshot.fileId }
+        val methodSnapshots = buildList {
+            mapperMethod?.mapperSource?.let(::add)
+            mapperMethod?.additionalSourceSnapshots?.let(::addAll)
+        }
+        methodSnapshots.forEach { snapshot ->
+            val existing = firstOrNull { it.fileId == snapshot.fileId }
             require(existing == null || existing == snapshot) {
                 "XML mapper method authority must match its supplied source snapshot"
             }

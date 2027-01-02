@@ -10,7 +10,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import org.apache.ibatis.binding.BindingException;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.mapping.BoundSql;
 import org.apache.ibatis.mapping.MappedStatement;
@@ -18,7 +20,10 @@ import org.apache.ibatis.mapping.ParameterMapping;
 import org.apache.ibatis.mapping.SqlCommandType;
 import org.apache.ibatis.mapping.SqlSource;
 import org.apache.ibatis.reflection.MetaObject;
+import org.apache.ibatis.reflection.ReflectionException;
+import org.apache.ibatis.reflection.property.PropertyTokenizer;
 import org.apache.ibatis.scripting.LanguageDriver;
+import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver;
 import org.apache.ibatis.session.Configuration;
 import org.apache.ibatis.type.JdbcType;
 import org.apache.ibatis.type.ObjectTypeHandler;
@@ -47,16 +52,20 @@ public final class MyBatisSandboxAgent {
         ClassLoader loader = MyBatisSandboxAgent.class.getClassLoader();
         OgnlSandboxGuard.install(loader);
 
-        Configuration configuration = new Configuration();
-        if (databaseId != null) {
-            configuration.setDatabaseId(databaseId);
+        SlotSentinelAllocator.SlotSentinels sentinels = SlotSentinelAllocator.allocate(
+            Collections.singletonList(script),
+            rawPayload
+        );
+        if (sentinels == null) {
+            return failure("INVARIANT", "mybatis-slot-tracking-sentinel-exhausted");
         }
+        SlotTrackingSession slotSession = new SlotTrackingSession(sentinels);
+        Configuration configuration = createConfiguration(databaseId, slotSession);
+
         LanguageDriver languageDriver = configuration.getDefaultScriptingLanguageInstance();
-        if (languageDriver == null) {
-            return failure("INVARIANT", "mybatis-language-driver-unavailable");
-        }
-        if (languageDriver.getClass().getClassLoader() != loader) {
-            return failure("INVARIANT", "mybatis-language-driver-not-isolated");
+        Map<String, Object> driverError = validateLanguageDriver(languageDriver, loader);
+        if (driverError != null) {
+            return driverError;
         }
 
         SandboxParameterBuilder.BuiltParameter built = SandboxParameterBuilder.build(
@@ -72,28 +81,25 @@ public final class MyBatisSandboxAgent {
         if (sqlSource == null) {
             return failure("INVARIANT", "mybatis-sql-source-unavailable");
         }
-        BoundSql boundSql = sqlSource.getBoundSql(built.parameterObject());
-        if (boundSql == null) {
-            return failure("INVARIANT", "mybatis-bound-sql-unavailable");
+        BoundSql boundSql;
+        try {
+            boundSql = sqlSource.getBoundSql(built.parameterObject());
+        } catch (Throwable failure) {
+            Map<String, Object> typed = mapTypedSandboxFailure(failure);
+            if (typed != null) {
+                return typed;
+            }
+            throw failure;
         }
-        String sql = boundSql.getSql();
-        if (sql == null) {
-            return failure("INVARIANT", "mybatis-bound-sql-text-unavailable");
-        }
-        List<ParameterMapping> mappings = boundSql.getParameterMappings();
-        if (mappings == null) {
-            return failure("INVARIANT", "mybatis-parameter-mappings-unavailable");
-        }
-
-        List<Map<String, Object>> snapshots = snapshotMappings(
+        return finalizeBoundSql(
             loader,
             configuration,
+            slotSession,
             boundSql,
             built.parameterObject(),
-            mappings,
-            foreachLocalKinds
+            foreachLocalKinds,
+            false
         );
-        return ready(sql, languageDriver.getClass().getName(), snapshots);
     }
 
     public static Map<String, Object> prepareXml(
@@ -114,11 +120,82 @@ public final class MyBatisSandboxAgent {
             return failure("INVARIANT", "mybatis-xml-document-count-mismatch");
         }
 
+        SlotSentinelAllocator.SlotSentinels sentinels = SlotSentinelAllocator.allocate(
+            documentContents,
+            rawPayload
+        );
+        if (sentinels == null) {
+            return failure("INVARIANT", "mybatis-slot-tracking-sentinel-exhausted");
+        }
+        SlotTrackingSession slotSession = new SlotTrackingSession(sentinels);
+        Configuration configuration = createConfiguration(databaseId, slotSession);
+        parseXmlDocuments(configuration, documentResources, documentContents);
+
+        MappedStatement mappedStatement;
+        try {
+            mappedStatement = configuration.getMappedStatement(canonicalStatementId);
+        } catch (IllegalArgumentException e) {
+            return failure("ROOT_STATEMENT_MISSING", e.getClass().getName());
+        }
+        Map<String, Object> validationFailure = validateXmlMappedStatement(
+            mappedStatement,
+            rootResourceIdentity,
+            expectedCommandType,
+            loader
+        );
+        if (validationFailure != null) {
+            return validationFailure;
+        }
+
+        SandboxParameterBuilder.BuiltParameter built = SandboxParameterBuilder.build(
+            payloadKind,
+            rawPayload,
+            singleParameterTypeName
+        );
+        BoundSql boundSql;
+        try {
+            boundSql = mappedStatement.getBoundSql(built.parameterObject());
+        } catch (Throwable failure) {
+            Map<String, Object> typed = mapTypedSandboxFailure(failure);
+            if (typed != null) {
+                return typed;
+            }
+            throw failure;
+        }
+        return finalizeBoundSql(
+            loader,
+            configuration,
+            slotSession,
+            boundSql,
+            built.parameterObject(),
+            foreachLocalKinds,
+            true
+        );
+    }
+
+    private static Configuration createConfiguration(
+            String databaseId,
+            SlotTrackingSession slotSession) {
         Configuration configuration = new Configuration();
+        configuration.setObjectWrapperFactory(new SandboxEnumValue.WrapperFactory());
+        configuration.getTypeHandlerRegistry().register(UUID.class, ObjectTypeHandler.INSTANCE);
+        configuration.getTypeHandlerRegistry().register(
+            SandboxEnumValue.class,
+            ObjectTypeHandler.INSTANCE
+        );
         if (databaseId != null) {
             configuration.setDatabaseId(databaseId);
         }
+        SlotTrackingLanguageDriver trackingDriver = new SlotTrackingLanguageDriver(slotSession);
+        configuration.getLanguageRegistry().register(trackingDriver);
+        configuration.getLanguageRegistry().setDefaultDriverClass(SlotTrackingLanguageDriver.class);
+        return configuration;
+    }
 
+    private static void parseXmlDocuments(
+            Configuration configuration,
+            List<String> documentResources,
+            List<String> documentContents) {
         for (int i = 0; i < documentResources.size(); i++) {
             String resource = documentResources.get(i);
             String content = documentContents.get(i);
@@ -133,21 +210,31 @@ public final class MyBatisSandboxAgent {
             );
             builder.parse();
         }
+    }
 
-        MappedStatement mappedStatement;
-        try {
-            mappedStatement = configuration.getMappedStatement(canonicalStatementId);
-        } catch (IllegalArgumentException e) {
-            return failure("ROOT_STATEMENT_MISSING", e.getClass().getName());
+    private static Map<String, Object> validateLanguageDriver(
+            LanguageDriver languageDriver,
+            ClassLoader loader) {
+        if (!(languageDriver instanceof SlotTrackingLanguageDriver)) {
+            return failure("INVARIANT", "mybatis-language-driver-unavailable");
         }
+        if (languageDriver.getClass().getClassLoader() != loader) {
+            return failure("INVARIANT", "mybatis-language-driver-not-isolated");
+        }
+        return null;
+    }
+
+    private static Map<String, Object> validateXmlMappedStatement(
+            MappedStatement mappedStatement,
+            String rootResourceIdentity,
+            String expectedCommandType,
+            ClassLoader loader) {
         if (mappedStatement == null) {
             return failure("ROOT_STATEMENT_MISSING", null);
         }
-
         if (!rootResourceIdentity.equals(mappedStatement.getResource())) {
             return failure("ROOT_RESOURCE_MISMATCH", null);
         }
-
         SqlCommandType commandType = mappedStatement.getSqlCommandType();
         if (commandType == null) {
             return failure("INVARIANT", "mybatis-sql-command-type-unavailable");
@@ -155,47 +242,107 @@ public final class MyBatisSandboxAgent {
         if (!commandType.name().equals(expectedCommandType)) {
             return failure("STATEMENT_KIND_MISMATCH", null);
         }
+        return validateLanguageDriver(mappedStatement.getLang(), loader);
+    }
 
-        LanguageDriver languageDriver = mappedStatement.getLang();
-        if (languageDriver == null) {
-            return failure("INVARIANT", "mybatis-language-driver-unavailable");
+    private static Map<String, Object> mapTypedSandboxFailure(Throwable failure) {
+        if (hasCauseOfType(failure, SlotTrackingSession.OriginBudgetExceededException.class)) {
+            return failure("RAW_ORIGIN_BUDGET_EXCEEDED", null);
         }
-        if (languageDriver.getClass().getClassLoader() != loader) {
-            return failure("INVARIANT", "mybatis-language-driver-not-isolated");
+        if (hasCauseOfType(failure, SlotTrackingXmlScriptBuilder.TrimOverrideUnsupportedException.class)) {
+            return failure("TRIM_OVERRIDE_UNSUPPORTED", null);
         }
+        if (hasCauseOfType(failure, SandboxDtoMap.DtoPropertyUnprovenException.class)) {
+            return failure("DTO_PROPERTY_UNPROVEN", null);
+        }
+        if (hasDtoRawInterpolationFailure(failure)) {
+            return failure("DTO_RAW_INTERPOLATION_UNSUPPORTED", null);
+        }
+        if (hasDtoForEachIterationFailure(failure)) {
+            return failure("DTO_FOREACH_ITERATION_UNSUPPORTED", null);
+        }
+        if (hasCauseOfType(failure, SandboxDtoMap.DtoEnumerationUnsupportedException.class)) {
+            return failure("DTO_ENUMERATION_UNSUPPORTED", null);
+        }
+        if (hasDtoEqualityFailure(failure)) {
+            return failure("DTO_EQUALITY_UNSUPPORTED", null);
+        }
+        if (hasEnumToStringFailure(failure)) {
+            return failure("ENUM_TO_STRING_UNSUPPORTED", null);
+        }
+        return null;
+    }
 
-        SandboxParameterBuilder.BuiltParameter built = SandboxParameterBuilder.build(
-            payloadKind,
-            rawPayload,
-            singleParameterTypeName
-        );
-        BoundSql boundSql = mappedStatement.getBoundSql(built.parameterObject());
+    private static Map<String, Object> finalizeBoundSql(
+            ClassLoader loader,
+            Configuration configuration,
+            SlotTrackingSession slotSession,
+            BoundSql boundSql,
+            Object parameterObject,
+            Map<String, String> foreachLocalKinds,
+            boolean rejectBlankSql) {
         if (boundSql == null) {
             return failure("INVARIANT", "mybatis-bound-sql-unavailable");
         }
-
-        String sql = boundSql.getSql();
-        if (sql == null) {
+        String rawSql = boundSql.getSql();
+        if (rawSql == null) {
             return failure("INVARIANT", "mybatis-bound-sql-text-unavailable");
         }
-        if (sql.isBlank()) {
-            return failure("EMPTY_SQL", null);
-        }
-
         List<ParameterMapping> mappings = boundSql.getParameterMappings();
         if (mappings == null) {
             return failure("INVARIANT", "mybatis-parameter-mappings-unavailable");
         }
 
-        List<Map<String, Object>> snapshots = snapshotMappings(
-            loader,
-            configuration,
-            boundSql,
-            built.parameterObject(),
-            mappings,
-            foreachLocalKinds
+        SlotTrackingSession.ExtractionResult extracted = slotSession.extract(rawSql, mappings.size());
+        if (!extracted.success()) {
+            return failure("INVARIANT", extracted.failureCode());
+        }
+        if (rejectBlankSql && extracted.sql().isBlank()) {
+            return failure("EMPTY_SQL", null);
+        }
+
+        List<Map<String, Object>> snapshots;
+        try {
+            snapshots = snapshotMappings(
+                loader,
+                configuration,
+                boundSql,
+                parameterObject,
+                mappings,
+                foreachLocalKinds
+            );
+        } catch (SandboxDtoMap.DtoPropertyUnprovenException failure) {
+            return failure("DTO_PROPERTY_UNPROVEN", null);
+        }
+        for (int i = 0; i < snapshots.size(); i++) {
+            Map<String, Object> snapshot = snapshots.get(i);
+            snapshot.put("constantNullBinding", slotSession.isConstantNullSlot(i));
+            applyTrackedForeachProvenance(snapshot, slotSession, foreachLocalKinds, i);
+        }
+        return ready(
+            extracted.sql(),
+            XMLLanguageDriver.class.getName(),
+            snapshots,
+            extracted.bindMarkerOffsets(),
+            extracted.observedRawExpressions(),
+            extracted.observedRawOrigins()
         );
-        return ready(sql, languageDriver.getClass().getName(), snapshots);
+    }
+
+    private static void applyTrackedForeachProvenance(
+            Map<String, Object> snapshot,
+            SlotTrackingSession slotSession,
+            Map<String, String> foreachLocalKinds,
+            int slotIndex) {
+        if (!Boolean.TRUE.equals(snapshot.get("capturedValue"))) {
+            return;
+        }
+        String activeRoot = slotSession.foreachLocalRoot(slotIndex);
+        String activeKind = slotSession.foreachLocalKind(slotIndex);
+        boolean admitted = activeRoot != null && activeKind != null
+            && (foreachLocalKinds == null || foreachLocalKinds.isEmpty() || foreachLocalKinds.containsKey(activeRoot));
+        snapshot.put("foreachLocalRoot", admitted ? activeRoot : null);
+        snapshot.put("foreachLocalKind", admitted ? activeKind : null);
     }
 
     private static List<Map<String, Object>> snapshotMappings(
@@ -238,8 +385,7 @@ public final class MyBatisSandboxAgent {
         String foreachLocalRoot = null;
         String foreachLocalKind = null;
         if (capturedValue && property != null && foreachLocalKinds != null && !foreachLocalKinds.isEmpty()) {
-            int dot = property.indexOf('.');
-            String root = dot >= 0 ? property.substring(0, dot) : property;
+            String root = new PropertyTokenizer(property).getName();
             String kind = foreachLocalKinds.get(root);
             if (kind != null) {
                 foreachLocalRoot = root;
@@ -249,6 +395,7 @@ public final class MyBatisSandboxAgent {
 
         boolean valueReady;
         Object copiedValue = null;
+        boolean copiedEnumName = false;
         boolean valueBindingFailure = false;
         String valueDiagnosticType = null;
 
@@ -269,6 +416,7 @@ public final class MyBatisSandboxAgent {
                 if (copy.supported) {
                     valueReady = true;
                     copiedValue = copy.value;
+                    copiedEnumName = rawValue instanceof SandboxEnumValue;
                 } else {
                     valueReady = false;
                     valueBindingFailure = false;
@@ -276,6 +424,9 @@ public final class MyBatisSandboxAgent {
                 }
             } catch (Throwable failure) {
                 rethrowFatal(failure);
+                if (hasCauseOfType(failure, SandboxDtoMap.DtoPropertyUnprovenException.class)) {
+                    throw new SandboxDtoMap.DtoPropertyUnprovenException();
+                }
                 valueReady = false;
                 valueBindingFailure = hasBindingFailure(failure);
                 valueDiagnosticType = deepestDiagnosticType(failure);
@@ -283,7 +434,7 @@ public final class MyBatisSandboxAgent {
         }
 
         MappingMetadata metadata = valueReady
-            ? effectiveMappingMetadata(configuration, mapping, copiedValue)
+            ? effectiveMappingMetadata(configuration, mapping, copiedValue, copiedEnumName)
             : rawMappingMetadata(mapping);
 
         Map<String, Object> entry = new LinkedHashMap<>();
@@ -333,45 +484,93 @@ public final class MyBatisSandboxAgent {
     private static MappingMetadata effectiveMappingMetadata(
             Configuration configuration,
             ParameterMapping mapping,
-            Object runtimeValue) {
-        Class<?> mappingJavaType = mapping.getJavaType();
+            Object runtimeValue,
+            boolean copiedEnumName) {
         JdbcType mappingJdbcType = mapping.getJdbcType();
         JdbcType effectiveJdbcType = (runtimeValue == null && mappingJdbcType == null)
             ? configuration.getJdbcTypeForNull()
             : mappingJdbcType;
-        TypeHandler<?> mappingHandler = mapping.getTypeHandler();
-        TypeHandler<?> effectiveHandler;
-        if (mappingHandler != null) {
-            effectiveHandler = mappingHandler;
-        } else if (runtimeValue == null) {
-            effectiveHandler = ObjectTypeHandler.INSTANCE;
-        } else {
-            TypeHandlerRegistry registry = configuration.getTypeHandlerRegistry();
-            effectiveHandler = registry.getTypeHandler(runtimeValue.getClass(), effectiveJdbcType);
-            if (effectiveHandler == null && effectiveJdbcType != null) {
-                effectiveHandler = registry.getTypeHandler(effectiveJdbcType);
-            }
-        }
-
-        String effectiveJavaType;
-        if (mappingHandler != null) {
-            effectiveJavaType = mappingJavaType == null ? null : mappingJavaType.getName();
-        } else if (runtimeValue != null) {
-            effectiveJavaType = runtimeValue.getClass().getName();
-        } else if (mappingJavaType != null) {
-            effectiveJavaType = mappingJavaType.getName();
-        } else {
-            effectiveJavaType = Object.class.getName();
-        }
-
+        // Stock EnumTypeHandler calls setString only when jdbcType is null and
+        // setObject(..., jdbcType.TYPE_CODE) otherwise. Keep non-VARCHAR explicit
+        // jdbcTypes (e.g. CHAR -> BPCHAR, NVARCHAR/NCHAR -> national) on ObjectTypeHandler
+        // so neither direct bindings nor bind aliases widen enums into VARCHAR.
+        boolean enumNonVarcharJdbc = copiedEnumName && effectiveJdbcType != null
+            && effectiveJdbcType != JdbcType.VARCHAR;
+        boolean enumAlias = copiedEnumName && mapping.getJavaType() == SandboxEnumValue.class
+            && mapping.getTypeHandler() == ObjectTypeHandler.INSTANCE && mappingJdbcType == JdbcType.VARCHAR;
+        TypeHandler<?> mappingHandler = enumNonVarcharJdbc
+            ? ObjectTypeHandler.INSTANCE
+            : (enumAlias ? null : mapping.getTypeHandler());
+        TypeHandler<?> effectiveHandler = resolveEffectiveHandler(
+            configuration,
+            mappingHandler,
+            runtimeValue,
+            effectiveJdbcType
+        );
+        String effectiveJavaType = resolveEffectiveJavaType(
+            mappingHandler,
+            mapping.getJavaType(),
+            runtimeValue
+        );
         return new MappingMetadata(
             effectiveJavaType,
-            mappingJdbcType == null ? null : mappingJdbcType.name(),
-            effectiveJdbcType == null ? null : effectiveJdbcType.name(),
-            effectiveHandler == null ? null : effectiveHandler.getClass().getName(),
+            jdbcTypeName(mappingJdbcType),
+            jdbcTypeName(effectiveJdbcType),
+            className(effectiveHandler),
             mapping.getMode() == null ? null : mapping.getMode().name(),
             mapping.getNumericScale()
         );
+    }
+
+    private static TypeHandler<?> resolveEffectiveHandler(
+            Configuration configuration,
+            TypeHandler<?> mappingHandler,
+            Object runtimeValue,
+            JdbcType effectiveJdbcType) {
+        if (mappingHandler != null) {
+            return mappingHandler;
+        }
+        if (runtimeValue == null) {
+            return ObjectTypeHandler.INSTANCE;
+        }
+        TypeHandlerRegistry registry = configuration.getTypeHandlerRegistry();
+        TypeHandler<?> effectiveHandler = registry.getTypeHandler(
+            runtimeValue.getClass(),
+            effectiveJdbcType
+        );
+        if (effectiveHandler == null && effectiveJdbcType != null) {
+            effectiveHandler = registry.getTypeHandler(effectiveJdbcType);
+        }
+        if (effectiveHandler == null && runtimeValue instanceof UUID) {
+            // Mirror stock fallback for java.util.UUID while keeping unsupported structured types
+            // (List/Map/non-byte[]) fail-closed.
+            return ObjectTypeHandler.INSTANCE;
+        }
+        return effectiveHandler;
+    }
+
+    private static String resolveEffectiveJavaType(
+            TypeHandler<?> mappingHandler,
+            Class<?> mappingJavaType,
+            Object runtimeValue) {
+        if (mappingHandler != null) {
+            return mappingJavaType == null ? null : mappingJavaType.getName();
+        }
+        if (runtimeValue != null) {
+            return runtimeValue.getClass().getName();
+        }
+        if (mappingJavaType != null) {
+            return mappingJavaType.getName();
+        }
+        return Object.class.getName();
+    }
+
+    private static String jdbcTypeName(JdbcType jdbcType) {
+        return jdbcType == null ? null : jdbcType.name();
+    }
+
+    private static String className(Object instance) {
+        return instance == null ? null : instance.getClass().getName();
     }
 
     private static MappingMetadata rawMappingMetadata(ParameterMapping mapping) {
@@ -392,52 +591,18 @@ public final class MyBatisSandboxAgent {
         if (value == null) {
             return CrossLoaderCopy.ready(null);
         }
+        if (value instanceof SandboxEnumValue enumValue) {
+            return CrossLoaderCopy.ready(enumValue.constantName());
+        }
         if (value instanceof Map<?, ?> map) {
-            Map<Object, Object> copy = new LinkedHashMap<>();
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                CrossLoaderCopy copiedKey = copyAcrossLoader(entry.getKey(), sandboxLoader);
-                if (!copiedKey.supported) {
-                    return copiedKey;
-                }
-                CrossLoaderCopy copiedValue = copyAcrossLoader(entry.getValue(), sandboxLoader);
-                if (!copiedValue.supported) {
-                    return copiedValue;
-                }
-                copy.put(copiedKey.value, copiedValue.value);
-            }
-            return CrossLoaderCopy.ready(copy);
+            return copyMapAcrossLoader(map, sandboxLoader);
         }
         if (value instanceof List<?> list) {
-            List<Object> copy = new ArrayList<>(list.size());
-            for (Object item : list) {
-                CrossLoaderCopy copied = copyAcrossLoader(item, sandboxLoader);
-                if (!copied.supported) {
-                    return copied;
-                }
-                copy.add(copied.value);
-            }
-            return CrossLoaderCopy.ready(copy);
+            return copyListAcrossLoader(list, sandboxLoader);
         }
         Class<?> type = value.getClass();
         if (type.isArray()) {
-            Class<?> componentType = type.getComponentType();
-            if (!componentType.isPrimitive() && !SandboxParameterBuilder.isJdkOwned(componentType)) {
-                return CrossLoaderCopy.unsupported(type.getName());
-            }
-            int size = Array.getLength(value);
-            Object copy = Array.newInstance(componentType, size);
-            for (int i = 0; i < size; i++) {
-                CrossLoaderCopy copied = copyAcrossLoader(Array.get(value, i), sandboxLoader);
-                if (!copied.supported) {
-                    return copied;
-                }
-                try {
-                    Array.set(copy, i, copied.value);
-                } catch (IllegalArgumentException e) {
-                    return CrossLoaderCopy.unsupported(type.getName());
-                }
-            }
-            return CrossLoaderCopy.ready(copy);
+            return copyArrayAcrossLoader(value, type, sandboxLoader);
         }
         ClassLoader valueLoader = type.getClassLoader();
         if (valueLoader == sandboxLoader) {
@@ -449,15 +614,73 @@ public final class MyBatisSandboxAgent {
         return CrossLoaderCopy.unsupported(type.getName());
     }
 
+    private static CrossLoaderCopy copyMapAcrossLoader(Map<?, ?> map, ClassLoader sandboxLoader) {
+        Map<Object, Object> copy = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            CrossLoaderCopy copiedKey = copyAcrossLoader(entry.getKey(), sandboxLoader);
+            if (!copiedKey.supported) {
+                return copiedKey;
+            }
+            CrossLoaderCopy copiedValue = copyAcrossLoader(entry.getValue(), sandboxLoader);
+            if (!copiedValue.supported) {
+                return copiedValue;
+            }
+            copy.put(copiedKey.value, copiedValue.value);
+        }
+        return CrossLoaderCopy.ready(copy);
+    }
+
+    private static CrossLoaderCopy copyListAcrossLoader(List<?> list, ClassLoader sandboxLoader) {
+        List<Object> copy = new ArrayList<>(list.size());
+        for (Object item : list) {
+            CrossLoaderCopy copied = copyAcrossLoader(item, sandboxLoader);
+            if (!copied.supported) {
+                return copied;
+            }
+            copy.add(copied.value);
+        }
+        return CrossLoaderCopy.ready(copy);
+    }
+
+    private static CrossLoaderCopy copyArrayAcrossLoader(
+            Object array,
+            Class<?> arrayType,
+            ClassLoader sandboxLoader) {
+        Class<?> componentType = arrayType.getComponentType();
+        if (!componentType.isPrimitive() && !SandboxParameterBuilder.isJdkOwned(componentType)) {
+            return CrossLoaderCopy.unsupported(arrayType.getName());
+        }
+        int size = Array.getLength(array);
+        Object copy = Array.newInstance(componentType, size);
+        for (int i = 0; i < size; i++) {
+            CrossLoaderCopy copied = copyAcrossLoader(Array.get(array, i), sandboxLoader);
+            if (!copied.supported) {
+                return copied;
+            }
+            try {
+                Array.set(copy, i, copied.value);
+            } catch (IllegalArgumentException e) {
+                return CrossLoaderCopy.unsupported(arrayType.getName());
+            }
+        }
+        return CrossLoaderCopy.ready(copy);
+    }
+
     private static Map<String, Object> ready(
             String sql,
             String languageDriverIdentity,
-            List<Map<String, Object>> mappings) {
+            List<Map<String, Object>> mappings,
+            int[] bindMarkerOffsets,
+            List<String> observedRawExpressions,
+            List<List<String>> observedRawOrigins) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", "READY");
         result.put("sql", sql);
         result.put("languageDriverIdentity", languageDriverIdentity);
         result.put("mappings", mappings);
+        result.put("bindMarkerOffsets", bindMarkerOffsets);
+        result.put("observedRawExpressions", new ArrayList<>(observedRawExpressions));
+        result.put("observedRawOrigins", observedRawOrigins);
         return result;
     }
 
@@ -469,13 +692,39 @@ public final class MyBatisSandboxAgent {
         return result;
     }
 
+    private static boolean hasDtoRawInterpolationFailure(Throwable failure) {
+        return hasCauseOfType(failure, SandboxDtoMap.DtoRawInterpolationUnsupportedException.class);
+    }
+
+    private static boolean hasDtoForEachIterationFailure(Throwable failure) {
+        return hasCauseOfType(failure, SandboxDtoMap.DtoForEachIterationUnsupportedException.class);
+    }
+
+    private static boolean hasDtoEqualityFailure(Throwable failure) {
+        return hasCauseOfType(failure, SandboxDtoMap.DtoEqualityUnsupportedException.class);
+    }
+
+    private static boolean hasEnumToStringFailure(Throwable failure) {
+        return hasCauseOfType(failure, SandboxEnumValue.EnumToStringUnsupportedException.class);
+    }
+
+    private static boolean hasCauseOfType(Throwable failure, Class<? extends Throwable> expected) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = failure;
+        while (current != null && visited.add(current)) {
+            if (expected.isInstance(current)) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
     private static boolean hasBindingFailure(Throwable failure) {
         Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         Throwable current = failure;
         while (current != null && visited.add(current)) {
-            String name = current.getClass().getName();
-            if ("org.apache.ibatis.binding.BindingException".equals(name)
-                    || "org.apache.ibatis.reflection.ReflectionException".equals(name)) {
+            if (current instanceof BindingException || current instanceof ReflectionException) {
                 return true;
             }
             current = current.getCause();

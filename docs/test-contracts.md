@@ -185,12 +185,177 @@ The dedicated PostgreSQL runtime test also compares independent stock MyBatis JD
 with the exact materialized artifact for a bounded uncast numeric, boolean, VARCHAR and typed-null
 corpus. PostgreSQL `pg_typeof` and text values are compared; independent untyped literal controls
 establish the discrimination. A mismatch fails the test, and each case reports its observed types.
-No temporal/binary or all-context equivalence is implied by this corpus.
+A separate nullable Integer control compares stock default JDBC OTHER and the materialized
+plain NULL inside COALESCE with a text alternative. For PostgreSQL, CHAR and BLOB nulls use
+character and oid respectively. VARCHAR and VARBINARY continue to use varchar and bytea.
+Renderer tests also cover pgjdbc's unspecified temporal nulls and rejection of national character nulls.
+PostgreSQL and Oracle reject the national string setter. MySQL artifacts restore the
+connection collation after decoding backslash and NUL bytes. The PostgreSQL differential
+also verifies that disabling binary transfer changes the setFloat parameter type to
+double precision. Target tests reject unknown, disabled and conflicting driver modes.
+PostgreSQL text and VARCHAR null tests require a verified extended query with varchar
+binding. They cover conflicting URL and connection properties, unspecified string types,
+simple queries and service settings. A CHAR null retains its independent character cast.
+SQL Server LocalTime and LocalDateTime require verified time and datetime2 declarations.
+The plan fingerprint and delivery tests cover changes to these settings after approval.
+The PostgreSQL timestamp-cast regression rejects non-null Instant and java.util.Date where
+a zoned literal would change the time. Conversely, casts to zoned types reject JDBC Date, Time
+and Timestamp where a local literal would lose the driver offset. OffsetDateTime retains
+independent range and precision tests.
+PostgreSQL date, timestamp and numeric bounds, Oracle CE year and offset limits and MySQL exact decimal casts
+have renderer tests. Oracle refuses non-null Float and Double without a verified JDBC binding
+mode and rejects Instant and java.util.Date without the driver conversion zone. Positive controls
+retain representable BigDecimal and OffsetDateTime values. SQLite renderer tests distinguish BigInteger text from integer literals and
+preserve the widened Float value. H2 tests reject non-null Instant, java.util.Date and JDBC
+Date, Time and Timestamp values without verified session-zone semantics. Tests cover direct
+handlers and UnknownTypeHandler resolution, including positive controls for java.time local
+values and plain NULL for typed parameters in mixed-type COALESCE. H2 also retains OffsetDateTime
+and external markers after ARRAY constructors.
+SQL Server tests reject non-null Instant and java.util.Date and check OffsetDateTime at scale seven.
+They reject non-null legacy Time and Timestamp setters with connection-dependent SQL types.
+For ISNULL with a fractional fallback, tests check decimal(38, 0) for supported DECIMAL and
+NUMERIC nulls and reject exact-number nulls with only a Java type and JDBC OTHER.
+SQL_VARIANT_PROPERTY fixtures check TINYINT and REAL null declarations for declared and
+effective JDBC types. Oracle rejects JDBC OTHER nulls even with an Integer mapping.
+Oracle REAL, FLOAT and DOUBLE nulls use NUMBER in NVL. SQL Server byte tests cover
+the unsigned TINYINT conversion at both signed byte limits and retain signed SMALLINT
+for shorts. DATALENGTH and ISNULL artifact tests distinguish varbinary(8000) for
+BINARY and VARBINARY nulls from varbinary(max) for LONGVARBINARY and BLOB nulls.
+They check the SQL for a 9,000-byte fallback without executing it on SQL Server.
+Non-null national text and binary tests check empty values and both sides of the
+4,000 UTF-16 unit and 8,000 byte boundaries. Escaped quotes still count as one unit.
+Effective OTHER nulls fail even when a Java Integer mapping is available.
+A Byte or byte array alone cannot establish the SQL Server null declaration. Tests
+require a supported JDBC type and reject both missing metadata and effective OTHER.
+MySQL tests cover default, enabled, disabled and unknown fractional-second settings,
+including URL overrides, unavailable metadata and a change between approval and dispatch.
+They also check whole seconds, exact microseconds and excess precision.
+SQL Server tests distinguish explicit national string nulls from nulls whose type depends on driver settings.
+Non-null SQL Server strings accept the national string setter (`NStringTypeHandler`) and also
+accept `StringTypeHandler` when `sendStringParametersAsUnicode` is verified `true` (default or
+explicit across URL and properties). Tests cover ordinary strings, characters, misleading JDBC
+hints, verified/unverified driver modes, and a DTO field mapped with the stock `NStringTypeHandler`.
+Oracle and MySQL tests reject UUID objects and retain explicitly supplied UUID text.
+MySQL Float tests cover client and server preparation agreement and refusal for both signs
+of 0.1f. SQL Server tests check the widened Float expression, the SQL emitted for a
+SQL_VARIANT_PROPERTY type probe and precision-mode agreement for BigDecimal and BigInteger.
+These tests do not establish cross-database runtime equivalence.
+
+Stock MyBatis controls distinguish a Map subclass from a bean with a size field and demonstrate
+that trim overrides can discard markers while keeping both mappings. Preparation tests exercise
+ambiguous XML-only roots, indexed keys, captured bean fields and active versus skipped trim branches.
+An XML-only DTO cannot derive the getter type for a date from JSON text. Direct bindings and
+bind aliases fail before a plan is created. Tests also reject DTO stringification in `bind`
+and retain ordinary field binding on a mapper-backed DTO with captured property types.
+Active mappings reject a normalized XML class name that differs from the mapper DTO.
+The nested DTO fixture checks the JVM binary name in XML and the canonical name in
+the Java method signature. It rejects mismatched packages, owners and separators.
+The stock MyBatis alias registry independently resolves the binary name and rejects
+the dotted nested class name. XML capture accepts a separate DTO at the configured
+per-file limit and rejects it when only the mapper fits.
+Both capture adapters read a separate uncommitted DTO after its last implements
+clause is removed and verify the synchronized source snapshot.
+Tests convert JSON arrays in primitive array fields and lists of string arrays, with negative
+controls for primitive nulls, overflow and incompatible element types.
+DTO capture refuses a static getter that shadows a defaultable field. It accepts primitive
+boolean get/is pairs and rejects ambiguous boxed pairs.
+The XML project fixture reads a LocalDate getter and an int field from Java source, checks
+JSON conversion for direct and bind-alias values, rejects missing active reference bindings,
+explicit primitive nulls, malformed, unknown or out-of-range input and invalidates stale DTO snapshots.
+Stock bean comparisons cover all eight primitive defaults and conditional SQL. Source fixtures
+exclude application constructors, instance initialization and computed getters from that proof. The Java annotation fixture
+checks getter type and source capture. Engine tests reject unproven DTO bindings without
+blocking an independent scalar argument. The PostgreSQL renderer test checks a DATE literal
+for a JSON date string after mapper-backed DTO preparation.
+The engine rejects structured JSON for scalar and temporal properties while preserving
+declared string-keyed maps. Decimal properties accept integral tokens, including exact
+large BigDecimal values. Float and Double retain their finite range checks. Scalar,
+DTO and array tests reject negative zero entered as -0, -0.0 or -0.000e+02 for
+floating-point types. Exact integer and BigDecimal fields still accept zero with a
+minus sign. Tests also cover negative underflow, runtime capture and plan fingerprints.
+Positive zero remains supported. A null reference can skip a conditional
+binding, including an enum property with no captured constants. Primitive nulls, active null
+DTO bindings and non-null enum properties without constant metadata remain unsupported.
+Stock MyBatis comparisons cover bare and qualified reads of omitted declared references
+and absent properties. Stock MyBatis reports a captured value even for a literal null.
+Generated null tests distinguish a direct constant from a DTO read
+even when the same name is rebound between placeholders.
+The binary binding tests exercise both Java byte array names (source and JVM descriptor),
+the unnamed array alias and explicit BLOB and VARBINARY nulls. The PostgreSQL differential
+compares the resulting oid and bytea types with stock MyBatis. The caller parity tests
+compare the root and SQL branch against the stock parameter resolver and language driver
+for null and populated arrays, lists and collections, including an explicitly named byte array.
+A parameter declared as `Object` also rejects ambiguous `size` access but permits an explicit
+indexed key. Both qualified and simple Object property names support scalar values and apply
+the same ambiguity check to structured JSON. The same rule applies to JSON objects in `Object` elements of lists and collections,
+in `Object` values of maps, and in untyped entries of concrete maps. Explicit nested maps retain
+OGNL entry counts and indexed key access. A declared scalar element rejects structured input.
+The XML capture fixture excludes serialVersionUID, class and dollar-prefixed properties
+from DTO type and primitive-default inference. Caller tests cover nullable direct Map and DTO inputs.
+For single unaliased `Long[]`, `byte[]` and `Object` arguments, tests compare the prepared SQL
+with stock `ParamNameResolver` and `XMLLanguageDriver`. A null argument resets the local
+`value` binding before raw interpolation. A populated array or plain object keeps the local
+binding. Both paths retain the same caller approval requirement.
+A shared expression repeated twice needs both occurrences for each attributed caller.
+Removing one occurrence blocks preparation.
+A direct typed Map preserves the caller and value for both `#{id}` and `#{[id]}`.
+For a single unnamed enum, stock MyBatis and sandbox tests compare conditional SQL for bare
+names that coincide with internal sandbox fields. Custom name and ordinal getters remain blocked.
+The XML fixture rejects shadowed name and ordinal fields, including a constant-specific field,
+a private boolean, a getter and a constant reference. An unknown alias retains scalar fallback.
+Metadata tests verify that caller mutation cannot reorder ordinals or remove captured properties.
+The Java annotation fixture follows a newly added parent in an uncommitted interface edit,
+checks inherited getter detection and verifies that editing the parent invalidates the capture.
+The XML adapter fixture captures two successive parent additions from uncommitted documents
+in one invocation and checks the inherited getter and source snapshots.
+Projection tests reject padded DTO type names, preserve the exact valid name and
+bound repeated fragment expansion by node and text cost, including property replacements.
+A small shared graph remains admissible. Separate source and expanded text limits
+bound traversal and substitution. The length oracle compares escaped delimiters,
+missing keys and default values with the stock MyBatis property parser. Nested
+include tests preserve raw caller approval for escaped references and reject
+multiplicative substitutions before allocating the next property scope.
+Only a declared property triggers a scope copy. Whitespace and comments still count
+as visited nodes. Tests distinguish explicit empty keys and values from missing
+attributes and reject duplicate names within one include before caller discovery.
+Sequential enum binding tests cover 4,096 names
+in one scope and distinguish conditional shadows from assignments in every branch.
+Stock MyBatis comparisons preserve whitespace in bind names and caller approval for
+a scalar foreach item named _parameter that sets value without an earlier local bind.
+The raw interpolation tests preserve caller approval for value when a foreach item
+shadows _parameter with a list. A raw token in that scope preserves conditional
+placeholder evidence and distinguishes generated list indexes from caller-supplied map keys.
+A parser counter verifies that repeated assignments share
+root extraction while each observation still resolves the active aliases independently.
+The bound enum test checks PostgreSQL materialization of the constant name even when a custom
+`toString()` prevents raw interpolation. A bound alias with explicit VARCHAR must preserve the
+same name and string handler as the implicit mapping. An unrelated ObjectTypeHandler
+cannot establish enum provenance.
+
+`Pr2EndToEndRegressionTest` exercises the Database Tools lexer and MySQL rendering together.
+Tracked LIMIT and OFFSET arguments require unsigned integer literals while ordinary expressions
+retain exact decimal casts. The same suite checks JSON input through preparation for nested
+string-keyed maps, including indexed caller and foreach bindings. Raw HashMap and LinkedHashMap
+parameters accept JSON objects through JDK maps. Raw Map remains unsupported. SQLite lexer tests cover
+markers adjacent to keywords on either side. Generated foreach indexes retain a runtime raw
+approval record even when the index shadows the collection name. The item retains its caller
+origin across that shadowing and wins when the item and index names coincide. Unapproved map
+keys remain rejected even in the index position. `SlotTrackingLanguageDriverTest` also checks
+that sequential and random-access lists yield identical origins without indexed reads.
+A Map.Entry inside either list retains its collection origin even when its key equals its
+position. Other elements use the generated ordinal observed during MyBatis iteration.
+OGNL membership tests compare DTOs and genuine maps to stock MyBatis and reject ambiguous
+nested objects. Raw interpolation via a bind alias requires preview. Tests track caller origins
+across reassignments and branches and verify that missing raw approval still blocks preparation.
+For a single unaliased simple parameter, MyBatis can overwrite a constant `value` bind
+before raw evaluation. `Pr2EndToEndRegressionTest` verifies the input requires explicit
+confirmation, cannot be retained, and reaches preparation only with raw approval.
 The diagnostic candidate 61ce9d3e16a237429f54febbecb87d4b00d5a937 (CI 47565123923)
 confirmed nine type-only divergences: TINYINT/SMALLINT inferred integer, REAL/DOUBLE inferred
 numeric, integral DECIMAL inferred integer, and VARCHAR inferred unknown. Explicit type-preserving
-casts use the existing stock binding specification and retain E-string escaping. The unchanged
-20-case oracle is the acceptance authority for the corrected candidate, not the rendering unit test.
+casts use the existing stock binding specification and retain E-string escaping. The runtime
+oracle retains the 20 original cases and adds a non-null Long bound via bare `#{value}`
+and CHAR, BLOB and VARBINARY nulls. All 24 cases must match stock MyBatis, including PostgreSQL type inference for small Long values.
 
 The multi-binding native result additionally requires a fresh grid, exact indexed row/column shape
 and values, and one evaluation of the scenario-specific database sequence predicate. Independent
@@ -298,6 +463,14 @@ requirement may be consumed by both `#{...}` and `${...}`. `PreparedExecution.ra
 preserves the affected requirement identity/origin so approval and non-retention policy remain
 enforceable. Raw text must not synthesize, delete, escape or mutate authoritative `#{...}`
 topology.
+
+The sandbox charges one entry per raw observation plus two per active assignment in its
+ordered origin snapshot. A preparation may retain at most 1,048,576 such entries and
+1,048,576 UTF-16 code units of raw expression text. Exceeding either limit fails before
+copying the next snapshot with `mybatis-raw-origin-budget-exceeded`.
+`SlotTrackingLanguageDriverTest` covers both boundaries, reset, scope rollback and repeated
+long expressions inside `foreach`.
+`P2OgnlSafetyAdmissionTest` counts enum classifications across growing and diverging histories.
 
 The registered path still fails closed for capability boundaries that P2 does not own: arbitrary
 application TypeHandlers/LanguageDrivers, executable class/static OGNL outside the maintained

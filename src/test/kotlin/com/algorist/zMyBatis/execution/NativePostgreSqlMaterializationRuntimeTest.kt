@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.execution
 import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
+import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
 import com.algorist.zMyBatis.core.execution.ResolvedExecutionTarget
@@ -163,6 +164,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 orderedBindings = bindings,
                 rawInterpolations = captured.rawInterpolations,
                 preparationMetadata = captured.preparationMetadata,
+                bindMarkerOffsets = sql.indices.filter { sql[it] == '?' },
             )
             val dbDataSource = resolveDbDataSource(project, fixture.dataSource)
             val target = materializationTarget(dbDataSource)
@@ -171,7 +173,12 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 is PreparedExecutionPlanResult.Failed ->
                     error("native PostgreSQL materialized plan creation failed: ${frozen.failure.code}")
             }
-            val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan)) {
+            val artifact = when (
+                val materialized = NativeExecutionPlanMaterializer.materialize(
+                    plan,
+                    DatabaseToolsSqlLexicalContextValidator(project),
+                )
+            ) {
                 is PreparedPlanSqlMaterializationResult.Ready -> materialized.artifact
                 is PreparedPlanSqlMaterializationResult.Failed ->
                     error(
@@ -247,7 +254,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 is PreparedExecutionPlanResult.Ready -> frozen.plan
                 is PreparedExecutionPlanResult.Failed -> error("differential plan failed: ${frozen.failure.code}")
             }
-            val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan)) {
+            val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan, DatabaseToolsSqlLexicalContextValidator(project))) {
                 is PreparedPlanSqlMaterializationResult.Ready -> materialized.artifact
                 is PreparedPlanSqlMaterializationResult.Failed ->
                     error("differential materialization failed: ${materialized.failure.code}")
@@ -288,7 +295,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
     private data class ScalarDifferentialCase(
         val name: String,
         val javaType: String,
-        val jdbcType: String,
+        val jdbcType: String?,
         val stockValue: Any?,
         val callerValue: InputValue,
         val expectedPostgreSqlType: String,
@@ -299,6 +306,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
     // Observe uncast server types and values using independent stock parameter
     // resolution. Keep the existing native/session and BIGINT regression tests.
     fun testUncastScalarBindingsMatchStockMyBatisJdbcSemantics() {
+        val doublePrecision = "double precision"
         val cases = listOf(
             ScalarDifferentialCase("byte-min", "java.lang.Byte", "TINYINT", Byte.MIN_VALUE,
                 InputValue.IntegerValue(BigInteger.valueOf(Byte.MIN_VALUE.toLong())), "smallint"),
@@ -310,6 +318,8 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 InputValue.IntegerValue(BigInteger.valueOf(Int.MIN_VALUE.toLong())), "integer"),
             ScalarDifferentialCase("integer-max", "java.lang.Integer", "INTEGER", Int.MAX_VALUE,
                 InputValue.IntegerValue(BigInteger.valueOf(Int.MAX_VALUE.toLong())), "integer"),
+            ScalarDifferentialCase("long-untyped", Long::class.javaObjectType.name, null, 42L,
+                InputValue.IntegerValue(BigInteger.valueOf(42)), "bigint"),
             ScalarDifferentialCase("long-min", "java.lang.Long", "BIGINT", Long.MIN_VALUE,
                 InputValue.IntegerValue(BigInteger.valueOf(Long.MIN_VALUE)), "bigint"),
             ScalarDifferentialCase("long-max", "java.lang.Long", "BIGINT", Long.MAX_VALUE,
@@ -319,9 +329,9 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
             ScalarDifferentialCase("real-rounding", "java.lang.Float", "REAL", 0.1f,
                 InputValue.DecimalValue(BigDecimal("0.1")), "real"),
             ScalarDifferentialCase("double-fraction", "java.lang.Double", "DOUBLE", 12.5,
-                InputValue.DecimalValue(BigDecimal("12.5")), "double precision"),
+                InputValue.DecimalValue(BigDecimal("12.5")), doublePrecision),
             ScalarDifferentialCase("double-rounding", "java.lang.Double", "DOUBLE", 0.1,
-                InputValue.DecimalValue(BigDecimal("0.1")), "double precision"),
+                InputValue.DecimalValue(BigDecimal("0.1")), doublePrecision),
             ScalarDifferentialCase("decimal-integral", "java.math.BigDecimal", "DECIMAL", BigDecimal("42"),
                 InputValue.DecimalValue(BigDecimal("42")), "numeric"),
             ScalarDifferentialCase("decimal-scale", "java.math.BigDecimal", "DECIMAL", BigDecimal("13.7500"),
@@ -335,9 +345,15 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
             ScalarDifferentialCase("real-null", "java.lang.Float", "REAL", null,
                 InputValue.NullValue, "real"),
             ScalarDifferentialCase("double-null", "java.lang.Double", "DOUBLE", null,
-                InputValue.NullValue, "double precision"),
+                InputValue.NullValue, doublePrecision),
             ScalarDifferentialCase("decimal-null", "java.math.BigDecimal", "DECIMAL", null,
                 InputValue.NullValue, "numeric"),
+            ScalarDifferentialCase("char-null", String::class.java.name, "CHAR", null,
+                InputValue.NullValue, "character"),
+            ScalarDifferentialCase("blob-null", ByteArray::class.java.name, "BLOB", null,
+                InputValue.NullValue, "oid"),
+            ScalarDifferentialCase("varbinary-null", ByteArray::class.java.name, "VARBINARY", null,
+                InputValue.NullValue, "bytea"),
             ScalarDifferentialCase("varchar-null", "java.lang.String", "VARCHAR", null,
                 InputValue.NullValue, "character varying"),
         )
@@ -346,7 +362,14 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
             val databaseId = MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.POSTGRESQL)
             val target = materializationTarget(resolveDbDataSource(project, fixture.dataSource))
             val divergences = mutableListOf<String>()
+            withOracleConnection(checkNotNull(fixture.dataSource.url) + "&binaryTransfer=false") { connection ->
+                connection.prepareStatement("SELECT pg_typeof(?)::text").use { statement ->
+                    statement.setFloat(1, 0.1f)
+                    assertEquals(doublePrecision, singleTextResult(statement))
+                }
+            }
             withOracleConnection(checkNotNull(fixture.dataSource.url)) { connection ->
+                assertUnspecifiedIntegerNull(connection, target, databaseId)
                 // Independent controls prove that pg_typeof observes literal inference,
                 // not the type of an outer cast added for result presentation.
                 val negativeControls = mapOf("42" to "integer", "11.25" to "numeric", "'text'" to "unknown")
@@ -356,7 +379,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 }
 
                 cases.forEach { case ->
-                    val binding = "#{value,javaType=${case.javaType},jdbcType=${case.jdbcType}}"
+                    val binding = case.jdbcType?.let { "#{value,javaType=${case.javaType},jdbcType=$it}" } ?: "#{value}"
                     val script = "<script>SELECT pg_typeof($binding)::text, ($binding)::text</script>"
                     var reference: ScalarObservation? = null
                     var candidate: ScalarObservation? = null
@@ -395,7 +418,7 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                             is PreparedExecutionPlanResult.Ready -> frozen.plan
                             is PreparedExecutionPlanResult.Failed -> error("plan: ${frozen.failure.code}")
                         }
-                        val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan)) {
+                        val artifact = when (val materialized = NativeExecutionPlanMaterializer.materialize(plan, DatabaseToolsSqlLexicalContextValidator(project))) {
                             is PreparedPlanSqlMaterializationResult.Ready -> materialized.artifact
                             is PreparedPlanSqlMaterializationResult.Failed -> error("materialization: ${materialized.failure.code}")
                         }
@@ -419,6 +442,39 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
         } finally {
             fixture.dispose()
         }
+    }
+
+    private fun assertUnspecifiedIntegerNull(
+        connection: Connection,
+        target: ResolvedExecutionTarget,
+        databaseId: MyBatisDatabaseId,
+    ) {
+        val script = "<script>SELECT COALESCE(#{v,javaType=java.lang.Integer}, 'fallback')</script>"
+        val configuration = Configuration().apply { this.databaseId = databaseId.value }
+        val statement = MappedStatement.Builder(
+            configuration,
+            "fixture.StockScalarOracle.nullableInteger",
+            XMLLanguageDriver().createSqlSource(configuration, script, Map::class.java),
+            SqlCommandType.SELECT,
+        ).build()
+        val parameters = mapOf<String, Int?>("v" to null)
+        val boundSql = statement.getBoundSql(parameters)
+        val stock = connection.prepareStatement(boundSql.sql).use {
+            configuration.newParameterHandler(statement, parameters, boundSql).setParameters(it)
+            singleTextResult(it)
+        }
+        assertEquals("fallback", stock)
+        val captured = prepareBindingExecution(
+            script,
+            listOf(Triple(Int::class.javaObjectType.name, "v", InputValue.NullValue)),
+            databaseId,
+        )
+        val plan = PreparedExecutionPlanner.freeze(captured, target) as PreparedExecutionPlanResult.Ready
+        val result = NativeExecutionPlanMaterializer.materialize(
+            plan.plan,
+            DatabaseToolsSqlLexicalContextValidator(project),
+        ) as PreparedPlanSqlMaterializationResult.Ready
+        assertEquals(stock, connection.prepareStatement(result.artifact.executionSql).use(::singleTextResult))
     }
 
     private fun scalarObservation(statement: PreparedStatement): ScalarObservation =
@@ -653,6 +709,8 @@ class NativePostgreSqlMaterializationRuntimeTest : BasePlatformTestCase() {
                 ),
                 dataSourceDisplayName = "native materialization runtime fixture",
             ),
+            // Both fixture connections use pinned pgjdbc with default binary transfer.
+            bindingModes = JdbcBindingModes(postgresBinaryFloat4 = true, postgresVarchar = true),
             effectiveDatabaseId = MyBatisDatabaseId(ConventionalMyBatisDatabaseIds.POSTGRESQL),
         )
 

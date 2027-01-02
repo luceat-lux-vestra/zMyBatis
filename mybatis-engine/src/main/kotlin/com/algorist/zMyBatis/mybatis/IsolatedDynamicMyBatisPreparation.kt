@@ -2,6 +2,7 @@ package com.algorist.zMyBatis.mybatis
 
 import com.algorist.zMyBatis.core.input.InternalBindingKind
 import com.algorist.zMyBatis.core.preparation.PreparationFailure
+import org.apache.ibatis.reflection.property.PropertyTokenizer
 import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Type
 import java.net.URLClassLoader
@@ -227,7 +228,7 @@ internal object IsolatedDynamicMyBatisPreparation {
         admittedForeachLocals: Map<String, InternalBindingKind>,
     ): MyBatisForeachLocalSnapshot? {
         if (admittedForeachLocals.isEmpty()) return null
-        val root = property.substringBefore('.')
+        val root = PropertyTokenizer(property).name
         val kind = admittedForeachLocals[root] ?: return null
         return MyBatisForeachLocalSnapshot(root, kind)
     }

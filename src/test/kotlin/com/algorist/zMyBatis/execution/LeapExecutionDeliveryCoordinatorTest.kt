@@ -3,6 +3,7 @@ package com.algorist.zMyBatis.execution
 import com.algorist.zMyBatis.core.execution.ExecutionTargetDescriptor
 import com.algorist.zMyBatis.core.execution.ExecutionTargetId
 import com.algorist.zMyBatis.core.execution.ExplicitSchemaIdentity
+import com.algorist.zMyBatis.core.execution.JdbcBindingModes
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlan
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanResult
 import com.algorist.zMyBatis.core.execution.PreparedExecutionPlanner
@@ -12,6 +13,7 @@ import com.algorist.zMyBatis.core.execution.TargetResolutionFailure
 import com.algorist.zMyBatis.core.execution.TargetResolutionFailureKind
 import com.algorist.zMyBatis.core.preparation.PreparationMetadata
 import com.algorist.zMyBatis.core.preparation.PreparedExecution
+import com.algorist.zMyBatis.core.source.ConventionalMyBatisDatabaseIds
 import com.algorist.zMyBatis.core.source.MyBatisDatabaseId
 import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.core.source.SourceRevision
@@ -141,6 +143,26 @@ class LeapExecutionDeliveryCoordinatorTest {
     }
 
     @Test
+    fun driverBindingModesMustRemainVerifiedThroughDelivery() {
+        for ((db, modes) in listOf(
+            "MySQL" to JdbcBindingModes(mysqlFractionalSeconds = true),
+            "MySQL" to JdbcBindingModes(mysqlUtf8 = true),
+            ConventionalMyBatisDatabaseIds.POSTGRESQL to JdbcBindingModes(postgresVarchar = true),
+            ConventionalMyBatisDatabaseIds.POSTGRESQL to JdbcBindingModes(postgresBinaryFloat4 = true),
+            ConventionalMyBatisDatabaseIds.MSSQL to JdbcBindingModes(mssqlTime = true),
+            ConventionalMyBatisDatabaseIds.MSSQL to JdbcBindingModes(mssqlDateTime2 = true),
+            ConventionalMyBatisDatabaseIds.MSSQL to JdbcBindingModes(mssqlSendStringParametersAsUnicode = true),
+        )) {
+            val original = resolvedTarget(db)
+            val verified = original.copy(bindingModes = modes)
+            val frozen = plan(verified)
+            assertTrue(planMatchesResolvedTarget(frozen, verified))
+            assertFalse(planMatchesResolvedTarget(frozen, original))
+            assertTrue(frozen.fingerprint != plan(original).fingerprint)
+        }
+    }
+
+    @Test
     fun coordinatorComposesMaintainedDeliveryBoundaries() {
         val coordinator = sourceText(
             "src/main/kotlin/com/algorist/zMyBatis/execution/LeapExecutionDeliveryCoordinator.kt",
@@ -149,7 +171,7 @@ class LeapExecutionDeliveryCoordinatorTest {
         val firstAdmission = coordinator.indexOf("val initialTarget = when (")
         val candidate = coordinator.indexOf("candidateAdapter.requestCandidate(")
         val continuation = coordinator.indexOf("private fun continueWithCandidate(")
-        val materialization = coordinator.indexOf("NativeExecutionPlanMaterializer.materialize(plan)", continuation)
+        val materialization = coordinator.indexOf("NativeExecutionPlanMaterializer.materialize(plan, lexicalValidator)", continuation)
         val approval = coordinator.indexOf("approvalAdapter.requestApproval(", materialization)
         val approvedDelivery = coordinator.indexOf("private fun deliverApproved(")
         val secondAdmission = coordinator.indexOf("val deliveryTarget = when (", approvedDelivery)

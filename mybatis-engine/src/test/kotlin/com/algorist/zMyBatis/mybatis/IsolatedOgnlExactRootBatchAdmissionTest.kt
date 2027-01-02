@@ -36,6 +36,29 @@ class IsolatedOgnlExactRootBatchAdmissionTest {
     }
 
     @Test
+    fun namedPropertiesPreserveRootAndExpressionContext() {
+        val roots = setOf("order")
+        assertEquals(
+            IsolatedOgnlAstAdmission.Result.Admitted,
+            IsolatedOgnlAstAdmission.inspect(listOf("order.id"), roots),
+        )
+        assertEquals(
+            IsolatedOgnlAstAdmission.Result.UnprovenProperty("other"),
+            IsolatedOgnlAstAdmission.inspect(listOf("other.id"), roots),
+        )
+        val denied = "classLoader"
+        val reason = "ASTProperty[class]"
+        assertEquals(
+            IsolatedOgnlAstAdmission.Result.Unsupported(reason, denied),
+            IsolatedOgnlAstAdmission.inspectExactRootProperty(denied, denied),
+        )
+        assertEquals(
+            IsolatedOgnlAstAdmission.Result.Unsupported(reason),
+            IsolatedOgnlAstAdmission.inspect(listOf("order.$denied"), roots),
+        )
+    }
+
+    @Test
     fun ordinaryDynamicAdmissionKeepsItsPreexistingFailureShape() {
         val oversized = "a".repeat(65_537)
         assertEquals(

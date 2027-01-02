@@ -13,7 +13,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.ognl.ASTProperty;
 import org.apache.ibatis.ognl.MethodAccessor;
+import org.apache.ibatis.ognl.Node;
+import org.apache.ibatis.ognl.ObjectElementsAccessor;
 import org.apache.ibatis.ognl.Ognl;
 import org.apache.ibatis.ognl.OgnlContext;
 import org.apache.ibatis.ognl.OgnlException;
@@ -37,6 +40,14 @@ public final class OgnlSandboxGuard {
         "classLoader",
         "declaringClass",
         "protectionDomain"
+    );
+
+    private static final Set<String> AMBIGUOUS_MAP_PSEUDO_PROPERTIES = Set.of(
+        "size",
+        "keys",
+        "keySet",
+        "values",
+        "isEmpty"
     );
 
     private static final Class<?>[] METHOD_LOCKED_TYPES = new Class<?>[] {
@@ -239,23 +250,119 @@ public final class OgnlSandboxGuard {
                 throw new IllegalStateException("mybatis-ognl-property-accessor-unavailable", e);
             }
         }
+
+        // Mapper-identified beans use field-lookup semantics rather than Map pseudo-properties.
+        // XML-only roots and untyped nested objects fail closed on non-indexed dot access to the five
+        // Map pseudo-property names (matching OGNL MapPropertyAccessor's indexedAccess rule) so
+        // explicit indexed lookups like filters['size'] continue to read the stored key.
+        PropertyAccessor dtoAccessor = new PropertyAccessor() {
+            @Override
+            public Object getProperty(OgnlContext context, Object target, Object name) {
+                SandboxDtoMap dto = (SandboxDtoMap) target;
+                if (dto.isAmbiguousMap()
+                        && name instanceof String propertyName
+                        && !isIndexedPropertyAccess(context)
+                        && AMBIGUOUS_MAP_PSEUDO_PROPERTIES.contains(propertyName)) {
+                    throw new SecurityException(
+                        "OGNL ambiguous DTO/Map pseudo-property access denied: " + propertyName
+                    );
+                }
+                return dto.get(name);
+            }
+
+            @Override
+            public void setProperty(OgnlContext context, Object target, Object name, Object value) {
+                throw new SecurityException("OGNL property mutation denied");
+            }
+
+            @Override
+            public String getSourceAccessor(OgnlContext context, Object target, Object index) {
+                throw new SecurityException("OGNL bytecode compilation denied");
+            }
+
+            @Override
+            public String getSourceSetter(OgnlContext context, Object target, Object index) {
+                throw new SecurityException("OGNL bytecode compilation denied");
+            }
+        };
+        OgnlRuntime.setPropertyAccessor(
+            SandboxDtoMap.class,
+            new GuardedPropertyAccessor(dtoAccessor, false)
+        );
+
+        // OGNL membership enumerates elements independently of property access.
+        // A DTO is one object, even though the sandbox stores its fields in a map.
+        ObjectElementsAccessor objectElements = new ObjectElementsAccessor();
+        OgnlRuntime.setElementsAccessor(SandboxDtoMap.class, target -> {
+            if (((SandboxDtoMap) target).isAmbiguousMap()) {
+                throw new SandboxDtoMap.DtoEnumerationUnsupportedException();
+            }
+            return objectElements.getElements(target);
+        });
+
+        PropertyAccessor enumAccessor = new PropertyAccessor() {
+            @Override
+            public Object getProperty(OgnlContext context, Object target, Object name) {
+                return ((SandboxEnumValue) target).readProperty(name);
+            }
+
+            @Override
+            public void setProperty(OgnlContext context, Object target, Object name, Object value) {
+                throw new SecurityException("OGNL property mutation denied");
+            }
+
+            @Override
+            public String getSourceAccessor(OgnlContext context, Object target, Object index) {
+                throw new SecurityException("OGNL bytecode compilation denied");
+            }
+
+            @Override
+            public String getSourceSetter(OgnlContext context, Object target, Object index) {
+                throw new SecurityException("OGNL bytecode compilation denied");
+            }
+        };
+        OgnlRuntime.setPropertyAccessor(
+            SandboxEnumValue.class,
+            new GuardedPropertyAccessor(enumAccessor, false)
+        );
+    }
+
+    private static boolean isIndexedPropertyAccess(OgnlContext context) {
+        if (context == null) {
+            return false;
+        }
+        Node current = context.getCurrentNode();
+        if (current == null) {
+            return false;
+        }
+        Node node = current.jjtGetParent();
+        if (node != null && !(node instanceof ASTProperty)) {
+            node = node.jjtGetParent();
+        }
+        return node instanceof ASTProperty property && property.isIndexedAccess();
     }
 
     private static boolean isAllowedObjectTarget(Object target) {
-        if (target == null) {
-            return true;
-        }
-        Class<?> cls = target.getClass();
-        return cls.isArray()
+        return target == null
+            || isAllowedContainerTarget(target)
+            || isAllowedScalarTarget(target);
+    }
+
+    private static boolean isAllowedContainerTarget(Object target) {
+        return target.getClass().isArray()
             || target instanceof Map<?, ?>
             || target instanceof Collection<?>
             || target instanceof Iterator<?>
-            || target instanceof Enumeration<?>
-            || target instanceof CharSequence
+            || target instanceof Enumeration<?>;
+    }
+
+    private static boolean isAllowedScalarTarget(Object target) {
+        return target instanceof CharSequence
             || target instanceof Number
             || target instanceof Boolean
             || target instanceof Character
             || target instanceof Enum<?>
+            || target instanceof SandboxEnumValue
             || target instanceof Temporal
             || target instanceof Date
             || target instanceof UUID;

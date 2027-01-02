@@ -31,7 +31,8 @@ internal class PreparationSourceAuthority(snapshots: List<SourceSnapshot>) {
 internal fun preparationSourceAuthority(source: PreparationSource): PreparationSourceAuthority =
     PreparationSourceAuthority(
         when (source) {
-            is PreparationSource.JavaAnnotation -> source.sourceGraph.sourceSnapshots
+            is PreparationSource.JavaAnnotation ->
+                source.sourceGraph.sourceSnapshots + source.capture.additionalAuthoritySnapshots
             is XmlMapperPreparationSource ->
                 source.sourceGraph.sourceSnapshots + source.additionalAuthoritySnapshots
         },
