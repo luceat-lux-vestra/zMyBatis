@@ -123,7 +123,7 @@ internal object SqlDialectLiteralRenderer {
         if (binding.value == InputValue.NullValue) return renderNull(dialect, semanticType, jdbcType)
 
         if (!supportsNonNullSetter(dialect, semanticType, binding, bindingModes)) return RenderResult.ValueUnsupported
-        return renderNonNull(dialect, semanticType, binding, bindingModes.mysqlFractionalSeconds, mysqlBareInteger)
+        return renderNonNull(dialect, semanticType, binding, bindingModes, mysqlBareInteger)
     }
 
     private fun supportsDeclaration(
@@ -176,18 +176,20 @@ internal object SqlDialectLiteralRenderer {
         dialect: SqlDialect,
         semanticType: SqlLiteralSemanticType,
         binding: PreparedBinding,
-        mysqlFractionalSeconds: Boolean,
+        bindingModes: JdbcBindingModes,
         mysqlBareInteger: Boolean,
     ): RenderResult = when (val value = binding.value) {
         is InputValue.IntegerValue ->
             SqlNumericLiteralRenderer.renderInteger(dialect, semanticType, binding, value.value, mysqlBareInteger)
         is InputValue.DecimalValue -> SqlNumericLiteralRenderer.renderDecimal(dialect, semanticType, value.value)
         is InputValue.BooleanValue -> renderBoolean(dialect, value.value)
-        is InputValue.Text -> renderString(dialect, binding, value.value)
+        is InputValue.Text -> renderString(dialect, binding, value.value, bindingModes)
         is InputValue.ArrayValue -> renderBinary(dialect, value)
         is InputValue.DateValue -> SqlTemporalLiteralRenderer.renderDate(dialect, value.value)
-        is InputValue.TimeValue -> SqlTemporalLiteralRenderer.renderTime(dialect, value.value, mysqlFractionalSeconds)
-        is InputValue.DateTimeValue -> SqlTemporalLiteralRenderer.renderDateTime(dialect, value.value, mysqlFractionalSeconds)
+        is InputValue.TimeValue ->
+            SqlTemporalLiteralRenderer.renderTime(dialect, value.value, bindingModes.mysqlFractionalSeconds)
+        is InputValue.DateTimeValue ->
+            SqlTemporalLiteralRenderer.renderDateTime(dialect, value.value, bindingModes.mysqlFractionalSeconds)
         is InputValue.InstantValue -> SqlTemporalLiteralRenderer.renderInstant(dialect)
         is InputValue.OffsetDateTimeValue -> SqlTemporalLiteralRenderer.renderOffsetDateTime(dialect, value.value)
         is InputValue.UuidValue -> renderUuid(dialect, value.value.toString())
@@ -208,8 +210,9 @@ internal object SqlDialectLiteralRenderer {
         dialect: SqlDialect,
         binding: PreparedBinding,
         value: String,
+        modes: JdbcBindingModes,
     ): RenderResult {
-        if (!supportsStringSetter(dialect, binding.metadata, value) || !isWellFormedUtf16(value)) {
+        if (!supportsStringSetter(dialect, binding.metadata, value, modes) || !isWellFormedUtf16(value)) {
             return RenderResult.ValueUnsupported
         }
         return when (dialect) {
@@ -223,12 +226,20 @@ internal object SqlDialectLiteralRenderer {
         }
     }
 
-    private fun supportsStringSetter(dialect: SqlDialect, metadata: PreparedBindingMetadata, value: String): Boolean {
+    private fun supportsStringSetter(
+        dialect: SqlDialect,
+        metadata: PreparedBindingMetadata,
+        value: String,
+        modes: JdbcBindingModes,
+    ): Boolean {
         val handler = metadata.typeHandlerIdentity
         if (handler == SqlSemanticTypeResolver.CHAR_HANDLER && value.length != 1) return false
         return when (dialect) {
-            // Only setNString guarantees Unicode independently of sendStringParametersAsUnicode.
-            SqlDialect.MSSQL -> handler == SqlSemanticTypeResolver.NSTRING_HANDLER
+            // setNString always sends Unicode; setString does only when sendStringParametersAsUnicode is verified true.
+            SqlDialect.MSSQL -> handler == SqlSemanticTypeResolver.NSTRING_HANDLER ||
+                (modes.mssqlSendStringParametersAsUnicode && handler == SqlSemanticTypeResolver.STRING_HANDLER)
+            // MySQL Connector/J preserves national semantics via _utf8 only when characterEncoding is verified UTF-8.
+            SqlDialect.MYSQL -> !usesNationalSetter(metadata) || modes.mysqlUtf8
             // pgjdbc has no setNString. An Oracle database character set need not represent national text.
             SqlDialect.POSTGRESQL, SqlDialect.ORACLE -> !usesNationalSetter(metadata)
             else -> true

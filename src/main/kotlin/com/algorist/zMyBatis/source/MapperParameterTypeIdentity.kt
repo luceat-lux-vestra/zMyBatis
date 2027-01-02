@@ -36,10 +36,14 @@ private fun isResolvableMapperType(type: PsiType): Boolean = when (type) {
     else -> false
 }
 
+private val MARKER_INTERFACES = setOf("java.io.Serializable", "java.lang.Cloneable")
+
 // Inherited and generic properties require additional source authority and type substitutions.
+// Marker interfaces declare no getters, so they cannot alter captured DTO property types.
 internal fun PsiClass.isDirectSourceDto(): Boolean =
     JavaAnnotationSourceCaptureAdapter.isEditableJavaSource(this) && !isInterface && !isRecord && !isEnum &&
-        !hasTypeParameters() && extendsListTypes.isEmpty() && implementsListTypes.isEmpty()
+        !hasTypeParameters() && extendsListTypes.isEmpty() &&
+        implementsListTypes.all { it.resolve()?.qualifiedName in MARKER_INTERFACES }
 
 // org.apache.ibatis.reflection.Reflector.isValidPropertyName
 private fun isMapperProperty(name: String): Boolean =

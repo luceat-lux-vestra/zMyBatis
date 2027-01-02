@@ -1057,9 +1057,13 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun nationalSettersAndSessionCollationsHaveDistinctTextContracts() {
         val value = nationalText(0, "한글")
-        for (dialect in listOf(SqlDialect.POSTGRESQL, SqlDialect.ORACLE)) {
+        for (dialect in listOf(SqlDialect.POSTGRESQL, SqlDialect.ORACLE, SqlDialect.MYSQL)) {
             assertEquals(SqlDialectLiteralRenderer.RenderResult.ValueUnsupported, SqlDialectLiteralRenderer.render(dialect, value))
         }
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("('한글')"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, value, bindingModes = JdbcBindingModes(mysqlUtf8 = true)),
+        )
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.Ready("CAST(CONVERT(X'610062' USING utf8mb4) AS CHAR)"),
             SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, varchar(0, "a\u0000b")),
@@ -1845,6 +1849,19 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialectLiteralRenderer.RenderResult.Ready("CAST(N'O''Reilly' AS nvarchar(4000))"),
             SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, national),
         )
+        val unicodeMode = JdbcBindingModes(mssqlSendStringParametersAsUnicode = true)
+        val ordinary = binding(0, InputValue.Text("O'Reilly"), JAVA_STRING, JDBC_VARCHAR, HANDLER_STRING)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(N'O''Reilly' AS nvarchar(4000))"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, ordinary, bindingModes = unicodeMode),
+        )
+        val wide = binding(0, InputValue.Text("x".repeat(4001)), JAVA_STRING, JDBC_VARCHAR, HANDLER_STRING)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(N'${"x".repeat(4001)}' AS nvarchar(max))"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, wide, bindingModes = unicodeMode),
+        )
+        val charBinding = binding(0, InputValue.Text("A"), Char::class.javaObjectType.name, JDBC_VARCHAR, SqlSemanticTypeResolver.CHAR_HANDLER)
+        assertEquals(unsupported, SqlDialectLiteralRenderer.render(SqlDialect.MSSQL, charBinding, bindingModes = unicodeMode))
     }
 
     private fun nationalText(index: Int, value: String) =

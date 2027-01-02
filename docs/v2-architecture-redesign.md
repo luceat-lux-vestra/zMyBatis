@@ -190,7 +190,9 @@ SHA-256 `fingerprint`.
      active bound mappings, including aliases, before creating an execution plan. An unselected
      branch with no active mappings does not require a property binding.
    - XML mapper methods and Java annotations capture direct instance field and getter types
-     from plain, non-generic Java classes in source. Synchronize editable parameter
+     from plain, non-generic Java classes in source (marker interfaces `Serializable` and
+     `Cloneable` are allowed; other interfaces are excluded because default getters can alter
+     property types). Synchronize editable parameter
      declarations before determining DTO eligibility. The DTO source participates in freshness
      checks. XML capture applies the mapper's per-file size limit to each editable DTO.
      An oversized declaration prevents capture because its property types cannot be verified
@@ -357,9 +359,16 @@ generated values. Exact integer and BigDecimal conversions retain their usual ze
 
 SQL Server 2008 or newer with Microsoft JDBC 13.2 requires sendTimeAsDatetime=false for
 LocalTime and datetimeParameterType=datetime2 (including its default) for LocalDateTime.
-The corresponding TIME and TIMESTAMP nulls require the same evidence. Ambiguous settings
+The corresponding TIME and TIMESTAMP nulls require the same evidence. Ordinary StringTypeHandler
+bindings also render via the nvarchar path when sendStringParametersAsUnicode is verified true
+(including its default) across the URL and properties; false or unverified settings fail closed.
+Ambiguous settings
 and unverified driver or server versions block these declarations. Non-null legacy
 java.sql.Time and java.sql.Timestamp remain unsupported.
+
+MySQL NStringTypeHandler bindings require Connector/J 8 or 9 with a plain single-host URL,
+no useConfigs/propertiesTransform, and an explicit UTF-8 characterEncoding (utf-8/utf8)
+everywhere it appears; otherwise national text fails closed to avoid dropping _utf8 semantics.
 
 Fractional MySQL TIME and DATETIME values require a MySQL datasource with Connector/J 8
 or 9, server version 5.6.4 or newer and verified fractional-second settings. A plain
@@ -408,7 +417,7 @@ rejects UUID objects while accepting caller-supplied strings.
 
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
-| **String / Char / Enum** | `CAST(E'...' AS varchar)`. Reject NUL, unpaired UTF-16 and national setters | Quoted text or `CAST(CONVERT(X'...' USING utf8mb4) AS CHAR)` | `CAST(... AS VARCHAR2(4000))`. Reject national setters | `NStringTypeHandler` only, cast to nvarchar with the driver width | `'...'` (`''` escape) | `'...'` (`''` escape) |
+| **String / Char / Enum** | `CAST(E'...' AS varchar)`. Reject NUL, unpaired UTF-16 and national setters | Quoted text or `CAST(CONVERT(X'...' USING utf8mb4) AS CHAR)`. `NStringTypeHandler` requires verified UTF-8 `characterEncoding` | `CAST(... AS VARCHAR2(4000))`. Reject national setters | `NStringTypeHandler`, or `StringTypeHandler` with verified `sendStringParametersAsUnicode=true`, cast to nvarchar with the driver width | `'...'` (`''` escape) | `'...'` (`''` escape) |
 | **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (parenthesize negatives), `BigInteger` uses `DECIMAL(p, 0)` | `v` (`(v)` when `< 0`) | `Byte` uses unsigned `tinyint`, `Short` uses `smallint`, `Int` uses integer expressions, `Long` uses `bigint`. `BigInteger` requires exactly 38 digits | Cast to `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` or `NUMERIC(p, 0)` | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
 | **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)`. `Float` requires binary float4 | Finite numbers only. Refuse `Float` if its decimal text parses to a different double than the widened binary value | `BigDecimal` within `NUMBER` bounds only. Float and Double require driver settings absent from the plan. | `CAST(v AS float)` for widened `Float` and `Double`. `BigDecimal` requires computed precision 38 so both driver modes agree on `decimal(38,s)` | Cast to `REAL`, `DOUBLE PRECISION` or `NUMERIC(p, s)` | `Float` widened to `Double` and `Double`: `v` (`(v)` when `< 0`); `BigDecimal`: typed refusal (fail closed: SQLite has no lossless exact decimal literal class and rounds fractional literals to IEEE-754 `REAL`) |
 | **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE` / `FALSE` | `1` / `0` |

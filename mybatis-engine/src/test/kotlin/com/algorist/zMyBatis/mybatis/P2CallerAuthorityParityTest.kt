@@ -77,6 +77,7 @@ private const val PARAMETER_NOT_NULL = "_parameter != null"
 private const val DTO_PROPERTY_UNPROVEN = "mybatis-dto-property-type-unproven"
 private const val QUERY_PARAM = "query"
 private const val IGNORED_VALUE = "ignored"
+private const val FIXTURE_QUERY = "fixture.Query"
 
 class P2CallerAuthorityParityTest {
     private val rawOpen = String(charArrayOf(36.toChar(), 123.toChar()))
@@ -223,10 +224,10 @@ class P2CallerAuthorityParityTest {
         type: String,
         json: String?,
         sql: String,
-        xmlType: String = "fixture.Query",
+        xmlType: String = FIXTURE_QUERY,
         defaultFields: Set<String> = emptySet(),
     ): PreparationResult {
-        val dto = parameter(0, QUERY_PARAM, "fixture.Query", null).copy(
+        val dto = parameter(0, QUERY_PARAM, FIXTURE_QUERY, null).copy(
             dtoProperties = JavaDtoProperties(mapOf(DTO_FIELD to JavaTypeIdentity(type)), defaultFields),
         )
         val source = xmlSource(
@@ -640,6 +641,34 @@ class P2CallerAuthorityParityTest {
             .filter { it.origin != ExecutionInputOrigin.RUNTIME_OBSERVED }
             .map { it.requirementId }
         assertEquals(listOf(contract.requirements[1].id), callerRawIds)
+    }
+
+    @Test
+    fun normalizedXmlDtoRefusesMultiParameterMethodWhoseBindingIsNotFromThatDto() {
+        val dayField = "day"
+        val source = xmlSource(
+            """<select id="find" parameterType="$FIXTURE_QUERY">SELECT #{$dayField}</select>""",
+            mapperParameters = listOf(
+                parameter(0, "q", FIXTURE_QUERY, "q").copy(
+                    dtoProperties = JavaDtoProperties(
+                        types = mapOf(dayField to JavaTypeIdentity(java.util.Date::class.java.name)),
+                        binaryName = FIXTURE_QUERY,
+                    ),
+                ),
+                parameter(1, dayField, java.sql.Date::class.java.name, dayField),
+            ),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val env = environment(
+            contract,
+            listOf(
+                contract.requirements[0].id to InputValue.ObjectValue(emptyMap()),
+                contract.requirements[1].id to InputValue.DateValue(java.time.LocalDate.of(2026, 1, 1)),
+            ),
+        )
+        val failed = XmlMapperPreparationEngine.prepare(request(source, contract, env)) as PreparationResult.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failed.failure.kind)
+        assertEquals("xml-preparation-dto-property-type-unproven", failed.failure.code)
     }
 
     @Test

@@ -98,6 +98,17 @@ class DatabaseToolsTargetResolverTest {
         for (key in listOf("sendFractionalSeconds", "sendFractionalSecondsForTime", "propertiesTransform")) {
             assertFalse(supports(options = Properties().apply { setProperty(key, "false") }))
         }
+        fun mysqlModes(suffix: String = "", options: Properties = Properties(), driverClass: String = driver) =
+            driverBindingModes(Dbms.MYSQL, driverClass, Version.of(9, 4, 0), Version.of(8, 4, 0), url + suffix, options)
+        val utf8Option = "?characterEncoding=UTF-8"
+        assertFalse(mysqlModes().mysqlUtf8)
+        assertTrue(mysqlModes(utf8Option).mysqlUtf8)
+        assertTrue(mysqlModes("?characterEncoding=utf8").mysqlUtf8)
+        assertFalse(mysqlModes("?characterEncoding=windows-1252").mysqlUtf8)
+        assertFalse(mysqlModes("$utf8Option&useConfigs=custom").mysqlUtf8)
+        assertFalse(mysqlModes(utf8Option, driverClass = "other.Driver").mysqlUtf8)
+        val latinProps = Properties().apply { setProperty("characterEncoding", "latin1") }
+        assertFalse(mysqlModes(utf8Option, latinProps).mysqlUtf8)
     }
 
     @Test
@@ -149,21 +160,37 @@ class DatabaseToolsTargetResolverTest {
             dbms, "com.microsoft.sqlserver.jdbc.SQLServerDriver", driverVersion, version,
             "jdbc:sqlserver://localhost:1433$options", props,
         )
-        assertEquals(JdbcBindingModes(mssqlDateTime2 = true), modes())
+        assertEquals(JdbcBindingModes(mssqlDateTime2 = true, mssqlSendStringParametersAsUnicode = true), modes())
+        assertEquals(
+            JdbcBindingModes(mssqlDateTime2 = true, mssqlSendStringParametersAsUnicode = true),
+            modes(";sendStringParametersAsUnicode=true"),
+        )
+        assertEquals(
+            JdbcBindingModes(mssqlDateTime2 = true, mssqlSendStringParametersAsUnicode = false),
+            modes(";sendStringParametersAsUnicode=false"),
+        )
+        val unicodeFalse = Properties().apply { setProperty("sendStringParametersAsUnicode", "false") }
+        assertEquals(
+            JdbcBindingModes(mssqlDateTime2 = true, mssqlSendStringParametersAsUnicode = false),
+            modes(";sendStringParametersAsUnicode=true", unicodeFalse),
+        )
         val both = ";sendTimeAsDatetime=false;datetimeParameterType=datetime2;"
         for (dbms in listOf(Dbms.MSSQL, Dbms.AZURE, Dbms.MSSQL_LOCALDB)) {
-            assertEquals(JdbcBindingModes(mssqlTime = true, mssqlDateTime2 = true), modes(both, dbms = dbms))
+            assertEquals(
+                JdbcBindingModes(mssqlTime = true, mssqlDateTime2 = true, mssqlSendStringParametersAsUnicode = true),
+                modes(both, dbms = dbms),
+            )
         }
         assertEquals(JdbcBindingModes(), modes(both, driverVersion = Version.of(13, 1)))
         assertEquals(JdbcBindingModes(), modes(both, version = Version.INFINITY))
         assertEquals(JdbcBindingModes(), modes(both, version = Version.ZERO))
-        assertEquals(JdbcBindingModes(), modes(";datetimeParameterType=datetime"))
-        assertEquals(JdbcBindingModes(), modes(";datetimeParameterType=datetimeoffset"))
+        assertEquals(JdbcBindingModes(mssqlSendStringParametersAsUnicode = true), modes(";datetimeParameterType=datetime"))
+        assertEquals(JdbcBindingModes(mssqlSendStringParametersAsUnicode = true), modes(";datetimeParameterType=datetimeoffset"))
         val props = Properties().apply {
             setProperty("sendTimeAsDatetime", "true")
             setProperty("datetimeParameterType", "datetime")
         }
-        assertEquals(JdbcBindingModes(), modes(both, props))
+        assertEquals(JdbcBindingModes(mssqlSendStringParametersAsUnicode = true), modes(both, props))
         assertEquals(JdbcBindingModes(), modes(";sendTimeAsDatetime={false}"))
     }
 

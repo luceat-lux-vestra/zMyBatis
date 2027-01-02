@@ -114,9 +114,10 @@ object XmlMapperPreparationEngine {
         hasDynamicDocuments: Boolean,
     ): PreparationFailure? {
         val xmlDto = projection.normalizedDtoParameterType ?: return null
-        val mapperDto = payload.dtoBinaryNames.values.singleOrNull()
-        val requiresExactDto = boundSql.mappings.isNotEmpty() || (hasDynamicDocuments && mapperDto != null)
-        if (requiresExactDto && mapperDto != xmlDto) {
+        val directDto = payload.directRequirementId?.let(payload.dtoBinaryNames::get)
+        val hasMappedDtos = payload.dtoBinaryNames.isNotEmpty()
+        val requiresExactDto = boundSql.mappings.isNotEmpty() || (hasDynamicDocuments && hasMappedDtos)
+        if (requiresExactDto && directDto != xmlDto) {
             return PreparationFailure(
                 PreparationFailureKind.UNSUPPORTED_SEMANTIC,
                 "xml-preparation-dto-property-type-unproven",

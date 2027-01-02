@@ -53,10 +53,12 @@ data class SourceTargetAssociation(
 /** Driver behavior established at target resolution. Unknown capabilities stay disabled. */
 data class JdbcBindingModes(
     val mysqlFractionalSeconds: Boolean = false,
+    val mysqlUtf8: Boolean = false,
     val postgresBinaryFloat4: Boolean = false,
     val postgresVarchar: Boolean = false,
     val mssqlTime: Boolean = false,
     val mssqlDateTime2: Boolean = false,
+    val mssqlSendStringParametersAsUnicode: Boolean = false,
 )
 
 /**

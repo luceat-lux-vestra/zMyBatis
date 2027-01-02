@@ -163,9 +163,7 @@ internal fun driverBindingModes(
     val unknown = JdbcBindingModes()
     if (url == null || properties.any { it.key !is String || it.value !is String }) return unknown
     return when (dbms) {
-        Dbms.MYSQL -> JdbcBindingModes(
-            mysqlFractionalSeconds = mysqlFractionalSecondsSupported(driverClass, driverVersion, serverVersion, url, properties),
-        )
+        Dbms.MYSQL -> mysqlBindingModes(driverClass, driverVersion, serverVersion, url, properties)
         Dbms.POSTGRES -> postgresBindingModes(driverClass, driverVersion, url, properties)
         Dbms.MSSQL, Dbms.AZURE, Dbms.MSSQL_LOCALDB ->
             sqlServerBindingModes(driverClass, driverVersion, serverVersion, url, properties)
@@ -223,7 +221,7 @@ private fun allowsVarchar(key: String, value: String): Boolean = when (key.lower
 }
 
 private fun allowsBinaryFloat(key: String, value: String): Boolean = when (key.lowercase()) {
-    "binarytransfer" -> value.equals("true", ignoreCase = true)
+    "binarytransfer" -> value.equals(BOOL_TRUE, ignoreCase = true)
     "binarytransferdisable", "service" -> false
     "preferquerymode" -> value == "extended"
     else -> true
@@ -232,14 +230,18 @@ private fun allowsBinaryFloat(key: String, value: String): Boolean = when (key.l
 private fun sqlServerModes(settings: List<Pair<String, String>>): JdbcBindingModes {
     val time = settings.filter { it.first.equals("sendTimeAsDatetime", ignoreCase = true) }
     val timestamp = settings.filter { it.first.equals("datetimeParameterType", ignoreCase = true) }
+    val unicode = settings.filter { it.first.equals("sendStringParametersAsUnicode", ignoreCase = true) }
     return JdbcBindingModes(
         mssqlTime = time.isNotEmpty() && time.all { it.second.equals("false", ignoreCase = true) },
         mssqlDateTime2 = timestamp.all { it.second.equals("datetime2", ignoreCase = true) },
+        mssqlSendStringParametersAsUnicode = unicode.all { it.second.equals(BOOL_TRUE, ignoreCase = true) },
     )
 }
 
 // Connector/J enables fractional seconds by default. Only accept plain single-host
 // settings whose URL and driver properties agree. Never retain the URL or properties.
+private const val BOOL_TRUE = "true"
+
 internal fun mysqlFractionalSecondsSupported(
     driverClass: String?,
     driverVersion: Version,
@@ -247,28 +249,51 @@ internal fun mysqlFractionalSecondsSupported(
     url: String?,
     properties: Properties,
 ): Boolean {
+    val settings = verifiedMysqlSettings(driverClass, driverVersion, serverVersion, url, properties) ?: return false
+    return settings.all { (key, value) -> mysqlFractionalSettingSupported(key, value) }
+}
+
+private fun mysqlBindingModes(
+    driverClass: String?,
+    driverVersion: Version,
+    serverVersion: Version,
+    url: String?,
+    properties: Properties,
+): JdbcBindingModes {
+    val settings = verifiedMysqlSettings(driverClass, driverVersion, serverVersion, url, properties)
+        ?: return JdbcBindingModes()
+    val encodings = settings.filter { it.first.equals("characterEncoding", ignoreCase = true) }
+    return JdbcBindingModes(
+        mysqlFractionalSeconds = settings.all { (key, value) -> mysqlFractionalSettingSupported(key, value) },
+        mysqlUtf8 = encodings.isNotEmpty() && encodings.all { isUtf8Encoding(it.second) },
+    )
+}
+
+private fun verifiedMysqlSettings(
+    driverClass: String?,
+    driverVersion: Version,
+    serverVersion: Version,
+    url: String?,
+    properties: Properties,
+): List<Pair<String, String>>? {
     if (driverClass != "com.mysql.cj.jdbc.Driver" || driverVersion[0] !in 8..9 ||
         !serverVersion.isOrGreater(5, 6, 4) || serverVersion == Version.INFINITY
-    ) return false
-    if (url == null || !plainMysqlUrl.matches(url.substringBefore('?'))) return false
-    val options = url.substringAfter('?', "")
-    if (options.isNotEmpty() && options.split('&').any { !mysqlOptionSupported(it) }) return false
-    return properties.stringPropertyNames().all { key ->
-        mysqlSettingSupported(key, properties.getProperty(key))
-    }
+    ) return null
+    if (url == null || !plainMysqlUrl.matches(url.substringBefore('?'))) return null
+    val settings = driverSettings(url.substringAfter('?', ""), '&', properties) ?: return null
+    return settings.takeIf { it.all { (key, _) -> key.lowercase() !in setOf("useconfigs", "propertiestransform") } }
 }
 
 private val plainMysqlUrl = Regex("""jdbc:mysql://[A-Za-z0-9._-]+(?::[0-9]+)?(?:/[A-Za-z0-9._-]*)?""")
 private val plainDriverOption = Regex("""[A-Za-z0-9._-]+=[A-Za-z0-9._-]*""")
 
-private fun mysqlOptionSupported(option: String): Boolean =
-    plainDriverOption.matches(option) && mysqlSettingSupported(option.substringBefore('='), option.substringAfter('='))
-
-private fun mysqlSettingSupported(key: String, value: String): Boolean = when (key.lowercase()) {
-    "sendfractionalseconds", "sendfractionalsecondsfortime" -> value.equals("true", ignoreCase = true)
-    "useconfigs", "propertiestransform" -> false
+private fun mysqlFractionalSettingSupported(key: String, value: String): Boolean = when (key.lowercase()) {
+    "sendfractionalseconds", "sendfractionalsecondsfortime" -> value.equals(BOOL_TRUE, ignoreCase = true)
     else -> true
 }
+
+private fun isUtf8Encoding(value: String): Boolean =
+    value.equals("utf-8", ignoreCase = true) || value.equals("utf8", ignoreCase = true)
 
 internal fun databaseToolsStableDataSourceId(dataSource: DbDataSource): String? = readDataSourceMetadata {
     DbImplUtil.getMaybeLocalDataSource(dataSource)

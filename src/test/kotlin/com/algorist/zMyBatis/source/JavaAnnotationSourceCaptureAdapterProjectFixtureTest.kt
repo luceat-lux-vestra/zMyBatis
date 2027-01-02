@@ -506,8 +506,9 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
     }
 
     fun testDtoEligibilityUsesTheEditedDeclaration() {
+        myFixture.addClass("""package fixture; public interface Tagged { default String getTag() { return "x"; } }""")
         val dto = myFixture.addClass(
-            "package fixture; public class Filter implements java.io.Serializable { public int id; }",
+            "package fixture; public class Filter implements Tagged { public int id; }",
         )
         IndexingTestUtil.waitUntilIndexesAreReady(project)
         val mapper = myFixture.configureByText(
@@ -521,6 +522,8 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
             """.trimIndent(),
         )
         moveCaretTo(mapper.text, "find(Filter", "find")
+        val initial = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        assertNull(initial.parameters.single().dtoProperties)
         val document = checkNotNull(FileDocumentManager.getInstance().getDocument(dto.containingFile.virtualFile))
         WriteCommandAction.runWriteCommandAction(project) {
             document.setText("package fixture; public class Filter { public int id; }")
@@ -529,6 +532,37 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
         assertEquals("int", capture.parameters.single().dtoProperties?.types?.get("id")?.value)
         assertTrue(capture.additionalAuthoritySnapshots.any { it.content == document.text })
+    }
+
+    fun testMarkerInterfacesKeepDirectSourceDtoEligible() {
+        myFixture.addClass(
+            """
+            package fixture;
+            public class MarkerFilter implements java.io.Serializable, java.lang.Cloneable {
+                private static final long serialVersionUID = 1L;
+                public int id;
+            }
+            """.trimIndent(),
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface MarkerMapper {
+                @Select("SELECT #{id}") Object find(MarkerFilter filter);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(MarkerFilter", "find")
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        val props = checkNotNull(capture.parameters.single().dtoProperties)
+        val fieldId = "id"
+        val intType = "int"
+        assertEquals(intType, props.types[fieldId]?.value)
+        assertTrue(fieldId in props.defaultFields)
+        assertFalse("serialVersionUID" in props.types)
     }
 
     fun testUncommittedEnumInterfaceParentIsCapturedBeforeGetterDiscovery() {

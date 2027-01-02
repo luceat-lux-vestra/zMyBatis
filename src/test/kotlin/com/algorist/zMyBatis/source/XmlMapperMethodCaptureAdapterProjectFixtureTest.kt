@@ -622,12 +622,18 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
     }
 
     fun testDtoEligibilityUsesTheEditedDeclaration() {
+        myFixture.addFileToProject(
+            "fixture/Tagged.java",
+            """package fixture; public interface Tagged { default String getTag() { return "x"; } }""",
+        )
         val dto = myFixture.addFileToProject(
             "fixture/Filter.java",
-            "package fixture; public class Filter implements java.io.Serializable { public int id; }",
+            "package fixture; public class Filter implements Tagged { public int id; }",
         )
         myFixture.addFileToProject(ORDER_MAPPER_PATH, "package fixture; interface OrderMapper { Object find(Filter filter); }")
         IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val initial = captured(XmlMapperMethodCaptureAdapter.capture(project, statementId(ORDER_MAPPER_CLASS, "find")))
+        assertNull(initial.parameters.single().dtoProperties)
         val document = checkNotNull(FileDocumentManager.getInstance().getDocument(dto.virtualFile))
         WriteCommandAction.runWriteCommandAction(project) {
             document.setText("package fixture; public class Filter { public int id; }")
@@ -636,6 +642,28 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statementId(ORDER_MAPPER_CLASS, "find")))
         assertEquals("int", capture.parameters.single().dtoProperties?.types?.get("id")?.value)
         assertEquals(document.text, capture.additionalSourceSnapshots.single().content)
+    }
+
+    fun testMarkerInterfacesKeepDirectSourceDtoEligible() {
+        myFixture.addFileToProject(
+            "fixture/MarkerFilter.java",
+            """
+            package fixture;
+            public class MarkerFilter implements java.io.Serializable, java.lang.Cloneable {
+                private static final long serialVersionUID = 1L;
+                public int id;
+            }
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(ORDER_MAPPER_PATH, "package fixture; interface OrderMapper { Object find(MarkerFilter filter); }")
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statementId(ORDER_MAPPER_CLASS, "find")))
+        val props = checkNotNull(capture.parameters.single().dtoProperties)
+        val fieldId = "id"
+        val intType = "int"
+        assertEquals(intType, props.types[fieldId]?.value)
+        assertTrue(fieldId in props.defaultFields)
+        assertFalse("serialVersionUID" in props.types)
     }
 
     private fun dtoSource(capture: XmlMapperMethodCapture, xml: String): XmlMapperPreparationSource {
