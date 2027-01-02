@@ -100,6 +100,7 @@ internal object MyBatisValueConversion {
 
     internal const val SANDBOX_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__"
     internal const val SANDBOX_AMBIGUOUS_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__"
+    internal const val SANDBOX_UNTYPED_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_untyped_dto_v1__"
     internal const val SANDBOX_ENUM_ENVELOPE_MARKER = "__zmybatis_sandbox_enum_v2__"
 
     fun invocationRuntimeValue(
@@ -128,8 +129,16 @@ internal object MyBatisValueConversion {
 
         val tagDtoForThisParam = tagDtoObjects && expectedType.shape == InputShape.OBJECT
         // Neither an XML-only type hint nor Object distinguishes a bean from a Map.
-        if (tagDtoForThisParam && value is InputValue.ObjectValue && (declaredType == null || isObjectType(declaredType))) {
-            return RuntimeValueResult.Ready(toUntypedRuntimeValue(value, tagNestedDtoObjects = true))
+        if (tagDtoForThisParam && value is InputValue.ObjectValue) {
+            if (declaredType == null) {
+                val map = untypedEntries(value.entries, tagNestedDtoObjects = true)
+                return RuntimeValueResult.Ready(
+                    AbstractMap.SimpleImmutableEntry(SANDBOX_UNTYPED_DTO_ENVELOPE_MARKER, map),
+                )
+            }
+            if (isObjectType(declaredType)) {
+                return RuntimeValueResult.Ready(toUntypedRuntimeValue(value, tagNestedDtoObjects = true))
+            }
         }
         return if (
             expectedType.shape in setOf(InputShape.LIST, InputShape.MAP, InputShape.ARRAY) &&
@@ -457,7 +466,7 @@ internal object MyBatisValueConversion {
         is InputValue.ObjectValue -> {
             val map = untypedEntries(value.entries, tagDtoObjects)
             RuntimeValueResult.Ready(
-                if (tagDtoObjects) AbstractMap.SimpleImmutableEntry(SANDBOX_DTO_ENVELOPE_MARKER, map) else map,
+                if (tagDtoObjects) AbstractMap.SimpleImmutableEntry(SANDBOX_UNTYPED_DTO_ENVELOPE_MARKER, map) else map,
             )
         }
         is InputValue.MapValue -> RuntimeValueResult.Ready(

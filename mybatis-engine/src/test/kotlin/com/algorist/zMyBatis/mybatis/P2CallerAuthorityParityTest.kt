@@ -74,6 +74,7 @@ private const val ENABLED = "enabled"
 private const val STATUS_PARAM = "status"
 private const val ORDINAL_PROPERTY = "ordinal"
 private const val PARAMETER_NOT_NULL = "_parameter != null"
+private const val DTO_PROPERTY_UNPROVEN = "mybatis-dto-property-type-unproven"
 
 class P2CallerAuthorityParityTest {
     private val rawOpen = String(charArrayOf(36.toChar(), 123.toChar()))
@@ -577,8 +578,66 @@ class P2CallerAuthorityParityTest {
         val skipped = prepareDtoSql(type, "null", sql) as PreparationResult.Success
         assertEquals("SELECT 1", normalizeSql(skipped.execution.sqlWithPlaceholders))
         val active = prepareDtoProperty(type, "null") as PreparationResult.Failed
-        assertEquals("mybatis-dto-property-type-unproven", active.failure.code)
+        assertEquals(DTO_PROPERTY_UNPROVEN, active.failure.code)
         assertTrue(prepareDtoSql("int", "null", sql) is PreparationResult.Failed)
+    }
+
+    private class CharFlagDto {
+        @Suppress("unused")
+        val flag: Char = '1'
+    }
+
+    @Test
+    fun untypedDtoConditionsFailClosedWhileCapturedCharFieldMatchesStock() {
+        val dtoType = "fixture.CharFlagDto"
+        val flagProp = "flag"
+        val flagCheck = "$flagProp == '1'"
+        val body = """<select id="find" parameterType="$dtoType">${selectIfActive(flagCheck)}</select>"""
+        val input = InputValue.ObjectValue(mapOf(flagProp to InputValue.Text("1")))
+        fun prepare(mapperParameters: List<JavaMethodParameterMetadata>?): PreparationResult {
+            val source = xmlSource(body, mapperParameters = mapperParameters)
+            val contract = MyBatisInvocationContractFactory.build(source)
+            val env = environment(contract, listOf(contract.requirements.single().id to input))
+            return XmlMapperPreparationEngine.prepare(request(source, contract, env))
+        }
+        val uncaptured = parameter(0, "query", dtoType, null)
+        for (params in listOf(null, listOf(uncaptured))) {
+            val failed = prepare(params) as PreparationResult.Failed
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failed.failure.kind)
+            assertEquals(DTO_PROPERTY_UNPROVEN, failed.failure.code)
+        }
+        val captured = uncaptured.copy(dtoProperties = JavaDtoProperties(mapOf(flagProp to JavaTypeIdentity("char"))))
+        val expected = normalizeSql(stockScript(selectIfActive(flagCheck), CharFlagDto::class.java).getBoundSql(CharFlagDto()).sql)
+        val actual = prepare(listOf(captured)) as PreparationResult.Success
+        assertEquals(expected, normalizeSql(actual.execution.sqlWithPlaceholders))
+    }
+
+    @Test
+    fun dottedParamAliasViaBindAttributesRawApprovalToCompleteAliasName() {
+        val dottedAlias = "col.name"
+        val source = xmlSource(
+            findSelect("""<bind name="local" value="['$dottedAlias']"/>SELECT ${rawOpen}local}"""),
+            mapperParameters = listOf(
+                parameter(0, "col", String::class.java.name, "col"),
+                parameter(1, "colName", String::class.java.name, dottedAlias),
+            ),
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val rawIds = contract.requirements.filter { it.usesRawInterpolation }.map { it.id }
+        assertEquals(listOf(contract.requirements[1].id), rawIds)
+        val env = environment(
+            contract,
+            listOf(
+                contract.requirements[0].id to InputValue.Text("ignored"),
+                contract.requirements[1].id to InputValue.Text("safe_col"),
+            ),
+        )
+        val result = XmlMapperPreparationEngine.prepare(request(source, contract, env)) as PreparationResult.Success
+        assertEquals("SELECT safe_col", normalizeSql(result.execution.sqlWithPlaceholders))
+        val callerRawIds = result.execution.rawInterpolations
+            .filter { it.origin != ExecutionInputOrigin.RUNTIME_OBSERVED }
+            .map { it.requirementId }
+        assertEquals(listOf(contract.requirements[1].id), callerRawIds)
     }
 
     @Test

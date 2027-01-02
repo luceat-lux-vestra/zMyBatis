@@ -385,19 +385,20 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             val request = MyBatisPreparationRequest.create(source, contract, env, null) as PreparationRequestResult.Ready
             return XmlMapperPreparationEngine.prepare(request.request)
         }
+        val unprovenCode = "mybatis-dto-property-type-unproven"
         for (sql in listOf("SELECT #{day}", """<bind name="alias" value="day"/>SELECT #{alias}""")) {
             for (mapper in listOf(false, true)) {
                 val failure = (prepare(sql, mapper) as PreparationResult.Failed).failure
                 assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
-                val expected = if (mapper) "mybatis-dto-property-type-unproven" else "xml-preparation-dto-property-type-unproven"
-                assertEquals(expected, failure.code)
+                assertEquals(unprovenCode, failure.code)
             }
         }
         val converted = prepare("""<bind name="text" value="'' + _parameter"/>SELECT #{text}""") as PreparationResult.Failed
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, converted.failure.kind)
         assertEquals(CODE_DTO_STRING_UNSUPPORTED, converted.failure.code)
-        val skipped = prepare("""SELECT 1 <if test="day == null">WHERE day = #{day}</if>""") as PreparationResult.Success
-        assertEquals(SQL_SELECT_ONE, normalize(skipped.execution.sqlWithPlaceholders))
+        val condition = prepare("""SELECT 1 <if test="day == null">WHERE day = #{day}</if>""") as PreparationResult.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, condition.failure.kind)
+        assertEquals(unprovenCode, condition.failure.code)
     }
 
     fun testXmlOnlyTypeNameCannotProveBeanPropertySemantics() {
@@ -417,14 +418,14 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             val result = prepare(expression) as PreparationResult.Failed
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, result.failure.kind)
         }
-        for (expression in listOf("_parameter.missing == null", "missing == null")) {
+        for (expression in listOf("_parameter.missing == null", "missing == null", "_parameter['size'] == 0")) {
             val failure = (prepare(expression) as PreparationResult.Failed).failure
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
         }
-        val indexed = prepare("_parameter['size'] == 0") as PreparationResult.Success
-        assertEquals("SELECT 1 WHERE active = 1", normalize(indexed.execution.sqlWithPlaceholders))
-        val bean = prepare("_parameter.size == 1", listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)))
-            as PreparationResult.Success
+        val capturedBean = parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null).copy(
+            dtoProperties = JavaDtoProperties(mapOf("size" to JavaTypeIdentity(BigInteger::class.java.name))),
+        )
+        val bean = prepare("_parameter.size == 1", listOf(capturedBean)) as PreparationResult.Success
         assertEquals(SQL_SELECT_ONE, normalize(bean.execution.sqlWithPlaceholders))
     }
 
@@ -444,7 +445,20 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     <if test="nested.status == 'OPEN'">, 'nested-field'</if>
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+            parameters = listOf(
+                parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null).copy(
+                    dtoProperties = JavaDtoProperties(
+                        mapOf(
+                            "size" to JavaTypeIdentity(BigInteger::class.java.name),
+                            "isEmpty" to JavaTypeIdentity(String::class.java.name),
+                            "keys" to JavaTypeIdentity(String::class.java.name),
+                            "keySet" to JavaTypeIdentity(String::class.java.name),
+                            "values" to JavaTypeIdentity(String::class.java.name),
+                            PROP_NESTED to JavaTypeIdentity(Any::class.java.name),
+                        ),
+                    ),
+                ),
+            ),
         )
         val dtoContract = MyBatisInvocationContractFactory.build(dtoSource)
         val dtoInput = InputValue.ObjectValue(
@@ -464,6 +478,12 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             normalize(dtoPrepared.sqlWithPlaceholders),
         )
 
+        val filtersParameter = parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null).copy(
+            dtoProperties = JavaDtoProperties(
+                mapOf(PARAM_FILTERS to JavaTypeIdentity(Any::class.java.name)),
+            ),
+        )
+
         // Nested untyped object inside a DTO fails closed on ambiguous Map pseudo-properties (e.g. filters.size)
         val ambiguousNestedSource = xmlSource(
             body = """
@@ -472,7 +492,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     <if test="filters.size > 0">WHERE 1 = 1</if>
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+            parameters = listOf(filtersParameter),
         )
         val ambiguousContract = MyBatisInvocationContractFactory.build(ambiguousNestedSource)
         val ambiguousInput = InputValue.ObjectValue(
@@ -495,7 +515,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
         val membership = xmlSource(
             body = """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT 1 <if test="null in filters">WHERE 1 = 1</if></select>""",
-            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+            parameters = listOf(filtersParameter),
         )
         val contract = MyBatisInvocationContractFactory.build(membership)
         val env = environment(contract, listOf(contract.requirements.single().id to ambiguousInput))
@@ -513,7 +533,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                     <if test="filters['isEmpty'] == 'no'">AND 2 = 2</if>
                 </select>
             """.trimIndent(),
-            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+            parameters = listOf(filtersParameter),
         )
         val indexedContract = MyBatisInvocationContractFactory.build(indexedNestedSource)
         val indexedInput = InputValue.ObjectValue(
@@ -902,6 +922,10 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 "SELECT SUM(amount) OVER (ORDER BY id ROWS 5 PRECEDING) FROM t",
             "SELECT SUM(amount) OVER (ORDER BY id RANGE #{n} PRECEDING) FROM t" to
                 "SELECT SUM(amount) OVER (ORDER BY id RANGE 5 PRECEDING) FROM t",
+            "SELECT SUM(amount) OVER (ORDER BY id RANGE BETWEEN 0.5 PRECEDING AND #{n} FOLLOWING) FROM t" to
+                "SELECT SUM(amount) OVER (ORDER BY id RANGE BETWEEN 0.5 PRECEDING AND 5 FOLLOWING) FROM t",
+            "SELECT SUM(1) OVER (ORDER BY (SELECT SUM(1) OVER (ROWS #{n} PRECEDING)))" to
+                "SELECT SUM(1) OVER (ORDER BY (SELECT SUM(1) OVER (ROWS 5 PRECEDING)))",
             "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN #{n} PRECEDING AND #{n} FOLLOWING) FROM t" to
                 "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM t",
             "SELECT SUM(amount) OVER w2 FROM t WINDOW w1 AS (ORDER BY id), w2 AS (ORDER BY id ROWS #{n} PRECEDING)" to
@@ -1007,6 +1031,16 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             ),
         )
 
+        val dtoParameter = parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null).copy(
+            dtoProperties = JavaDtoProperties(
+                mapOf(
+                    PARAM_STATUS to JavaTypeIdentity(String::class.java.name),
+                    PROP_NESTED to JavaTypeIdentity(Any::class.java.name),
+                    PROP_ITEMS to JavaTypeIdentity(Any::class.java.name),
+                ),
+            ),
+        )
+
         // Direct DTO raw interpolation, array-of-DTOs raw interpolation, and DTO stringification in <if> must fail closed
         listOf(
             """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT ${raw("_parameter")}</select>""",
@@ -1018,7 +1052,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         ).forEach { body ->
             val source = xmlSource(
                 body = body,
-                parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+                parameters = listOf(dtoParameter),
             )
             val contract = MyBatisInvocationContractFactory.build(source)
             val env = environment(contract, listOf(contract.requirements.single().id to dtoInput))
@@ -1050,7 +1084,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         // Scalar field on DTO (${status}) remains supported
         val scalarFieldSource = xmlSource(
             body = """<select id="find" parameterType="$TYPE_QUERY_DTO">SELECT * FROM ${raw(PARAM_STATUS)}</select>""",
-            parameters = listOf(parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null)),
+            parameters = listOf(dtoParameter),
         )
         val scalarFieldContract = MyBatisInvocationContractFactory.build(scalarFieldSource)
         val scalarFieldEnv = environment(scalarFieldContract, listOf(scalarFieldContract.requirements.single().id to dtoInput))

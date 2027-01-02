@@ -83,7 +83,10 @@ internal object MyBatisInvocationParameterObjectFactory {
                 val parameterObject = converted.value
                 val isValidRoot = parameterObject is Map<*, *> ||
                     (parameterObject is Map.Entry<*, *> &&
-                        parameterObject.key == MyBatisValueConversion.SANDBOX_AMBIGUOUS_DTO_ENVELOPE_MARKER &&
+                        parameterObject.key in setOf(
+                            MyBatisValueConversion.SANDBOX_AMBIGUOUS_DTO_ENVELOPE_MARKER,
+                            MyBatisValueConversion.SANDBOX_UNTYPED_DTO_ENVELOPE_MARKER,
+                        ) &&
                         parameterObject.value is Map<*, *>)
                 if (!isValidRoot) {
                     failed(VALUE_UNSUPPORTED)

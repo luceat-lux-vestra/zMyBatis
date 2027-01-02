@@ -201,13 +201,14 @@ SHA-256 `fingerprint`.
      binding envelope. An explicit `java.lang.Object` property uses the untyped JSON path
      with ambiguous Map operations refused. A null reference can be tested in dynamic SQL
      without resolving an enum constant. Non-null enum fields require constant metadata
-     that DTO capture does not supply. Omitted declared references are present as null for
-     conditions. An omitted primitive field takes its JVM default only when the captured
+     that DTO capture does not supply. An omitted reference field becomes null, and an omitted
+     primitive field takes its JVM default, only when the captured
      class has no explicit constructor, instance initializer or instance field initializer
      and no getter overrides the field. A static getter blocks the property. A primitive
      boolean isX getter takes precedence over getX. Ambiguous boxed pairs and explicit
      primitive nulls remain invalid.
-     Reading an absent or unproven property fails preparation, including through a bare
+     Reading an absent or unproven property—including from an XML-only or uncaptured DTO whose
+     property types are unknown—fails preparation, including through a bare
      name or the XML-only root. Active null DTO bindings remain unsupported. A direct
      binding of a literal `null` declared by `<bind>` has independent per-slot evidence.
      Other generated bindings require type evidence for every possible DTO input.

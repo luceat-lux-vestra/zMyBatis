@@ -301,14 +301,19 @@ public final class MyBatisSandboxAgent {
             return failure("EMPTY_SQL", null);
         }
 
-        List<Map<String, Object>> snapshots = snapshotMappings(
-            loader,
-            configuration,
-            boundSql,
-            parameterObject,
-            mappings,
-            foreachLocalKinds
-        );
+        List<Map<String, Object>> snapshots;
+        try {
+            snapshots = snapshotMappings(
+                loader,
+                configuration,
+                boundSql,
+                parameterObject,
+                mappings,
+                foreachLocalKinds
+            );
+        } catch (SandboxDtoMap.DtoPropertyUnprovenException failure) {
+            return failure("DTO_PROPERTY_UNPROVEN", null);
+        }
         for (int i = 0; i < snapshots.size(); i++) {
             snapshots.get(i).put("constantNullBinding", slotSession.isConstantNullSlot(i));
         }
@@ -401,6 +406,9 @@ public final class MyBatisSandboxAgent {
                 }
             } catch (Throwable failure) {
                 rethrowFatal(failure);
+                if (hasCauseOfType(failure, SandboxDtoMap.DtoPropertyUnprovenException.class)) {
+                    throw new SandboxDtoMap.DtoPropertyUnprovenException();
+                }
                 valueReady = false;
                 valueBindingFailure = hasBindingFailure(failure);
                 valueDiagnosticType = deepestDiagnosticType(failure);

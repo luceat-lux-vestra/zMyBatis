@@ -27,6 +27,7 @@ final class SandboxParameterBuilder {
     static final String KIND_MULTI = "MULTI";
     static final String DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_dto_v1__";
     static final String AMBIGUOUS_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_nested_dto_v1__";
+    static final String UNTYPED_DTO_ENVELOPE_MARKER = "__zmybatis_sandbox_untyped_dto_v1__";
     static final String ENUM_ENVELOPE_MARKER = "__zmybatis_sandbox_enum_v2__";
 
     private static final ClassLoader PLATFORM_LOADER = ClassLoader.getPlatformClassLoader();
@@ -105,7 +106,9 @@ final class SandboxParameterBuilder {
         if (ENUM_ENVELOPE_MARKER.equals(marker)) {
             return materializeEnumEnvelope(original, envelope.getValue(), memo);
         }
-        if (DTO_ENVELOPE_MARKER.equals(marker) || AMBIGUOUS_DTO_ENVELOPE_MARKER.equals(marker)) {
+        if (DTO_ENVELOPE_MARKER.equals(marker)
+                || AMBIGUOUS_DTO_ENVELOPE_MARKER.equals(marker)
+                || UNTYPED_DTO_ENVELOPE_MARKER.equals(marker)) {
             return materializeDtoEnvelope(original, marker, envelope.getValue(), memo);
         }
         return null;
@@ -149,8 +152,9 @@ final class SandboxParameterBuilder {
         if (!(payload instanceof Map<?, ?> rawDto)) {
             return null;
         }
-        boolean ambiguousMap = AMBIGUOUS_DTO_ENVELOPE_MARKER.equals(marker);
-        SandboxDtoMap dto = new SandboxDtoMap(rawDto.size(), ambiguousMap);
+        boolean untypedProperties = UNTYPED_DTO_ENVELOPE_MARKER.equals(marker);
+        boolean ambiguousMap = untypedProperties || AMBIGUOUS_DTO_ENVELOPE_MARKER.equals(marker);
+        SandboxDtoMap dto = new SandboxDtoMap(rawDto.size(), ambiguousMap, untypedProperties);
         memo.put(original, dto);
         for (Map.Entry<?, ?> entry : rawDto.entrySet()) {
             if (!(entry.getKey() instanceof String key)) {

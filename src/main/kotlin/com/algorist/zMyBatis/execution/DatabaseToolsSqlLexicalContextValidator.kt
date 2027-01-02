@@ -160,20 +160,27 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             BETWEEN_SECOND_MARKER,
         }
 
+        private data class WindowState(
+            val depth: Int,
+            val inNamedWindow: Boolean,
+            var frame: Frame = Frame.OUTSIDE,
+            var pendingMarker: Int? = null,
+        )
+
         private var scope = Scope.NONE
-        private var inNamedWindow = false
-        private var windowDepth = 0
-        private var frame = Frame.OUTSIDE
-        private var pendingMarker: Int? = null
+        private var parenDepth = 0
+        private val windows = ArrayDeque<WindowState>()
 
         fun observe(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
             if (token in SqlTokens.WS_OR_COMMENTS) return
             if (trackWindowDepth(lexer)) return
-            if (windowDepth == 0) {
-                scope = nextScope(lexer, token)
-                return
+            val current = windows.lastOrNull()
+            if (current != null && current.depth == parenDepth) {
+                advanceFrame(current, lexer, token, isMarker)
+            } else {
+                current?.let(::resetFrame)
             }
-            if (windowDepth == 1) advanceFrame(lexer, token, isMarker) else resetFrame()
+            scope = nextScope(lexer, token)
         }
 
         private fun trackWindowDepth(lexer: com.intellij.lexer.Lexer): Boolean {
@@ -192,27 +199,20 @@ internal class DatabaseToolsSqlLexicalContextValidator(
         }
 
         private fun openParen() {
-            if (windowDepth > 0) {
-                windowDepth++
-                resetFrame()
-            } else if (scope == Scope.AFTER_OVER || scope == Scope.EXPECT_OPEN) {
-                inNamedWindow = scope == Scope.EXPECT_OPEN
-                windowDepth = 1
-                scope = Scope.NONE
+            parenDepth++
+            if (scope == Scope.AFTER_OVER || scope == Scope.EXPECT_OPEN) {
+                windows.addLast(WindowState(parenDepth, inNamedWindow = scope == Scope.EXPECT_OPEN))
+            } else {
+                windows.lastOrNull()?.let(::resetFrame)
             }
+            scope = Scope.NONE
         }
 
         private fun closeParen() {
-            if (windowDepth > 0) {
-                windowDepth--
-                if (windowDepth == 0) {
-                    scope = if (inNamedWindow) Scope.AFTER_WINDOW_SPEC else Scope.NONE
-                    inNamedWindow = false
-                }
-            } else {
-                scope = Scope.NONE
-            }
-            resetFrame()
+            val closed = windows.lastOrNull()?.takeIf { it.depth == parenDepth }?.let { windows.removeLast() }
+            if (parenDepth > 0) parenDepth--
+            scope = if (closed?.inNamedWindow == true) Scope.AFTER_WINDOW_SPEC else Scope.NONE
+            windows.lastOrNull()?.let(::resetFrame)
         }
 
         private fun nextScope(lexer: com.intellij.lexer.Lexer, token: IElementType): Scope = when {
@@ -224,41 +224,51 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             else -> Scope.NONE
         }
 
-        private fun advanceFrame(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
+        private fun advanceFrame(
+            state: WindowState,
+            lexer: com.intellij.lexer.Lexer,
+            token: IElementType,
+            isMarker: Boolean,
+        ) {
             if (isFrameUnit(lexer)) {
-                pendingMarker = null
-                frame = Frame.AFTER_UNIT
+                state.pendingMarker = null
+                state.frame = Frame.AFTER_UNIT
                 return
             }
-            frame = when (frame) {
+            state.frame = when (state.frame) {
                 Frame.OUTSIDE -> Frame.OUTSIDE
-                Frame.AFTER_UNIT -> afterFrameUnit(lexer, isMarker)
-                Frame.SINGLE_MARKER -> recordDirection(lexer, Frame.OUTSIDE)
-                Frame.BETWEEN_FIRST -> betweenFirst(lexer, token, isMarker)
-                Frame.BETWEEN_FIRST_MARKER -> recordDirection(lexer, Frame.BETWEEN_EXPECT_AND)
+                Frame.AFTER_UNIT -> afterFrameUnit(state, lexer, isMarker)
+                Frame.SINGLE_MARKER -> recordDirection(state, lexer, Frame.OUTSIDE)
+                Frame.BETWEEN_FIRST -> betweenFirst(state, lexer, token, isMarker)
+                Frame.BETWEEN_FIRST_MARKER -> recordDirection(state, lexer, Frame.BETWEEN_EXPECT_AND)
                 Frame.BETWEEN_AFTER_UNBOUNDED -> expect(isDirection(lexer), Frame.BETWEEN_EXPECT_AND)
                 Frame.BETWEEN_AFTER_CURRENT -> expect(lexer.matchesSqlKeyword("ROW"), Frame.BETWEEN_EXPECT_AND)
                 Frame.BETWEEN_EXPECT_AND -> expect(lexer.matchesSqlKeyword("AND"), Frame.BETWEEN_SECOND)
-                Frame.BETWEEN_SECOND -> betweenSecond(lexer, isMarker)
-                Frame.BETWEEN_SECOND_MARKER -> recordDirection(lexer, Frame.OUTSIDE)
+                Frame.BETWEEN_SECOND -> betweenSecond(state, lexer, isMarker)
+                Frame.BETWEEN_SECOND_MARKER -> recordDirection(state, lexer, Frame.OUTSIDE)
             }
         }
 
         private fun expect(matched: Boolean, next: Frame): Frame = if (matched) next else Frame.OUTSIDE
 
-        private fun betweenSecond(lexer: com.intellij.lexer.Lexer, isMarker: Boolean): Frame =
-            if (isMarker) mark(lexer, Frame.BETWEEN_SECOND_MARKER) else Frame.OUTSIDE
+        private fun betweenSecond(state: WindowState, lexer: com.intellij.lexer.Lexer, isMarker: Boolean): Frame =
+            if (isMarker) mark(state, lexer, Frame.BETWEEN_SECOND_MARKER) else Frame.OUTSIDE
 
-        private fun afterFrameUnit(lexer: com.intellij.lexer.Lexer, isMarker: Boolean): Frame = when {
-            isMarker -> mark(lexer, Frame.SINGLE_MARKER)
+        private fun afterFrameUnit(state: WindowState, lexer: com.intellij.lexer.Lexer, isMarker: Boolean): Frame = when {
+            isMarker -> mark(state, lexer, Frame.SINGLE_MARKER)
             lexer.matchesSqlKeyword("BETWEEN") -> Frame.BETWEEN_FIRST
             else -> Frame.OUTSIDE
         }
 
-        private fun betweenFirst(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean): Frame = when {
-            isMarker -> mark(lexer, Frame.BETWEEN_FIRST_MARKER)
-            token == SqlTokens.SQL_INTEGER_TOKEN -> {
-                pendingMarker = null
+        private fun betweenFirst(
+            state: WindowState,
+            lexer: com.intellij.lexer.Lexer,
+            token: IElementType,
+            isMarker: Boolean,
+        ): Frame = when {
+            isMarker -> mark(state, lexer, Frame.BETWEEN_FIRST_MARKER)
+            isNumericLiteral(token) -> {
+                state.pendingMarker = null
                 Frame.BETWEEN_FIRST_MARKER
             }
             lexer.matchesSqlKeyword("UNBOUNDED") -> Frame.BETWEEN_AFTER_UNBOUNDED
@@ -266,21 +276,26 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             else -> Frame.OUTSIDE
         }
 
-        private fun mark(lexer: com.intellij.lexer.Lexer, next: Frame): Frame {
-            pendingMarker = lexer.tokenStart
+        private fun isNumericLiteral(token: IElementType): Boolean =
+            token == SqlTokens.SQL_INTEGER_TOKEN ||
+                token == SqlTokens.SQL_FLOAT_TOKEN ||
+                token == SqlTokens.SQL_DOT_INTS
+
+        private fun mark(state: WindowState, lexer: com.intellij.lexer.Lexer, next: Frame): Frame {
+            state.pendingMarker = lexer.tokenStart
             return next
         }
 
-        private fun recordDirection(lexer: com.intellij.lexer.Lexer, matched: Frame): Frame {
+        private fun recordDirection(state: WindowState, lexer: com.intellij.lexer.Lexer, matched: Frame): Frame {
             val recorded = isDirection(lexer)
-            if (recorded) pendingMarker?.let(offsets::add)
-            pendingMarker = null
+            if (recorded) state.pendingMarker?.let(offsets::add)
+            state.pendingMarker = null
             return if (recorded) matched else Frame.OUTSIDE
         }
 
-        private fun resetFrame() {
-            pendingMarker = null
-            frame = Frame.OUTSIDE
+        private fun resetFrame(state: WindowState) {
+            state.pendingMarker = null
+            state.frame = Frame.OUTSIDE
         }
 
         private fun isFrameUnit(lexer: com.intellij.lexer.Lexer): Boolean =

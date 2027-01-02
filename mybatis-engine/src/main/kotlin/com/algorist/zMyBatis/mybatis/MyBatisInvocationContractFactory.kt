@@ -411,8 +411,12 @@ object MyBatisInvocationContractFactory {
         }
         val result = linkedMapOf<Int, MutableList<RawUse>>()
         for (use in rawUses) {
-            val root = use.expression.substringBefore('.').trim()
-            val index = root.takeIf(simpleRoot::matches)?.let(aliases::get)
+            val index = if (use.resolvedRoot != null) {
+                aliases[use.resolvedRoot]
+            } else {
+                val root = use.expression.substringBefore('.').trim()
+                root.takeIf(simpleRoot::matches)?.let(aliases::get)
+            }
             if (index == null) {
                 parameters.forEach { parameter ->
                     result.getOrPut(parameter.index) { mutableListOf() } += use
@@ -461,6 +465,7 @@ object MyBatisInvocationContractFactory {
     internal data class RawUse(
         val expression: String,
         val source: SourceEvidence,
+        val resolvedRoot: String? = null,
     )
 
     internal object XmlInvocationUsageScanner {
@@ -665,8 +670,8 @@ object MyBatisInvocationContractFactory {
                 val uses = scan.rawOrigins(expression, root)
                 for (use in uses) {
                     scan.requiresCallerObject = true
-                    scan.rawUses += RawUse(use, source)
-                    scan.objectEvidence += InputEvidence.Placeholder(InputKind.RAW_INTERPOLATION, use, source)
+                    scan.rawUses += RawUse(use.expression, source, use.resolvedRoot)
+                    scan.objectEvidence += InputEvidence.Placeholder(InputKind.RAW_INTERPOLATION, use.expression, source)
                 }
             }
         }
@@ -801,8 +806,17 @@ object MyBatisInvocationContractFactory {
                 }
             }
 
-            fun rawOrigins(expression: String, root: String): Set<String> =
-                if (lookup(root) == null) setOf(expression) else callerRoots(expression)
+            data class RawOrigin(
+                val expression: String,
+                val resolvedRoot: String? = null,
+            )
+
+            fun rawOrigins(expression: String, root: String): List<RawOrigin> =
+                if (lookup(root) == null) {
+                    listOf(RawOrigin(expression))
+                } else {
+                    callerRoots(expression).map { RawOrigin(it, resolvedRoot = it) }
+                }
 
             private fun callerRoots(expression: String): Set<String> {
                 // Unknown expressions grant no additional approval. Runtime provenance

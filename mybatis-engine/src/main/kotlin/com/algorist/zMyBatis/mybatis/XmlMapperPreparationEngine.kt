@@ -91,7 +91,7 @@ object XmlMapperPreparationEngine {
         // Rewriting parameterType to map erases the XML getter types. Only an exact
         // mapper DTO identity can justify binding through that projection.
         val xmlDto = projection.normalizedDtoParameterType
-        if (xmlDto != null && boundSql.mappings.isNotEmpty()) {
+        if (xmlDto != null && (boundSql.mappings.isNotEmpty() || hasDynamicDocuments)) {
             val mapperDto = payload.dtoBinaryNames.values.singleOrNull()
             if (mapperDto != xmlDto) {
                 return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "xml-preparation-dto-property-type-unproven")
@@ -211,15 +211,18 @@ object XmlMapperPreparationEngine {
         // A zero-argument mapper has no approval control for a constant expression.
         // The runtime recorder still validates and records every observed interpolation.
         if (expected.isEmpty() && rawUses.any {
-                StaticOgnlAstParser.extractRootIdentifiers(it.expression)?.isEmpty() != true
+                it.resolvedRoot != null || StaticOgnlAstParser.extractRootIdentifiers(it.expression)?.isEmpty() != true
             }
         ) return rawInputUnsupported()
         for (requirement in proven) {
             val actual = requirement.provenance.evidence.filterIsInstance<InputEvidence.Placeholder>()
                 .filter { it.kind == InputKind.RAW_INTERPOLATION }
-                .groupingBy { MyBatisInvocationContractFactory.RawUse(it.expression.trim(), it.source) }
+                .groupingBy { it.expression.trim() to it.source }
                 .eachCount()
-            if (actual != expected.getValue(requirement.id).groupingBy { it }.eachCount()) return rawInputUnsupported()
+            val expectedCounts = expected.getValue(requirement.id)
+                .groupingBy { it.expression to it.source }
+                .eachCount()
+            if (actual != expectedCounts) return rawInputUnsupported()
         }
         return null
     }

@@ -22,10 +22,16 @@ import java.util.LinkedHashMap;
 final class SandboxDtoMap extends LinkedHashMap<String, Object> {
     private static final long serialVersionUID = 1L;
     private final boolean ambiguousMap;
+    private final boolean untypedProperties;
 
     SandboxDtoMap(int initialCapacity, boolean ambiguousMap) {
+        this(initialCapacity, ambiguousMap, false);
+    }
+
+    SandboxDtoMap(int initialCapacity, boolean ambiguousMap, boolean untypedProperties) {
         super(initialCapacity);
         this.ambiguousMap = ambiguousMap;
+        this.untypedProperties = untypedProperties;
     }
 
     boolean isAmbiguousMap() {
@@ -34,9 +40,10 @@ final class SandboxDtoMap extends LinkedHashMap<String, Object> {
 
     // Both the OGNL property accessor and DynamicContext's bare-name fallback use get.
     // Declared but omitted references have explicit null entries from the source projection.
+    // Untyped DTO roots (XML-only or uncaptured mapper DTOs) fail closed on any property read.
     @Override
     public Object get(Object key) {
-        if (!containsKey(key)) {
+        if (untypedProperties || !containsKey(key)) {
             throw new DtoPropertyUnprovenException();
         }
         return super.get(key);
