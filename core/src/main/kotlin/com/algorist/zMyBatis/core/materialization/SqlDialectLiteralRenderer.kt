@@ -116,6 +116,7 @@ internal object SqlDialectLiteralRenderer {
             ?: return RenderResult.MetadataUnsupported
 
         if (mysqlLimit) return SqlNumericLiteralRenderer.renderMysqlLimit(semanticType, binding)
+        if (mysqlBareInteger && binding.value !is InputValue.IntegerValue) return RenderResult.ValueUnsupported
         val jdbcType = metadata.jdbcTypeIdentity ?: metadata.effectiveJdbcTypeIdentity
         if (!supportsDeclaration(dialect, semanticType, binding, jdbcType, bindingModes)) {
             return RenderResult.ValueUnsupported
@@ -217,7 +218,7 @@ internal object SqlDialectLiteralRenderer {
         }
         return when (dialect) {
             SqlDialect.POSTGRESQL -> renderPostgresString(value)
-            SqlDialect.MYSQL -> renderMysqlString(value)
+            SqlDialect.MYSQL -> renderMysqlString(value, modes.mysqlUtf8)
             SqlDialect.ORACLE -> renderOracleString(value)
             SqlDialect.MSSQL -> renderMssqlString(value)
             SqlDialect.H2, SqlDialect.SQLITE ->
@@ -277,11 +278,13 @@ internal object SqlDialectLiteralRenderer {
         return RenderResult.Ready("CAST($escaped AS varchar)")
     }
 
-    private fun renderMysqlString(value: String): RenderResult {
+    private fun renderMysqlString(value: String, mysqlUtf8: Boolean): RenderResult {
         // Mode-safe across both NO_BACKSLASH_ESCAPES=OFF and NO_BACKSLASH_ESCAPES=ON:
-        // parenthesized single-quoted strings when free of '\' and NUL (preventing
-        // adjacent-literal concatenation with implicit quoted aliases); hex CONVERT otherwise.
-        if ('\\' !in value && '\u0000' !in value) {
+        // parenthesized single-quoted strings when free of '\', NUL, and (unless UTF-8
+        // is verified) U+00A5/U+20A9 which SJIS/EUC-KR encode as 0x5c; hex CONVERT otherwise.
+        val hasBackslashRisk = '\\' in value ||
+            (!mysqlUtf8 && ('\u00A5' in value || '\u20A9' in value))
+        if (!hasBackslashRisk && '\u0000' !in value) {
             return RenderResult.Ready("(${singleQuoted(value)})")
         }
         val hex = bytesToHex(value.toByteArray(StandardCharsets.UTF_8))

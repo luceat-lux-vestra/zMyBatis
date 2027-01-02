@@ -410,7 +410,7 @@ internal object SqlSemanticTypeResolver {
         if (declaredJdbc != null && declaredJdbc !in STRING_JDBC_TYPES) return null
         val directMatch = (mappingType == STRING_TYPE && handler in STRING_HANDLERS) ||
             (mappingType in CHAR_TYPES && handler == CHAR_HANDLER) ||
-            handler == ENUM_HANDLER
+            (handler == ENUM_HANDLER && (declaredJdbc == null || declaredJdbc == JDBC_VARCHAR))
         val fallbackMatch = mappingType == OBJECT_TYPE &&
             handler == UNKNOWN_HANDLER &&
             (declaredType == STRING_TYPE || declaredType in CHAR_TYPES)

@@ -649,7 +649,17 @@ class PreparedPlanSqlMaterializerTest {
         )
         val plan = plan("SELECT ?, ?, ?, ?, ?", bindings, DB_SQLITE, SqlDialect.SQLITE)
         val sql = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator)).executionSql
-        assertEquals("SELECT '1', (1 + 0), 0.10000000149011612, (-0.10000000149011612), 0.1", sql)
+        assertEquals(
+            "SELECT '1', (1 + 0), (CAST(13421773 AS REAL) / CAST(134217728 AS REAL)), " +
+                "(CAST(-13421773 AS REAL) / CAST(134217728 AS REAL)), " +
+                "(CAST(3602879701896397 AS REAL) / CAST(36028797018963968 AS REAL))",
+            sql,
+        )
+        val sqliteTricky = binding(0, InputValue.DecimalValue(BigDecimal("354272.1932613432")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("(CAST(6086349935758643 AS REAL) / CAST(17179869184 AS REAL))"),
+            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, sqliteTricky),
+        )
         val subnormal = binding(0, InputValue.DecimalValue(BigDecimal("3.535538190071374E-297")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
@@ -660,20 +670,9 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
             SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, maxFloat),
         )
-        val inexactFloat = binding(
-            0,
-            InputValue.DecimalValue(BigDecimal(Float.fromBits(0x3f800003).toString())),
-            JAVA_FLOAT,
-            null,
-            HANDLER_FLOAT,
-        )
-        assertEquals(
-            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
-            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, inexactFloat),
-        )
         val unitDouble = binding(0, InputValue.DecimalValue(BigDecimal("1.0")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
         assertEquals(
-            SqlDialectLiteralRenderer.RenderResult.Ready("1.0"),
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(1 AS REAL)"),
             SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, unitDouble),
         )
         val tinyFloat = binding(0, InputValue.DecimalValue(BigDecimal("1E-30")), JAVA_FLOAT, null, HANDLER_FLOAT)
@@ -750,6 +749,35 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
             SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, fractional, mysqlBareInteger = true),
         )
+        val bareBool = binding(0, InputValue.BooleanValue(true), JAVA_BOOLEAN, null, HANDLER_BOOLEAN)
+        val bareText = binding(0, InputValue.Text("5"), JAVA_STRING, null, HANDLER_STRING)
+        val bareNull = binding(0, InputValue.NullValue, JAVA_INTEGER, null, HANDLER_INTEGER)
+        for (nonInteger in listOf(bareBool, bareText, bareNull)) {
+            assertEquals(
+                SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+                SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, nonInteger, mysqlBareInteger = true),
+            )
+        }
+        val yenText = binding(0, InputValue.Text("\u00A5n"), JAVA_STRING, null, HANDLER_STRING)
+        val wonText = binding(0, InputValue.Text("\u20A9'"), JAVA_STRING, null, HANDLER_STRING)
+        val nonUtf8Modes = JdbcBindingModes(mysqlUtf8 = false)
+        val utf8Modes = JdbcBindingModes(mysqlUtf8 = true)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(CONVERT(X'c2a56e' USING utf8mb4) AS CHAR)"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, yenText, bindingModes = nonUtf8Modes),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(CONVERT(X'e282a927' USING utf8mb4) AS CHAR)"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, wonText, bindingModes = nonUtf8Modes),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("('\u00A5n')"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, yenText, bindingModes = utf8Modes),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("('\u20A9''')"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, wonText, bindingModes = utf8Modes),
+        )
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.Ready(onePlusZero),
             SqlDialectLiteralRenderer.render(
@@ -787,11 +815,11 @@ class PreparedPlanSqlMaterializerTest {
 
     @Test
     fun postgresDateUsesEraAndDateSpecificBounds() {
-        val first = LocalDate.of(-4713, 11, 24)
+        val first = LocalDate.of(-4712, 1, 1)
         val last = LocalDate.of(5874897, 12, 31)
         val zero = LocalDate.of(0, 1, 1)
         for ((date, expected) in listOf(
-            first to "4714-11-24 BC",
+            first to "4713-01-01 BC",
             zero to "0001-01-01 BC",
             LocalDate.of(10000, 1, 1) to "10000-01-01",
             last to "5874897-12-31",
@@ -802,7 +830,7 @@ class PreparedPlanSqlMaterializerTest {
                 SqlDialectLiteralRenderer.render(SqlDialect.POSTGRESQL, input),
             )
         }
-        for (date in listOf(first.minusDays(1), last.plusDays(1))) {
+        for (date in listOf(first.minusDays(1), LocalDate.of(-4713, 11, 24), last.plusDays(1))) {
             assertEquals(
                 SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
                 SqlTemporalLiteralRenderer.renderDate(SqlDialect.POSTGRESQL, date),
@@ -1679,7 +1707,7 @@ class PreparedPlanSqlMaterializerTest {
 
     @Test
     fun postgresTimestampBoundsUseTheRepresentedInstant() {
-        val first = LocalDateTime.of(-4713, 11, 24, 0, 0)
+        val first = LocalDateTime.of(-4712, 1, 1, 0, 0)
         val end = LocalDateTime.of(294277, 1, 1, 0, 0)
         val pg = SqlDialect.POSTGRESQL
         val unsupported = SqlDialectLiteralRenderer.RenderResult.ValueUnsupported
@@ -1695,12 +1723,20 @@ class PreparedPlanSqlMaterializerTest {
             assertTrue(SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, valid.atOffset(ZoneOffset.UTC)) is SqlDialectLiteralRenderer.RenderResult.Ready)
         }
         assertEquals(
-            SqlDialectLiteralRenderer.RenderResult.Ready("TIMESTAMP '4714-11-24 00:00:00 BC'"),
+            SqlDialectLiteralRenderer.RenderResult.Ready("TIMESTAMP '4713-01-01 00:00:00 BC'"),
             SqlTemporalLiteralRenderer.renderDateTime(pg, first),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("TIMESTAMPTZ '4713-01-01T00:00:00Z BC'"),
+            SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, first.atOffset(ZoneOffset.UTC)),
         )
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.Ready("TIMESTAMPTZ '294276-12-31T23:00:00Z'"),
             SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, end.atOffset(ZoneOffset.ofHours(1))),
+        )
+        assertEquals(
+            unsupported,
+            SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, OffsetDateTime.of(-4713, 12, 31, 23, 0, 0, 0, ZoneOffset.ofHours(-2))),
         )
         assertEquals(unsupported, SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, first.atOffset(ZoneOffset.ofHours(1))))
         assertEquals(unsupported, SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, end.minusHours(1).atOffset(ZoneOffset.ofHours(-1))))

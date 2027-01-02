@@ -490,13 +490,17 @@ public final class MyBatisSandboxAgent {
         JdbcType effectiveJdbcType = (runtimeValue == null && mappingJdbcType == null)
             ? configuration.getJdbcTypeForNull()
             : mappingJdbcType;
-        // A typed bind alias can retain the sandbox wrapper's placeholder handler.
-        // Normalize only VARCHAR; EnumTypeHandler.setNonNullParameter uses
-        // setObject(..., jdbcType.TYPE_CODE) for non-null jdbcType, so CHAR sends
-        // BPCHAR/CHAR (not VARCHAR/VARCHAR2) and NVARCHAR selects national handlers.
+        // Stock EnumTypeHandler calls setString only when jdbcType is null and
+        // setObject(..., jdbcType.TYPE_CODE) otherwise. Keep non-VARCHAR explicit
+        // jdbcTypes (e.g. CHAR -> BPCHAR, NVARCHAR/NCHAR -> national) on ObjectTypeHandler
+        // so neither direct bindings nor bind aliases widen enums into VARCHAR.
+        boolean enumNonVarcharJdbc = copiedEnumName && effectiveJdbcType != null
+            && effectiveJdbcType != JdbcType.VARCHAR;
         boolean enumAlias = copiedEnumName && mapping.getJavaType() == SandboxEnumValue.class
             && mapping.getTypeHandler() == ObjectTypeHandler.INSTANCE && mappingJdbcType == JdbcType.VARCHAR;
-        TypeHandler<?> mappingHandler = enumAlias ? null : mapping.getTypeHandler();
+        TypeHandler<?> mappingHandler = enumNonVarcharJdbc
+            ? ObjectTypeHandler.INSTANCE
+            : (enumAlias ? null : mapping.getTypeHandler());
         TypeHandler<?> effectiveHandler = resolveEffectiveHandler(
             configuration,
             mappingHandler,

@@ -12,8 +12,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal object SqlTemporalLiteralRenderer {
-    // PostgreSQL uses Julian day zero through the last microsecond of 294276 AD.
-    private val postgresStart = LocalDateTime.of(-4713, 11, 24, 0, 0)
+    // pgjdbc 42.7.15 maps temporal values before -4712-01-01 to -infinity;
+    // upper bound is the last microsecond of 294276 AD.
+    private val postgresStart = LocalDateTime.of(-4712, 1, 1, 0, 0)
     private val postgresEnd = LocalDateTime.of(294277, 1, 1, 0, 0)
     private val postgresLastDate = LocalDate.of(5874897, 12, 31)
     private val postgresDate = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
@@ -141,6 +142,7 @@ internal object SqlTemporalLiteralRenderer {
     }
 
     private fun renderPostgresOffset(value: OffsetDateTime, date: String, time: String): RenderResult {
+        if (value.toLocalDateTime() < postgresStart) return RenderResult.ValueUnsupported
         // Normalize extended years and offsets beyond PostgreSQL's 15:59:59 displacement
         // to UTC. A local date outside the timestamp range can still represent a valid instant.
         if (value.year !in 1..9999 || kotlin.math.abs(value.offset.totalSeconds) >= 16 * 3600) {

@@ -42,8 +42,11 @@ private val MARKER_INTERFACES = setOf("java.io.Serializable", "java.lang.Cloneab
 // Marker interfaces declare no getters, so they cannot alter captured DTO property types.
 internal fun PsiClass.isDirectSourceDto(): Boolean =
     JavaAnnotationSourceCaptureAdapter.isEditableJavaSource(this) && !isInterface && !isRecord && !isEnum &&
-        !hasTypeParameters() && extendsListTypes.isEmpty() &&
+        !hasTypeParameters() && hasOnlyObjectSuperclass() &&
         implementsListTypes.all { it.resolve()?.qualifiedName in MARKER_INTERFACES }
+
+private fun PsiClass.hasOnlyObjectSuperclass(): Boolean =
+    extendsListTypes.all { it.resolve()?.qualifiedName == CommonClassNames.JAVA_LANG_OBJECT }
 
 // org.apache.ibatis.reflection.Reflector.isValidPropertyName
 private fun isMapperProperty(name: String): Boolean =
@@ -95,7 +98,7 @@ private fun provenDefaultFields(
     types: Map<String, JavaTypeIdentity>,
     getters: Set<String>,
 ): Set<String> {
-    if (type.extendsListTypes.isNotEmpty() ||
+    if (!type.hasOnlyObjectSuperclass() ||
         type.superClass?.qualifiedName !in setOf(null, CommonClassNames.JAVA_LANG_OBJECT)
     ) {
         return emptySet()

@@ -6,7 +6,6 @@ import com.algorist.zMyBatis.core.materialization.SqlDialectLiteralRenderer.Rend
 import com.algorist.zMyBatis.core.preparation.PreparedBinding
 import java.math.BigDecimal
 import java.math.BigInteger
-import kotlin.math.pow
 
 internal object SqlNumericLiteralRenderer {
     val BYTE_MIN: BigInteger = BigInteger.valueOf(Byte.MIN_VALUE.toLong())
@@ -28,8 +27,11 @@ internal object SqlNumericLiteralRenderer {
     private const val ORACLE_MIN_NUMBER_EXPONENT = -130
     private const val ORACLE_MAX_NUMBER_EXPONENT = 125
     private const val SQL_BIGINT = "bigint"
-    private const val SQLITE_EXACT_SCALE_LIMIT = 22
-    private val SQLITE_DOUBLE_MAX_EXACT_SIGNIFICAND = BigInteger.valueOf((1L shl 53) - 1)
+    private const val DOUBLE_MANTISSA_BITS = 52
+    private const val DOUBLE_EXPONENT_BIAS = 1023
+    private const val DOUBLE_EXPONENT_MASK = 0x7ffL
+    private const val DOUBLE_MANTISSA_MASK = 0x000f_ffff_ffff_ffffL
+    private const val SQLITE_MAX_BINARY_SHIFT = 62
 
     fun renderInteger(
         dialect: SqlDialect,
@@ -357,25 +359,8 @@ internal object SqlNumericLiteralRenderer {
         semanticType: SqlLiteralSemanticType,
         value: BigDecimal,
     ): RenderResult = when (semanticType) {
-        SqlLiteralSemanticType.FLOAT -> {
-            // Xerial widens the JDBC float to SQLite REAL before binding.
-            val doubleValue = value.toFloat().toDouble()
-            val token = doubleValue.toString()
-            if (doubleValue != 0.0 && !isSqliteExactFloatToken(doubleValue, token)) {
-                RenderResult.ValueUnsupported
-            } else {
-                RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
-            }
-        }
-        SqlLiteralSemanticType.DOUBLE -> {
-            val doubleValue = value.toDouble()
-            val token = doubleValue.toString()
-            if (doubleValue != 0.0 && !isSqliteExactDoubleToken(token)) {
-                RenderResult.ValueUnsupported
-            } else {
-                RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
-            }
-        }
+        SqlLiteralSemanticType.FLOAT -> renderSqliteReal(value.toFloat().toDouble())
+        SqlLiteralSemanticType.DOUBLE -> renderSqliteReal(value.toDouble())
         // SQLite has no lossless exact DECIMAL storage class: fractional numeric literals are
         // rounded to IEEE-754 64-bit REAL, and JDBC BigDecimal binding semantics depend on column
         // affinity. Fail closed so precision and scale are never silently altered.
@@ -383,33 +368,32 @@ internal object SqlNumericLiteralRenderer {
         else -> RenderResult.MetadataUnsupported
     }
 
-    // Clinger's fast-path bounds prevent sqlite3AtoF 1-ULP drift on SQLite < 3.44.
-    private fun isSqliteExactFloatToken(expected: Double, token: String): Boolean {
-        val decimal = BigDecimal(token)
-        val scale = decimal.scale()
-        if (scale !in -SQLITE_EXACT_SCALE_LIMIT..SQLITE_EXACT_SCALE_LIMIT) return false
-        val unscaled = decimal.unscaledValue().abs()
-        if (unscaled > LONG_MAX) return false
-        if (unscaled.signum() != 0 &&
-            unscaled.shiftRight(unscaled.lowestSetBit) > SQLITE_DOUBLE_MAX_EXACT_SIGNIFICAND
-        ) {
-            return false
+    // Render IEEE-754 reals as exact integer-cast binary ratios so SQLite < 3.44
+    // never rounds decimal tokens via sqlite3AtoF.
+    private fun renderSqliteReal(value: Double): RenderResult {
+        if (value == 0.0) return RenderResult.Ready(sqliteRealCast(0L))
+        val bits = value.toRawBits()
+        val negative = bits < 0
+        val biasedExponent = ((bits ushr DOUBLE_MANTISSA_BITS) and DOUBLE_EXPONENT_MASK).toInt()
+        if (biasedExponent == 0 || biasedExponent == DOUBLE_EXPONENT_MASK.toInt()) {
+            return RenderResult.ValueUnsupported
         }
-        val significand = unscaled.toDouble()
-        val magnitude = if (scale >= 0) {
-            significand / 10.0.pow(scale)
-        } else {
-            significand * 10.0.pow(-scale)
+        val rawMantissa = (1L shl DOUBLE_MANTISSA_BITS) or (bits and DOUBLE_MANTISSA_MASK)
+        val trailingZeros = java.lang.Long.numberOfTrailingZeros(rawMantissa)
+        val mantissa = rawMantissa ushr trailingZeros
+        val exponent = biasedExponent - DOUBLE_EXPONENT_BIAS - DOUBLE_MANTISSA_BITS + trailingZeros
+        val signed = if (negative) -mantissa else mantissa
+        return when {
+            exponent == 0 -> RenderResult.Ready(sqliteRealCast(signed))
+            exponent in 1..SQLITE_MAX_BINARY_SHIFT ->
+                RenderResult.Ready("(${sqliteRealCast(signed)} * ${sqliteRealCast(1L shl exponent)})")
+            exponent in -SQLITE_MAX_BINARY_SHIFT..-1 ->
+                RenderResult.Ready("(${sqliteRealCast(signed)} / ${sqliteRealCast(1L shl -exponent)})")
+            else -> RenderResult.ValueUnsupported
         }
-        val reconstructed = if (decimal.signum() < 0) -magnitude else magnitude
-        return reconstructed.toBits() == expected.toBits()
     }
 
-    private fun isSqliteExactDoubleToken(token: String): Boolean {
-        val decimal = BigDecimal(token)
-        return decimal.scale() in -SQLITE_EXACT_SCALE_LIMIT..SQLITE_EXACT_SCALE_LIMIT &&
-            decimal.unscaledValue().abs() <= SQLITE_DOUBLE_MAX_EXACT_SIGNIFICAND
-    }
+    private fun sqliteRealCast(value: Long): String = "CAST($value AS REAL)"
 
     private fun castLiteral(text: String, sqlType: String): String = "CAST('$text' AS $sqlType)"
 

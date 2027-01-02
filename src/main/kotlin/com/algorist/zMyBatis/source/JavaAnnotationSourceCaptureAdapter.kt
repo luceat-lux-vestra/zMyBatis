@@ -507,7 +507,12 @@ object JavaAnnotationSourceCaptureAdapter {
         // Compiled enums with constant-specific class bodies are non-final in bytecode and
         // ClsEnumConstantImpl hides initializingClass, so treat them as overriding toString().
         val properties = mutableSetOf<String>()
-        var overridesToString = root is PsiCompiledElement && !root.hasModifierProperty(PsiModifier.FINAL)
+        val opaqueCompiledConstantBodies = root is PsiCompiledElement && !root.hasModifierProperty(PsiModifier.FINAL)
+        var overridesToString = opaqueCompiledConstantBodies
+        if (opaqueCompiledConstantBodies) {
+            properties.add("name")
+            properties.add("ordinal")
+        }
         for (type in types) {
             type.fields.mapTo(properties) { it.name }
             for (method in type.methods) {

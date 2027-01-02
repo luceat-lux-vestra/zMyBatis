@@ -565,6 +565,35 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
         assertFalse("serialVersionUID" in props.types)
     }
 
+    fun testExplicitObjectSuperclassKeepsDirectSourceDtoEligible() {
+        myFixture.addClass(
+            """
+            package fixture;
+            public class ExplicitObjectFilter extends Object {
+                public int id;
+            }
+            """.trimIndent(),
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface ExplicitObjectMapper {
+                @Select("SELECT #{id}") Object find(ExplicitObjectFilter filter);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(ExplicitObjectFilter", "find")
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        val props = checkNotNull(capture.parameters.single().dtoProperties)
+        val fieldId = "id"
+        val intType = "int"
+        assertEquals(intType, props.types[fieldId]?.value)
+        assertTrue(fieldId in props.defaultFields)
+    }
+
     fun testUncommittedEnumInterfaceParentIsCapturedBeforeGetterDiscovery() {
         val parent = myFixture.addClass(
             """package fixture; public interface Parent { default String getName() { return "label"; } }""",

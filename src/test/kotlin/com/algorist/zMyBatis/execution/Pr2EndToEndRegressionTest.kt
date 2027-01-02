@@ -1526,19 +1526,46 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals("SELECT $literal, $literal", normalize(artifact.executionSql))
 
         // Stock EnumTypeHandler calls setObject(..., Types.CHAR) for jdbcType=CHAR (BPCHAR on PostgreSQL),
-        // so CHAR bind aliases must fail closed rather than silently emitting varchar.
-        val charSource = xmlSource(
+        // so both CHAR bind aliases and direct enum CHAR bindings must fail closed rather than emitting varchar.
+        val charAliasSource = xmlSource(
             body = """<select id="find"><bind name="x" value="status"/>SELECT #{x,jdbcType=CHAR}</select>""",
             parameters = listOf(status),
         )
-        val charContract = MyBatisInvocationContractFactory.build(charSource)
-        val charEnv = environment(charContract, listOf(charContract.requirements.single().id to InputValue.Text(ENUM_ZEBRA)))
-        val charBound = prepareXml(charSource, charContract, charEnv, pg.effectiveDatabaseId)
-        val charResult = NativeExecutionPlanMaterializer.materialize(
-            freeze(charBound, pg),
+        val charAliasContract = MyBatisInvocationContractFactory.build(charAliasSource)
+        val charAliasEnv = environment(charAliasContract, listOf(charAliasContract.requirements.single().id to InputValue.Text(ENUM_ZEBRA)))
+        val charAliasBound = prepareXml(charAliasSource, charAliasContract, charAliasEnv, pg.effectiveDatabaseId)
+        val charAliasResult = NativeExecutionPlanMaterializer.materialize(
+            freeze(charAliasBound, pg),
             DatabaseToolsSqlLexicalContextValidator(project),
         ) as PreparedPlanSqlMaterializationResult.Failed
-        assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED, charResult.failure.kind)
+        assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED, charAliasResult.failure.kind)
+
+        val directCharSource = xmlSource(
+            body = """<select id="find">SELECT #{status,jdbcType=CHAR}</select>""",
+            parameters = listOf(status),
+        )
+        val directCharContract = MyBatisInvocationContractFactory.build(directCharSource)
+        val directCharEnv = environment(directCharContract, listOf(directCharContract.requirements.single().id to InputValue.Text(ENUM_ZEBRA)))
+        val directCharBound = prepareXml(directCharSource, directCharContract, directCharEnv, pg.effectiveDatabaseId)
+        val directCharResult = NativeExecutionPlanMaterializer.materialize(
+            freeze(directCharBound, pg),
+            DatabaseToolsSqlLexicalContextValidator(project),
+        ) as PreparedPlanSqlMaterializationResult.Failed
+        assertEquals(PreparedPlanSqlMaterializationFailureKind.BINDING_METADATA_UNSUPPORTED, directCharResult.failure.kind)
+
+        val stringCharParam = JavaMethodParameterMetadata(0, "label", JavaTypeIdentity(String::class.java.name), "label")
+        val stringCharSource = xmlSource(
+            body = """<select id="find">SELECT #{label,jdbcType=CHAR}</select>""",
+            parameters = listOf(stringCharParam),
+        )
+        val stringCharContract = MyBatisInvocationContractFactory.build(stringCharSource)
+        val stringCharEnv = environment(stringCharContract, listOf(stringCharContract.requirements.single().id to InputValue.Text(ENUM_ZEBRA)))
+        val stringCharBound = prepareXml(stringCharSource, stringCharContract, stringCharEnv, pg.effectiveDatabaseId)
+        val stringCharResult = NativeExecutionPlanMaterializer.materialize(
+            freeze(stringCharBound, pg),
+            DatabaseToolsSqlLexicalContextValidator(project),
+        ) as PreparedPlanSqlMaterializationResult.Ready
+        assertEquals("SELECT $literal", normalize(stringCharResult.artifact.executionSql))
     }
 
     fun testEnumWithCustomToStringIsRefusedInRawInterpolationButAllowedInBoundPlaceholder() {

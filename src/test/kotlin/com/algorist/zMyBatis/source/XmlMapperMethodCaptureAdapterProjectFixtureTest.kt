@@ -43,6 +43,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 private const val ORDER_MAPPER_PATH = "fixture/OrderMapper.java"
+private const val PROP_NAME = "name"
+private const val DAY_MONDAY = "MONDAY"
 private const val ORDER_MAPPER_CLASS = "fixture.OrderMapper"
 
 class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixtureTestCase() {
@@ -92,7 +94,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         assertEquals("id", capture.parameters[0].sourceName)
         assertEquals("int", capture.parameters[0].typeIdentity.value)
         assertEquals("userId", capture.parameters[0].myBatisParamAlias)
-        assertEquals("name", capture.parameters[1].sourceName)
+        assertEquals(PROP_NAME, capture.parameters[1].sourceName)
         assertEquals("java.lang.String", capture.parameters[1].typeIdentity.value)
         assertNull(capture.parameters[1].myBatisParamAlias)
 
@@ -666,6 +668,26 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         assertFalse("serialVersionUID" in props.types)
     }
 
+    fun testExplicitObjectSuperclassKeepsDirectSourceDtoEligible() {
+        myFixture.addFileToProject(
+            "fixture/ExplicitObjectFilter.java",
+            """
+            package fixture;
+            public class ExplicitObjectFilter extends Object {
+                public int id;
+            }
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(ORDER_MAPPER_PATH, "package fixture; interface OrderMapper { Object find(ExplicitObjectFilter filter); }")
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, statementId(ORDER_MAPPER_CLASS, "find")))
+        val props = checkNotNull(capture.parameters.single().dtoProperties)
+        val fieldId = "id"
+        val intType = "int"
+        assertEquals(intType, props.types[fieldId]?.value)
+        assertTrue(fieldId in props.defaultFields)
+    }
+
     private fun dtoSource(capture: XmlMapperMethodCapture, xml: String): XmlMapperPreparationSource {
         val statement = capture.statementId
         val graph = StatementSourceGraph(
@@ -857,7 +879,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         for (file in listOf(labels, middle, parent)) {
             assertTrue(capture.additionalSourceSnapshots.any { it.fileId.value == "vfs:${file.virtualFile.url}" })
         }
-        assertEquals(true, capture.parameters.single().enumMetadata?.propertyNames?.contains("name"))
+        assertEquals(true, capture.parameters.single().enumMetadata?.propertyNames?.contains(PROP_NAME))
     }
 
     fun testEnumParameterCapturesConstantMetadataAndPreparesWithoutClassloadingUserEnum() {
@@ -984,7 +1006,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, stmtId))
         assertEquals(2, capture.parameters.size)
         assertEquals("java.time.DayOfWeek", capture.parameters[0].typeIdentity.value)
-        assertTrue(capture.parameters[0].enumMetadata?.constantNames?.contains("MONDAY") == true)
+        assertTrue(capture.parameters[0].enumMetadata?.constantNames?.contains(DAY_MONDAY) == true)
         assertEquals("org.apache.ibatis.mapping.SqlCommandType", capture.parameters[1].typeIdentity.value)
         assertTrue(capture.parameters[1].enumMetadata?.constantNames?.contains("SELECT") == true)
         assertTrue(
@@ -1001,7 +1023,7 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         try {
             Files.writeString(
                 srcFile,
-                """package fixture; public enum CompiledBodyEnum { A { @Override public String toString() { return "x"; } } }""",
+                """package fixture; public enum CompiledBodyEnum { A { @Override public String toString() { return "x"; } public String getName() { return "custom"; } } }""",
             )
             val compiler = checkNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
             assertEquals(0, compiler.run(null, null, null, "-d", outDir.toString(), srcFile.toString()))
@@ -1034,9 +1056,44 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
 
             val stmtId = statementId("fixture.CompiledBodyEnumMapper", "find")
             val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, stmtId))
-            assertEquals(false, capture.parameters[0].enumMetadata?.overridesToString)
-            assertEquals(true, capture.parameters[1].enumMetadata?.overridesToString)
+            val dowMeta = checkNotNull(capture.parameters[0].enumMetadata)
+            val bodyMeta = checkNotNull(capture.parameters[1].enumMetadata)
+            assertEquals(false, dowMeta.overridesToString)
+            assertEquals(true, bodyMeta.overridesToString)
+            assertFalse(PROP_NAME in dowMeta.propertyNames)
+            assertTrue(PROP_NAME in bodyMeta.propertyNames)
+            assertTrue("ordinal" in bodyMeta.propertyNames)
             assertTrue(capture.additionalSourceSnapshots.isEmpty())
+
+            val xml = """
+                <?xml version="1.0" encoding="UTF-8" ?>
+                <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+                <mapper namespace="fixture.CompiledBodyEnumMapper">
+                  <select id="find">SELECT 1 <if test="dow.name == 'MONDAY'">WHERE active = 1</if></select>
+                </mapper>
+            """.trimIndent()
+            val controlSource = dtoSource(capture, xml)
+            val controlContract = MyBatisInvocationContractFactory.build(controlSource)
+            val controlInputs = listOf(
+                ProvidedInput(controlContract.requirements[0].id, InputValue.Text(DAY_MONDAY), ExecutionInputOrigin.USER_ENTERED),
+                ProvidedInput(controlContract.requirements[1].id, InputValue.Text("A"), ExecutionInputOrigin.USER_ENTERED),
+            )
+            val controlEnv = InputEnvironment.validate(controlContract, controlInputs) as InputEnvironmentResult.Success
+            val controlReq = MyBatisPreparationRequest.create(controlSource, controlContract, controlEnv.environment) as PreparationRequestResult.Ready
+            val controlPrepared = XmlMapperPreparationEngine.prepare(controlReq.request) as PreparationResult.Success
+            assertEquals("SELECT 1 WHERE active = 1", controlPrepared.execution.sqlWithPlaceholders.trim().replace(Regex("\\s+"), " "))
+
+            val bodyXml = xml.replace("dow.name == 'MONDAY'", "body.name == 'custom'")
+            val bodySource = dtoSource(capture, bodyXml)
+            val bodyContract = MyBatisInvocationContractFactory.build(bodySource)
+            val bodyInputs = listOf(
+                ProvidedInput(bodyContract.requirements[0].id, InputValue.Text(DAY_MONDAY), ExecutionInputOrigin.USER_ENTERED),
+                ProvidedInput(bodyContract.requirements[1].id, InputValue.Text("A"), ExecutionInputOrigin.USER_ENTERED),
+            )
+            val bodyEnv = InputEnvironment.validate(bodyContract, bodyInputs) as InputEnvironmentResult.Success
+            val bodyReq = MyBatisPreparationRequest.create(bodySource, bodyContract, bodyEnv.environment) as PreparationRequestResult.Ready
+            val bodyPrepared = XmlMapperPreparationEngine.prepare(bodyReq.request) as PreparationResult.Failed
+            assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, bodyPrepared.failure.kind)
         } finally {
             libDir.toFile().deleteRecursively()
         }
