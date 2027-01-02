@@ -6,15 +6,21 @@ import com.algorist.zMyBatis.core.execution.SqlDialect
 class SqlLexicalContextValidationResult private constructor(
     val isValid: Boolean,
     private val mysqlLimitOffsets: Set<Int>,
+    private val mysqlOrderingOffsets: Set<Int> = emptySet(),
 ) {
     fun isMysqlLimit(offset: Int): Boolean = offset in mysqlLimitOffsets
+    fun isMysqlOrderingItem(offset: Int): Boolean = offset in mysqlOrderingOffsets
 
     companion object {
         val VALID = SqlLexicalContextValidationResult(true, emptySet())
         val REJECTED = SqlLexicalContextValidationResult(false, emptySet())
 
-        fun validWithMysqlLimits(offsets: Set<Int>): SqlLexicalContextValidationResult =
-            if (offsets.isEmpty()) VALID else SqlLexicalContextValidationResult(true, offsets.toSet())
+        fun validWithMysqlLimits(
+            offsets: Set<Int>,
+            orderingOffsets: Set<Int> = emptySet(),
+        ): SqlLexicalContextValidationResult =
+            if (offsets.isEmpty() && orderingOffsets.isEmpty()) VALID
+            else SqlLexicalContextValidationResult(true, offsets.toSet(), orderingOffsets.toSet())
     }
 }
 

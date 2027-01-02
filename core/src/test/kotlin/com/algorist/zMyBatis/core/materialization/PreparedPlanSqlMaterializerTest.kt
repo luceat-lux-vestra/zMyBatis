@@ -677,7 +677,7 @@ class PreparedPlanSqlMaterializerTest {
         val one = binding(0, InputValue.IntegerValue(BigInteger.ONE), JAVA_INTEGER, null, HANDLER_INTEGER)
         val expected = mapOf(
             SqlDialect.POSTGRESQL to "CAST('1' AS integer)",
-            SqlDialect.MYSQL to onePlusZero,
+            SqlDialect.MYSQL to "1",
             SqlDialect.ORACLE to onePlusZero,
             SqlDialect.MSSQL to "CAST(1 AS int)",
             SqlDialect.H2 to "CAST('1' AS INTEGER)",
@@ -689,6 +689,10 @@ class PreparedPlanSqlMaterializerTest {
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.Ready("1"),
             SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, one, mysqlLimit = true),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready(onePlusZero),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, one, mysqlOrderingItem = true),
         )
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.Ready(onePlusZero),

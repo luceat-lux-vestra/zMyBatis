@@ -11,6 +11,7 @@ import com.intellij.psi.tree.IElementType
 import com.intellij.sql.dialects.SqlLanguageDialect
 import com.intellij.sql.psi.SqlCommonTokens
 import com.intellij.sql.psi.SqlTokens
+import java.util.Locale
 
 /**
  * Authoritative IDE implementation of [SqlLexicalContextValidator] backed by JetBrains Database
@@ -59,7 +60,10 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             lexer.advance()
         }
         if (arrays?.isOpen == true || matchedOffsets != expectedOffsets.size) return SqlLexicalContextValidationResult.REJECTED
-        return SqlLexicalContextValidationResult.validWithMysqlLimits(mysqlIntegers?.offsets.orEmpty())
+        return SqlLexicalContextValidationResult.validWithMysqlLimits(
+            mysqlIntegers?.limitOffsets.orEmpty(),
+            mysqlIntegers?.orderingOffsets.orEmpty(),
+        )
     }
 
     // Only an ARRAY constructor establishes bracket context. A compatibility mode can
@@ -118,145 +122,105 @@ internal class DatabaseToolsSqlLexicalContextValidator(
         }
     }
 
-    /** Collect MySQL bind markers requiring bare unsigned integer literals. */
+    /** Collect MySQL bind markers for LIMIT/OFFSET and ORDER BY / GROUP BY items. */
     private class MysqlIntegerContext {
         private val pagination = MysqlPagination()
-        private val rowsFrame = MysqlRowsFrame()
-        val offsets: Set<Int> get() = pagination.offsets + rowsFrame.offsets
+        private val ordering = MysqlOrderingItem()
+        val limitOffsets: Set<Int> get() = pagination.offsets
+        val orderingOffsets: Set<Int> get() = ordering.offsets
 
         fun observe(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
             pagination.observe(lexer, token, isMarker)
-            rowsFrame.observe(lexer, token, isMarker)
+            ordering.observe(lexer, token, isMarker)
         }
     }
 
     /**
-     * Match MySQL `ROWS` window-frame bounds strictly inside `OVER (...)` or
-     * `WINDOW <name> AS (...)` specifications so unsigned integer markers remain literals.
+     * Track top-level items directly inside MySQL `ORDER BY` and `GROUP BY` clauses at each
+     * parenthesis depth so non-negative integers avoid column-ordinal coercion while literals
+     * in window frames (`ROWS`/`RANGE`) and window functions (`LAG`/`LEAD`/`NTILE`) stay bare.
      */
-    private class MysqlRowsFrame {
+    private class MysqlOrderingItem {
         val offsets = mutableSetOf<Int>()
-        private enum class Scope { NONE, AFTER_OVER, AFTER_WINDOW, AFTER_WINDOW_NAME, EXPECT_OPEN }
-        private enum class Frame {
-            OUTSIDE,
-            AFTER_ROWS,
-            SINGLE_MARKER,
-            BETWEEN_FIRST,
-            BETWEEN_FIRST_MARKER,
-            BETWEEN_AFTER_UNBOUNDED,
-            BETWEEN_AFTER_CURRENT,
-            BETWEEN_EXPECT_AND,
-            BETWEEN_SECOND,
-            BETWEEN_SECOND_MARKER,
-        }
-
-        private var scope = Scope.NONE
-        private var windowDepth = 0
-        private var frame = Frame.OUTSIDE
-        private var pendingMarker: Int? = null
+        private val clauseDepths = ArrayDeque<Int>()
+        private var parenDepth = 0
+        private var afterOrderOrGroup = false
+        private var expectItemStart = false
 
         fun observe(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
             if (token in SqlTokens.WS_OR_COMMENTS) return
-            if (trackWindowDepth(lexer)) return
-            if (windowDepth == 0) {
-                scope = nextScope(lexer)
+            if (handleDelimiter(lexer)) return
+            if (afterOrderOrGroup) {
+                enterClauseIfBy(lexer)
                 return
             }
-            if (windowDepth == 1) advanceFrame(lexer, token, isMarker) else resetFrame()
+            if (lexer.matchesSqlKeyword("ORDER") || lexer.matchesSqlKeyword("GROUP")) {
+                popCurrentDepth()
+                afterOrderOrGroup = true
+                expectItemStart = false
+                return
+            }
+            if (clauseDepths.lastOrNull() == parenDepth) advanceItem(lexer, token, isMarker)
         }
 
-        private fun trackWindowDepth(lexer: com.intellij.lexer.Lexer): Boolean {
+        private fun handleDelimiter(lexer: com.intellij.lexer.Lexer): Boolean {
             if (lexer.tokenEnd - lexer.tokenStart != 1) return false
             return when (lexer.tokenSequence.firstOrNull()) {
                 '(' -> {
-                    if (windowDepth > 0) {
-                        windowDepth++
-                        resetFrame()
-                    } else if (scope == Scope.AFTER_OVER || scope == Scope.EXPECT_OPEN) {
-                        windowDepth = 1
-                        scope = Scope.NONE
-                    }
+                    parenDepth++
+                    clearFlags()
                     true
                 }
                 ')' -> {
-                    if (windowDepth > 0) windowDepth--
-                    resetFrame()
-                    scope = Scope.NONE
+                    if (parenDepth > 0) parenDepth--
+                    while (clauseDepths.lastOrNull()?.let { it > parenDepth } == true) clauseDepths.removeLast()
+                    clearFlags()
+                    true
+                }
+                ';' -> {
+                    clauseDepths.clear()
+                    clearFlags()
                     true
                 }
                 else -> false
             }
         }
 
-        private fun nextScope(lexer: com.intellij.lexer.Lexer): Scope = when {
-            lexer.matchesSqlKeyword("OVER") -> Scope.AFTER_OVER
-            lexer.matchesSqlKeyword("WINDOW") -> Scope.AFTER_WINDOW
-            scope == Scope.AFTER_WINDOW -> Scope.AFTER_WINDOW_NAME
-            scope == Scope.AFTER_WINDOW_NAME && lexer.matchesSqlKeyword("AS") -> Scope.EXPECT_OPEN
-            else -> Scope.NONE
-        }
-
-        private fun advanceFrame(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
-            if (lexer.matchesSqlKeyword("ROWS")) {
-                pendingMarker = null
-                frame = Frame.AFTER_ROWS
-                return
-            }
-            frame = when (frame) {
-                Frame.OUTSIDE -> Frame.OUTSIDE
-                Frame.AFTER_ROWS -> afterRows(lexer, isMarker)
-                Frame.SINGLE_MARKER -> recordDirection(lexer, Frame.OUTSIDE)
-                Frame.BETWEEN_FIRST -> betweenFirst(lexer, token, isMarker)
-                Frame.BETWEEN_FIRST_MARKER -> recordDirection(lexer, Frame.BETWEEN_EXPECT_AND)
-                Frame.BETWEEN_AFTER_UNBOUNDED -> expect(isDirection(lexer), Frame.BETWEEN_EXPECT_AND)
-                Frame.BETWEEN_AFTER_CURRENT -> expect(lexer.matchesSqlKeyword("ROW"), Frame.BETWEEN_EXPECT_AND)
-                Frame.BETWEEN_EXPECT_AND -> expect(lexer.matchesSqlKeyword("AND"), Frame.BETWEEN_SECOND)
-                Frame.BETWEEN_SECOND -> betweenSecond(lexer, isMarker)
-                Frame.BETWEEN_SECOND_MARKER -> recordDirection(lexer, Frame.OUTSIDE)
+        private fun enterClauseIfBy(lexer: com.intellij.lexer.Lexer) {
+            afterOrderOrGroup = false
+            if (lexer.matchesSqlKeyword("BY")) {
+                popCurrentDepth()
+                clauseDepths.addLast(parenDepth)
+                expectItemStart = true
             }
         }
 
-        private fun expect(matched: Boolean, next: Frame): Frame = if (matched) next else Frame.OUTSIDE
-
-        private fun betweenSecond(lexer: com.intellij.lexer.Lexer, isMarker: Boolean): Frame =
-            if (isMarker) mark(lexer, Frame.BETWEEN_SECOND_MARKER) else Frame.OUTSIDE
-
-        private fun afterRows(lexer: com.intellij.lexer.Lexer, isMarker: Boolean): Frame = when {
-            isMarker -> mark(lexer, Frame.SINGLE_MARKER)
-            lexer.matchesSqlKeyword("BETWEEN") -> Frame.BETWEEN_FIRST
-            else -> Frame.OUTSIDE
-        }
-
-        private fun betweenFirst(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean): Frame = when {
-            isMarker -> mark(lexer, Frame.BETWEEN_FIRST_MARKER)
-            token == SqlTokens.SQL_INTEGER_TOKEN -> {
-                pendingMarker = null
-                Frame.BETWEEN_FIRST_MARKER
+        private fun advanceItem(lexer: com.intellij.lexer.Lexer, token: IElementType, isMarker: Boolean) {
+            when {
+                isMarker && expectItemStart -> {
+                    offsets += lexer.tokenStart
+                    expectItemStart = false
+                }
+                token == SqlCommonTokens.SQL_COMMA -> expectItemStart = true
+                isOrderingTerminator(lexer) -> {
+                    clauseDepths.removeLast()
+                    expectItemStart = false
+                }
+                else -> expectItemStart = false
             }
-            lexer.matchesSqlKeyword("UNBOUNDED") -> Frame.BETWEEN_AFTER_UNBOUNDED
-            lexer.matchesSqlKeyword("CURRENT") -> Frame.BETWEEN_AFTER_CURRENT
-            else -> Frame.OUTSIDE
         }
 
-        private fun mark(lexer: com.intellij.lexer.Lexer, next: Frame): Frame {
-            pendingMarker = lexer.tokenStart
-            return next
+        private fun popCurrentDepth() {
+            if (clauseDepths.lastOrNull() == parenDepth) clauseDepths.removeLast()
         }
 
-        private fun recordDirection(lexer: com.intellij.lexer.Lexer, matched: Frame): Frame {
-            val recorded = isDirection(lexer)
-            if (recorded) pendingMarker?.let(offsets::add)
-            pendingMarker = null
-            return if (recorded) matched else Frame.OUTSIDE
+        private fun clearFlags() {
+            afterOrderOrGroup = false
+            expectItemStart = false
         }
 
-        private fun resetFrame() {
-            pendingMarker = null
-            frame = Frame.OUTSIDE
-        }
-
-        private fun isDirection(lexer: com.intellij.lexer.Lexer): Boolean =
-            lexer.matchesSqlKeyword("PRECEDING") || lexer.matchesSqlKeyword("FOLLOWING")
+        private fun isOrderingTerminator(lexer: com.intellij.lexer.Lexer): Boolean =
+            lexer.tokenSequence.toString().uppercase(Locale.ROOT) in ORDERING_TERMINATORS
     }
 
     private fun createSqlLexer(dialect: SqlDialect): com.intellij.lexer.Lexer? {
@@ -347,5 +311,13 @@ internal class DatabaseToolsSqlLexicalContextValidator(
             }
         }
         return false
+    }
+
+    private companion object {
+        val ORDERING_TERMINATORS = setOf(
+            "LIMIT", "OFFSET", "HAVING", "WHERE", "WINDOW", "FOR", "LOCK", "INTO",
+            "UNION", "INTERSECT", "EXCEPT", "ROWS", "RANGE", "GROUPS", "FETCH",
+            "FROM", "SELECT", "SET", "VALUES",
+        )
     }
 }

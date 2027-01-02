@@ -882,18 +882,26 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
     fun testMysqlRowsWindowFramePreservesUnsignedIntegerBounds() {
         val mysql = target(ConventionalMyBatisDatabaseIds.MYSQL, SqlDialect.MYSQL)
         val cases = listOf(
+            "SELECT price, id FROM products ORDER BY #{n}, id LIMIT #{n}" to
+                "SELECT price, id FROM products ORDER BY (5 + 0), id LIMIT 5",
+            "SELECT a, COUNT(*) FROM t GROUP BY a, #{n}" to
+                "SELECT a, COUNT(*) FROM t GROUP BY a, (5 + 0)",
             "SELECT SUM(amount) OVER (ORDER BY id ROWS #{n} PRECEDING) FROM t" to
                 "SELECT SUM(amount) OVER (ORDER BY id ROWS 5 PRECEDING) FROM t",
+            "SELECT SUM(amount) OVER (ORDER BY id RANGE #{n} PRECEDING) FROM t" to
+                "SELECT SUM(amount) OVER (ORDER BY id RANGE 5 PRECEDING) FROM t",
             "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN #{n} PRECEDING AND #{n} FOLLOWING) FROM t" to
                 "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM t",
-            "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND #{n} FOLLOWING) FROM t" to
-                "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 5 FOLLOWING) FROM t",
-            "SELECT SUM(amount) OVER w FROM t WINDOW w AS (ORDER BY id ROWS #{n} PRECEDING)" to
-                "SELECT SUM(amount) OVER w FROM t WINDOW w AS (ORDER BY id ROWS 5 PRECEDING)",
+            "SELECT SUM(amount) OVER w2 FROM t WINDOW w1 AS (ORDER BY id), w2 AS (ORDER BY id ROWS #{n} PRECEDING)" to
+                "SELECT SUM(amount) OVER w2 FROM t WINDOW w1 AS (ORDER BY id), w2 AS (ORDER BY id ROWS 5 PRECEDING)",
+            "SELECT LAG(amount, #{n}) OVER (ORDER BY id) FROM t" to
+                "SELECT LAG(amount, 5) OVER (ORDER BY id) FROM t",
+            "SELECT NTILE(#{n}) OVER (ORDER BY id) FROM t" to
+                "SELECT NTILE(5) OVER (ORDER BY id) FROM t",
+            "SELECT id FROM t ORDER BY LAG(amount, #{n}) OVER (ORDER BY id), #{n}" to
+                "SELECT id FROM t ORDER BY LAG(amount, 5) OVER (ORDER BY id), (5 + 0)",
             "SELECT rows #{n} preceding FROM t ORDER BY #{n}" to
-                "SELECT rows (5 + 0) preceding FROM t ORDER BY (5 + 0)",
-            "SELECT #{n} preceding FROM t ORDER BY #{n}" to
-                "SELECT (5 + 0) preceding FROM t ORDER BY (5 + 0)",
+                "SELECT rows 5 preceding FROM t ORDER BY (5 + 0)",
         )
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
         for ((sql, expected) in cases) {
