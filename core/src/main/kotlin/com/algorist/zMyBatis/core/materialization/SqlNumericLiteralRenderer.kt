@@ -103,9 +103,7 @@ internal object SqlNumericLiteralRenderer {
         isNegative: Boolean,
     ): RenderResult = when (semanticType) {
         SqlLiteralSemanticType.BYTE, SqlLiteralSemanticType.SHORT -> RenderResult.Ready("CAST('$text' AS smallint)")
-        SqlLiteralSemanticType.INTEGER -> RenderResult.Ready(
-            if (isNegative) "CAST('$text' AS integer)" else text,
-        )
+        SqlLiteralSemanticType.INTEGER -> RenderResult.Ready("CAST('$text' AS integer)")
         SqlLiteralSemanticType.LONG -> RenderResult.Ready("CAST('$text' AS bigint)")
         SqlLiteralSemanticType.BIG_INTEGER -> {
             val digits = if (isNegative) text.length - 1 else text.length
@@ -128,7 +126,7 @@ internal object SqlNumericLiteralRenderer {
             when {
                 value == INT_MIN -> "CAST('$text' AS int)"
                 isNegative -> "($text)"
-                else -> text
+                else -> "CAST($text AS int)"
             },
         )
         SqlLiteralSemanticType.LONG -> RenderResult.Ready(
@@ -147,7 +145,7 @@ internal object SqlNumericLiteralRenderer {
         if (semanticType == SqlLiteralSemanticType.BIG_INTEGER && !isRepresentableInOracleNumber(BigDecimal(value))) {
             RenderResult.ValueUnsupported
         } else {
-            RenderResult.Ready(safeNumericToken(text, isNegative))
+            RenderResult.Ready(if (isNegative) "($text)" else plusZero(text))
         }
 
     private fun renderSqliteInteger(
@@ -163,7 +161,7 @@ internal object SqlNumericLiteralRenderer {
         value == LONG_MIN -> RenderResult.Ready("(-9223372036854775807 - 1)")
         // Avoid bare integer literals, which SQLite treats as result-column ordinals
         // in ORDER BY / GROUP BY; `(+ 0)` preserves INTEGER value without adding affinity.
-        else -> RenderResult.Ready("($text + 0)")
+        else -> RenderResult.Ready(plusZero(text))
     }
 
     private fun renderMysqlInteger(
@@ -175,7 +173,7 @@ internal object SqlNumericLiteralRenderer {
         if (semanticType == SqlLiteralSemanticType.BIG_INTEGER) {
             renderMysqlExact(BigDecimal(value))
         } else {
-            RenderResult.Ready(safeNumericToken(text, isNegative))
+            RenderResult.Ready(if (isNegative) "($text)" else plusZero(text))
         }
 
     private fun renderH2Integer(
@@ -357,6 +355,8 @@ internal object SqlNumericLiteralRenderer {
         SqlLiteralSemanticType.BIG_DECIMAL -> RenderResult.ValueUnsupported
         else -> RenderResult.MetadataUnsupported
     }
+
+    private fun plusZero(text: String): String = "($text + 0)"
 
     private fun safeNumericToken(text: String, isNegative: Boolean): String =
         if (isNegative || text.startsWith("-")) "($text)" else text

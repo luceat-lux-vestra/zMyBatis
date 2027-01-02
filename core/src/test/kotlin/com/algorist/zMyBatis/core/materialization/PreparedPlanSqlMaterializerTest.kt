@@ -211,7 +211,7 @@ class PreparedPlanSqlMaterializerTest {
                 SELECT
                   CAST('7' AS smallint)::smallint,
                   CAST('8' AS smallint)::smallint,
-                  9::integer,
+                  CAST('9' AS integer)::integer,
                   CAST('42' AS bigint)::bigint,
                   CAST('11.25' AS real)::real,
                   CAST('12.5' AS double precision)::double precision,
@@ -340,7 +340,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
         assertEquals(
-            "SELECT CAST('a\\b' AS VARCHAR2(4000)), 1, CAST('$uuid' AS VARCHAR2(4000)), HEXTORAW('0a'), CAST('A' AS VARCHAR2(4000)), CAST(NULL AS NUMBER)",
+            "SELECT CAST('a\\b' AS VARCHAR2(4000)), (1 + 0), CAST('$uuid' AS VARCHAR2(4000)), HEXTORAW('0a'), CAST('A' AS VARCHAR2(4000)), CAST(NULL AS NUMBER)",
             oracle.executionSql,
         )
 
@@ -668,6 +668,41 @@ class PreparedPlanSqlMaterializerTest {
             ),
         ).executionSql
         assertEquals("SELECT a, b FROM t ORDER BY (2 + 0) LIMIT (-3 + 0) OFFSET (1 + 0); SELECT (0 + 0)", rendered)
+    }
+
+    @Test
+    fun nonNegativeIntegersRenderAsNonPositionalExpressionsAcrossDialects() {
+        val onePlusZero = "(1 + 0)"
+        val one = binding(0, InputValue.IntegerValue(BigInteger.ONE), JAVA_INTEGER, null, HANDLER_INTEGER)
+        val expected = mapOf(
+            SqlDialect.POSTGRESQL to "CAST('1' AS integer)",
+            SqlDialect.MYSQL to onePlusZero,
+            SqlDialect.ORACLE to onePlusZero,
+            SqlDialect.MSSQL to "CAST(1 AS int)",
+            SqlDialect.H2 to "CAST('1' AS INTEGER)",
+            SqlDialect.SQLITE to onePlusZero,
+        )
+        expected.forEach { (dialect, literal) ->
+            assertEquals(dialect.name, SqlDialectLiteralRenderer.RenderResult.Ready(literal), SqlDialectLiteralRenderer.render(dialect, one))
+        }
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("1"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, one, mysqlLimit = true),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready(onePlusZero),
+            SqlDialectLiteralRenderer.render(
+                SqlDialect.ORACLE,
+                binding(0, InputValue.BooleanValue(true), JAVA_BOOLEAN, null, HANDLER_BOOLEAN),
+            ),
+        )
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("(0 + 0)"),
+            SqlDialectLiteralRenderer.render(
+                SqlDialect.ORACLE,
+                binding(0, InputValue.BooleanValue(false), JAVA_BOOLEAN, null, HANDLER_BOOLEAN),
+            ),
+        )
     }
 
     @Test

@@ -91,6 +91,11 @@ private fun provenDefaultFields(
     types: Map<String, JavaTypeIdentity>,
     getters: Set<String>,
 ): Set<String> {
+    if (type.extendsListTypes.isNotEmpty() ||
+        type.superClass?.qualifiedName !in setOf(null, CommonClassNames.JAVA_LANG_OBJECT)
+    ) {
+        return emptySet()
+    }
     if (type.constructors.isNotEmpty() || type.initializers.any { !it.hasModifierProperty(PsiModifier.STATIC) }) {
         return emptySet()
     }

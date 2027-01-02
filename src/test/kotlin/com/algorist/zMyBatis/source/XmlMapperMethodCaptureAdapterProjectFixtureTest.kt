@@ -616,6 +616,9 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         assertEquals(setOf("label"), defaults("PlainRef", "public String label;"))
         assertTrue(defaults("ComputedRef", """public String getLabel() { return "ACTIVE"; }""").isEmpty())
         assertTrue(defaults("InitializedRef", """public String label = "ACTIVE";""").isEmpty())
+        myFixture.addClass("""package fixture; public class BaseRef { public String base = "INIT"; }""")
+        val sub = myFixture.addClass("package fixture; public class SubRef extends BaseRef { public String label; }")
+        assertTrue(declaredDtoProperties(sub).defaultFields.isEmpty())
     }
 
     fun testDtoEligibilityUsesTheEditedDeclaration() {

@@ -296,7 +296,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val positiveMaterialized = NativeExecutionPlanMaterializer.materialize(positivePlan, validator)
         assertTrue("Expected READY, got $positiveMaterialized", positiveMaterialized is PreparedPlanSqlMaterializationResult.Ready)
         assertEquals(
-            "SELECT 'C:\\', CAST('99' AS bigint), 'a\\', CAST('99' AS bigint), 'b?c', E'x\\'y', payload ? 'flag' FROM items FETCH FIRST 10 ROWS ONLY",
+            "SELECT 'C:\\', CAST('99' AS bigint), 'a\\', CAST('99' AS bigint), 'b?c', E'x\\'y', payload ? 'flag' FROM items FETCH FIRST CAST('10' AS integer) ROWS ONLY",
             normalize((positiveMaterialized as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql),
         )
 

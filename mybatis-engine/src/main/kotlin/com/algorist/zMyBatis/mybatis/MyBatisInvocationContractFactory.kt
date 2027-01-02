@@ -556,8 +556,9 @@ object MyBatisInvocationContractFactory {
                     if (node.tagName == "include") {
                         val refid = applyIncludeProperties(node.getAttribute("refid"), variables)
                         val canonicalRefid = qualifyRefid(rootNamespace, refid, fragments)
-                        val fragment = fragments[canonicalRefid]
-                            ?: return
+                        val fragment = checkNotNull(fragments[canonicalRefid]) {
+                            "projected include must resolve in root namespace"
+                        }
                         if (!fragmentStack.add(canonicalRefid)) return
 
                         // Ready projections validate every selected include before discovery.
