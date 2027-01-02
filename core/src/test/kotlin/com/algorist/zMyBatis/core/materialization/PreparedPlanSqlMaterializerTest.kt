@@ -673,6 +673,7 @@ class PreparedPlanSqlMaterializerTest {
     @Test
     fun nonNegativeIntegersRenderAsNonPositionalExpressionsAcrossDialects() {
         val onePlusZero = "(1 + 0)"
+        val zeroPlusZero = "(0 + 0)"
         val one = binding(0, InputValue.IntegerValue(BigInteger.ONE), JAVA_INTEGER, null, HANDLER_INTEGER)
         val expected = mapOf(
             SqlDialect.POSTGRESQL to "CAST('1' AS integer)",
@@ -697,7 +698,7 @@ class PreparedPlanSqlMaterializerTest {
             ),
         )
         assertEquals(
-            SqlDialectLiteralRenderer.RenderResult.Ready("(0 + 0)"),
+            SqlDialectLiteralRenderer.RenderResult.Ready(zeroPlusZero),
             SqlDialectLiteralRenderer.render(
                 SqlDialect.ORACLE,
                 binding(0, InputValue.BooleanValue(false), JAVA_BOOLEAN, null, HANDLER_BOOLEAN),
@@ -705,7 +706,7 @@ class PreparedPlanSqlMaterializerTest {
         )
         for ((decimalText, expectedSql) in listOf(
             "1" to onePlusZero,
-            "0" to "(0 + 0)",
+            "0" to zeroPlusZero,
             "1.5" to "1.5",
             "-5" to "(-5)",
         )) {

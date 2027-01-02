@@ -715,7 +715,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
 
     private fun prepareJsonInput(type: String, json: String, body: String): PreparationResult {
         val source = xmlSource(
-            body = """<select id="find">$body</select>""",
+            body = selectFind(body),
             parameters = listOf(parameter(0, PARAM_FILTERS, type, PARAM_FILTERS)),
         )
         val contract = MyBatisInvocationContractFactory.build(source)
@@ -736,7 +736,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
         for ((sql, expected) in cases) {
             val source = xmlSource(
-                body = """<select id="find">$sql</select>""",
+                body = selectFind(sql),
                 parameters = listOf(parameter(0, "n", Int::class.javaObjectType.name, "n")),
             )
             val contract = MyBatisInvocationContractFactory.build(source)
@@ -888,19 +888,24 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM t",
             "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND #{n} FOLLOWING) FROM t" to
                 "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 5 FOLLOWING) FROM t",
+            "SELECT SUM(amount) OVER w FROM t WINDOW w AS (ORDER BY id ROWS #{n} PRECEDING)" to
+                "SELECT SUM(amount) OVER w FROM t WINDOW w AS (ORDER BY id ROWS 5 PRECEDING)",
+            "SELECT rows #{n} preceding FROM t ORDER BY #{n}" to
+                "SELECT rows (5 + 0) preceding FROM t ORDER BY (5 + 0)",
             "SELECT #{n} preceding FROM t ORDER BY #{n}" to
                 "SELECT (5 + 0) preceding FROM t ORDER BY (5 + 0)",
         )
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
         for ((sql, expected) in cases) {
             val source = xmlSource(
-                body = """<select id="find">$sql</select>""",
+                body = selectFind(sql),
                 parameters = listOf(parameter(0, "n", Int::class.javaObjectType.name, "n")),
             )
             val contract = MyBatisInvocationContractFactory.build(source)
             val env = environment(contract, listOf(contract.requirements.single().id to InputValue.IntegerValue(BigInteger.valueOf(5))))
             val prepared = prepareXml(source, contract, env, mysql.effectiveDatabaseId)
             val result = NativeExecutionPlanMaterializer.materialize(freeze(prepared, mysql), validator)
+            assertTrue("$sql -> $result", result is PreparedPlanSqlMaterializationResult.Ready)
             assertEquals(expected, normalize((result as PreparedPlanSqlMaterializationResult.Ready).artifact.executionSql))
         }
     }
@@ -2200,6 +2205,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         assertEquals(InputKind.RAW_INTERPOLATION, evidence.kind)
         assertEquals(target, evidence.expression)
     }
+
+    private fun selectFind(sql: String): String = """<select id="find">$sql</select>"""
 
     private fun xmlSource(
         body: String,
