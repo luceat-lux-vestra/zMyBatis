@@ -105,7 +105,7 @@ internal object SqlDialectLiteralRenderer {
         binding: PreparedBinding,
         mysqlLimit: Boolean = false,
         bindingModes: JdbcBindingModes = JdbcBindingModes(),
-        mysqlOrderingItem: Boolean = false,
+        mysqlBareInteger: Boolean = false,
     ): RenderResult {
         val metadata = binding.metadata
         if (metadata.parameterMode != "IN" || metadata.numericScale != null) {
@@ -123,7 +123,7 @@ internal object SqlDialectLiteralRenderer {
         if (binding.value == InputValue.NullValue) return renderNull(dialect, semanticType, jdbcType)
 
         if (!supportsNonNullSetter(dialect, semanticType, binding, bindingModes)) return RenderResult.ValueUnsupported
-        return renderNonNull(dialect, semanticType, binding, bindingModes.mysqlFractionalSeconds, mysqlOrderingItem)
+        return renderNonNull(dialect, semanticType, binding, bindingModes.mysqlFractionalSeconds, mysqlBareInteger)
     }
 
     private fun supportsDeclaration(
@@ -177,10 +177,10 @@ internal object SqlDialectLiteralRenderer {
         semanticType: SqlLiteralSemanticType,
         binding: PreparedBinding,
         mysqlFractionalSeconds: Boolean,
-        mysqlOrderingItem: Boolean,
+        mysqlBareInteger: Boolean,
     ): RenderResult = when (val value = binding.value) {
         is InputValue.IntegerValue ->
-            SqlNumericLiteralRenderer.renderInteger(dialect, semanticType, binding, value.value, mysqlOrderingItem)
+            SqlNumericLiteralRenderer.renderInteger(dialect, semanticType, binding, value.value, mysqlBareInteger)
         is InputValue.DecimalValue -> SqlNumericLiteralRenderer.renderDecimal(dialect, semanticType, value.value)
         is InputValue.BooleanValue -> renderBoolean(dialect, value.value)
         is InputValue.Text -> renderString(dialect, binding, value.value)

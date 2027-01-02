@@ -886,22 +886,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 "SELECT price, id FROM products ORDER BY (5 + 0), id LIMIT 5",
             "SELECT a, COUNT(*) FROM t GROUP BY a, #{n}" to
                 "SELECT a, COUNT(*) FROM t GROUP BY a, (5 + 0)",
-            "SELECT SUM(amount) OVER (ORDER BY id ROWS #{n} PRECEDING) FROM t" to
-                "SELECT SUM(amount) OVER (ORDER BY id ROWS 5 PRECEDING) FROM t",
-            "SELECT SUM(amount) OVER (ORDER BY id RANGE #{n} PRECEDING) FROM t" to
-                "SELECT SUM(amount) OVER (ORDER BY id RANGE 5 PRECEDING) FROM t",
-            "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN #{n} PRECEDING AND #{n} FOLLOWING) FROM t" to
-                "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM t",
-            "SELECT SUM(amount) OVER w2 FROM t WINDOW w1 AS (ORDER BY id), w2 AS (ORDER BY id ROWS #{n} PRECEDING)" to
-                "SELECT SUM(amount) OVER w2 FROM t WINDOW w1 AS (ORDER BY id), w2 AS (ORDER BY id ROWS 5 PRECEDING)",
-            "SELECT LAG(amount, #{n}) OVER (ORDER BY id) FROM t" to
-                "SELECT LAG(amount, 5) OVER (ORDER BY id) FROM t",
-            "SELECT NTILE(#{n}) OVER (ORDER BY id) FROM t" to
-                "SELECT NTILE(5) OVER (ORDER BY id) FROM t",
-            "SELECT id FROM t ORDER BY LAG(amount, #{n}) OVER (ORDER BY id), #{n}" to
-                "SELECT id FROM t ORDER BY LAG(amount, 5) OVER (ORDER BY id), (5 + 0)",
-            "SELECT rows #{n} preceding FROM t ORDER BY #{n}" to
-                "SELECT rows 5 preceding FROM t ORDER BY (5 + 0)",
+            "SELECT rows, id FROM t ORDER BY rows, #{n}" to
+                "SELECT rows, id FROM t ORDER BY rows, (5 + 0)",
             "SELECT price, id FROM products ORDER BY (#{n}), id" to
                 "SELECT price, id FROM products ORDER BY ((5 + 0)), id",
             "SELECT price, id FROM products ORDER BY +#{n}, ((+#{n}))" to
@@ -912,8 +898,26 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 "SELECT id FROM t ORDER BY a, order, (5 + 0)",
             "SELECT SUM(amount) OVER (PARTITION BY #{n} ORDER BY id ROWS #{n} PRECEDING) FROM t" to
                 "SELECT SUM(amount) OVER (PARTITION BY (5 + 0) ORDER BY id ROWS 5 PRECEDING) FROM t",
+            "SELECT SUM(amount) OVER (ORDER BY id ROWS #{n} PRECEDING) FROM t" to
+                "SELECT SUM(amount) OVER (ORDER BY id ROWS 5 PRECEDING) FROM t",
+            "SELECT SUM(amount) OVER (ORDER BY id RANGE #{n} PRECEDING) FROM t" to
+                "SELECT SUM(amount) OVER (ORDER BY id RANGE 5 PRECEDING) FROM t",
+            "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN #{n} PRECEDING AND #{n} FOLLOWING) FROM t" to
+                "SELECT SUM(amount) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM t",
+            "SELECT SUM(amount) OVER w2 FROM t WINDOW w1 AS (ORDER BY id), w2 AS (ORDER BY id ROWS #{n} PRECEDING)" to
+                "SELECT SUM(amount) OVER w2 FROM t WINDOW w1 AS (ORDER BY id), w2 AS (ORDER BY id ROWS 5 PRECEDING)",
+            "SELECT LAG(COALESCE(amount, #{n}), #{n}, #{n}) OVER (ORDER BY id) FROM t" to
+                "SELECT LAG(COALESCE(amount, (5 + 0)), 5, (5 + 0)) OVER (ORDER BY id) FROM t",
+            "SELECT LEAD(amount, #{n}) OVER (ORDER BY id) FROM t" to
+                "SELECT LEAD(amount, 5) OVER (ORDER BY id) FROM t",
+            "SELECT NTH_VALUE(amount, #{n}) OVER (ORDER BY id) FROM t" to
+                "SELECT NTH_VALUE(amount, 5) OVER (ORDER BY id) FROM t",
+            "SELECT NTILE(#{n}) OVER (ORDER BY id) FROM t" to
+                "SELECT NTILE(5) OVER (ORDER BY id) FROM t",
             "SELECT id FROM t ORDER BY (LAG(amount, #{n}) OVER (ORDER BY id)), #{n}" to
                 "SELECT id FROM t ORDER BY (LAG(amount, 5) OVER (ORDER BY id)), (5 + 0)",
+            "SELECT rows #{n} preceding FROM t ORDER BY #{n}" to
+                "SELECT rows (5 + 0) preceding FROM t ORDER BY (5 + 0)",
         )
         val validator = DatabaseToolsSqlLexicalContextValidator(project)
         for ((sql, expected) in cases) {

@@ -33,7 +33,7 @@ internal object SqlNumericLiteralRenderer {
         semanticType: SqlLiteralSemanticType,
         binding: PreparedBinding,
         value: BigInteger,
-        mysqlOrderingItem: Boolean = false,
+        mysqlBareInteger: Boolean = false,
     ): RenderResult {
         val rangeCheck = validateIntegerRange(semanticType, binding.metadata.jdbcTypeIdentity, value)
         if (rangeCheck != null) return rangeCheck
@@ -45,7 +45,7 @@ internal object SqlNumericLiteralRenderer {
             SqlDialect.MSSQL -> renderMssqlInteger(semanticType, value, text, isNegative)
             SqlDialect.ORACLE -> renderOracleInteger(semanticType, value, text, isNegative)
             SqlDialect.SQLITE -> renderSqliteInteger(semanticType, value, text)
-            SqlDialect.MYSQL -> renderMysqlInteger(semanticType, value, text, isNegative, mysqlOrderingItem)
+            SqlDialect.MYSQL -> renderMysqlInteger(semanticType, value, text, isNegative, mysqlBareInteger)
             SqlDialect.H2 -> renderH2Integer(semanticType, value, text)
             SqlDialect.ANSI -> RenderResult.MetadataUnsupported
         }
@@ -171,11 +171,12 @@ internal object SqlNumericLiteralRenderer {
         value: BigInteger,
         text: String,
         isNegative: Boolean,
-        mysqlOrderingItem: Boolean,
+        mysqlBareInteger: Boolean,
     ): RenderResult = when {
         semanticType == SqlLiteralSemanticType.BIG_INTEGER -> renderMysqlExact(BigDecimal(value))
-        mysqlOrderingItem && !isNegative -> RenderResult.Ready(plusZero(text))
-        else -> RenderResult.Ready(safeNumericToken(text, isNegative))
+        isNegative -> RenderResult.Ready(parenthesized(text))
+        mysqlBareInteger -> RenderResult.Ready(text)
+        else -> RenderResult.Ready(plusZero(text))
     }
 
     private fun renderH2Integer(
