@@ -142,7 +142,6 @@ internal object SqlTemporalLiteralRenderer {
     }
 
     private fun renderPostgresOffset(value: OffsetDateTime, date: String, time: String): RenderResult {
-        if (value.toLocalDateTime() < postgresStart) return RenderResult.ValueUnsupported
         // Normalize extended years and offsets beyond PostgreSQL's 15:59:59 displacement
         // to UTC. A local date outside the timestamp range can still represent a valid instant.
         if (value.year !in 1..9999 || kotlin.math.abs(value.offset.totalSeconds) >= 16 * 3600) {

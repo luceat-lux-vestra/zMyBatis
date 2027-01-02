@@ -368,10 +368,10 @@ internal object SqlNumericLiteralRenderer {
         else -> RenderResult.MetadataUnsupported
     }
 
-    // Render IEEE-754 reals as exact integer-cast binary ratios so SQLite < 3.44
-    // never rounds decimal tokens via sqlite3AtoF.
+    // Render finite normal IEEE-754 reals as exact integer-cast binary ratios so SQLite < 3.44
+    // never rounds decimal tokens via sqlite3AtoF, stripping CAST affinity with unary '+'.
     private fun renderSqliteReal(value: Double): RenderResult {
-        if (value == 0.0) return RenderResult.Ready(sqliteRealCast(0L))
+        if (value == 0.0) return RenderResult.Ready("(+${sqliteRealCast(0L)})")
         val bits = value.toRawBits()
         val negative = bits < 0
         val biasedExponent = ((bits ushr DOUBLE_MANTISSA_BITS) and DOUBLE_EXPONENT_MASK).toInt()
@@ -383,14 +383,16 @@ internal object SqlNumericLiteralRenderer {
         val mantissa = rawMantissa ushr trailingZeros
         val exponent = biasedExponent - DOUBLE_EXPONENT_BIAS - DOUBLE_MANTISSA_BITS + trailingZeros
         val signed = if (negative) -mantissa else mantissa
-        return when {
-            exponent == 0 -> RenderResult.Ready(sqliteRealCast(signed))
-            exponent in 1..SQLITE_MAX_BINARY_SHIFT ->
-                RenderResult.Ready("(${sqliteRealCast(signed)} * ${sqliteRealCast(1L shl exponent)})")
-            exponent in -SQLITE_MAX_BINARY_SHIFT..-1 ->
-                RenderResult.Ready("(${sqliteRealCast(signed)} / ${sqliteRealCast(1L shl -exponent)})")
-            else -> RenderResult.ValueUnsupported
+        if (exponent == 0) return RenderResult.Ready("(+${sqliteRealCast(signed)})")
+        var expression = sqliteRealCast(signed)
+        var remaining = kotlin.math.abs(exponent)
+        val operator = if (exponent > 0) "*" else "/"
+        while (remaining > 0) {
+            val step = minOf(remaining, SQLITE_MAX_BINARY_SHIFT)
+            expression = "($expression $operator ${sqliteRealCast(1L shl step)})"
+            remaining -= step
         }
+        return RenderResult.Ready(expression)
     }
 
     private fun sqliteRealCast(value: Long): String = "CAST($value AS REAL)"

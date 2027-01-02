@@ -660,26 +660,39 @@ class PreparedPlanSqlMaterializerTest {
             SqlDialectLiteralRenderer.RenderResult.Ready("(CAST(6086349935758643 AS REAL) / CAST(17179869184 AS REAL))"),
             SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, sqliteTricky),
         )
-        val subnormal = binding(0, InputValue.DecimalValue(BigDecimal("3.535538190071374E-297")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
+        val subnormal = binding(0, InputValue.DecimalValue(BigDecimal("4.9E-324")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
             SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, subnormal),
         )
-        val maxFloat = binding(0, InputValue.DecimalValue(BigDecimal(Float.MAX_VALUE.toString())), JAVA_FLOAT, null, HANDLER_FLOAT)
+        val nonFinite = binding(0, InputValue.DecimalValue(BigDecimal("1E400")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
-            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, maxFloat),
+            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, nonFinite),
+        )
+        val zeroDouble = binding(0, InputValue.DecimalValue(BigDecimal("0.0")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("(+CAST(0 AS REAL))"),
+            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, zeroDouble),
         )
         val unitDouble = binding(0, InputValue.DecimalValue(BigDecimal("1.0")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
         assertEquals(
-            SqlDialectLiteralRenderer.RenderResult.Ready("CAST(1 AS REAL)"),
+            SqlDialectLiteralRenderer.RenderResult.Ready("(+CAST(1 AS REAL))"),
             SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, unitDouble),
         )
-        val tinyFloat = binding(0, InputValue.DecimalValue(BigDecimal("1E-30")), JAVA_FLOAT, null, HANDLER_FLOAT)
+        val chainedDiv = binding(0, InputValue.DecimalValue(BigDecimal("0.0001")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
         assertEquals(
-            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
-            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, tinyFloat),
+            SqlDialectLiteralRenderer.RenderResult.Ready(
+                "((CAST(7378697629483821 AS REAL) / CAST(4611686018427387904 AS REAL)) / CAST(16 AS REAL))",
+            ),
+            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, chainedDiv),
         )
+        val maxFloat = binding(0, InputValue.DecimalValue(BigDecimal(Float.MAX_VALUE.toString())), JAVA_FLOAT, null, HANDLER_FLOAT)
+        assertTrue(SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, maxFloat) is SqlDialectLiteralRenderer.RenderResult.Ready)
+        val largeDouble = binding(0, InputValue.DecimalValue(BigDecimal("1E30")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
+        assertTrue(SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, largeDouble) is SqlDialectLiteralRenderer.RenderResult.Ready)
+        val tinyFloat = binding(0, InputValue.DecimalValue(BigDecimal("1E-30")), JAVA_FLOAT, null, HANDLER_FLOAT)
+        assertTrue(SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, tinyFloat) is SqlDialectLiteralRenderer.RenderResult.Ready)
     }
 
     @Test
@@ -1735,7 +1748,7 @@ class PreparedPlanSqlMaterializerTest {
             SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, end.atOffset(ZoneOffset.ofHours(1))),
         )
         assertEquals(
-            unsupported,
+            SqlDialectLiteralRenderer.RenderResult.Ready("TIMESTAMPTZ '4713-01-01T01:00:00Z BC'"),
             SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, OffsetDateTime.of(-4713, 12, 31, 23, 0, 0, 0, ZoneOffset.ofHours(-2))),
         )
         assertEquals(unsupported, SqlTemporalLiteralRenderer.renderOffsetDateTime(pg, first.atOffset(ZoneOffset.ofHours(1))))
