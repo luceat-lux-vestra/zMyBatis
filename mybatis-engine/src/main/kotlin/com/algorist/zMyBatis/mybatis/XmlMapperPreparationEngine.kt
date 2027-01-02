@@ -56,9 +56,6 @@ object XmlMapperPreparationEngine {
         val (validationFailure, hasDynamicDocuments) = validateProjectedDocuments(projection, request, source)
         validationFailure?.let { return PreparationResult.Failed(it) }
 
-        val foreachLocals = DynamicForeachProvenanceScanner.forMapperDocuments(
-            projection.documents.map { it.content },
-        )
         val payload = when (
             val result = MyBatisInvocationParameterObjectFactory.create(
                 request,
@@ -68,36 +65,64 @@ object XmlMapperPreparationEngine {
             is MyBatisInvocationParameterObjectFactory.Result.Success -> result.payload
             is MyBatisInvocationParameterObjectFactory.Result.Failed -> return PreparationResult.Failed(result.failure)
         }
-        val projectedRoot = projection.documents.singleOrNull { it.rootStatementDocument }
-            ?: return failed(PreparationFailureKind.PREPARATION_INVARIANT, INVARIANT_FAILURE)
 
         val boundSql = when (
-            val isolated = IsolatedMyBatisSandbox.prepareXml(
-                documentResources = projection.documents.map(::projectedResourceIdentity),
-                documentContents = projection.documents.map { it.content },
-                rootResourceIdentity = projectedResourceIdentity(projectedRoot),
-                canonicalStatementId = "${statementId.namespace}.${statementId.statementId}",
-                expectedCommandType = request.statementKind.name,
-                parameterType = payload.parameterType,
-                parameterObject = payload.parameterObject,
-                databaseId = request.effectiveDatabaseId?.value,
-                foreachLocals = foreachLocals,
-                fresh = hasDynamicDocuments,
-            )
+            val isolated = prepareInSandbox(projection, statementId, request, payload, hasDynamicDocuments)
         ) {
             is IsolatedMyBatisSandbox.Result.Ready -> isolated.boundSql
             is IsolatedMyBatisSandbox.Result.Failed -> return PreparationResult.Failed(isolated.failure)
         }
-        // Rewriting parameterType to map erases the XML getter types. Only an exact
-        // mapper DTO identity can justify binding through that projection.
-        val xmlDto = projection.normalizedDtoParameterType
-        if (xmlDto != null && (boundSql.mappings.isNotEmpty() || hasDynamicDocuments)) {
-            val mapperDto = payload.dtoBinaryNames.values.singleOrNull()
-            if (mapperDto != xmlDto) {
-                return failed(PreparationFailureKind.UNSUPPORTED_SEMANTIC, "xml-preparation-dto-property-type-unproven")
-            }
-        }
+        xmlDtoMismatchFailure(projection, payload, boundSql, hasDynamicDocuments)
+            ?.let { return PreparationResult.Failed(it) }
         return finalizePreparedExecution(request, payload, boundSql)
+    }
+
+    private fun prepareInSandbox(
+        projection: XmlMapperPreparationProjection.Result.Ready,
+        statementId: XmlStatementId,
+        request: MyBatisPreparationRequest,
+        payload: MyBatisInvocationParameterObjectFactory.Ready,
+        hasDynamicDocuments: Boolean,
+    ): IsolatedMyBatisSandbox.Result {
+        val foreachLocals = DynamicForeachProvenanceScanner.forMapperDocuments(
+            projection.documents.map { it.content },
+        )
+        val projectedRoot = projection.documents.singleOrNull { it.rootStatementDocument }
+            ?: return IsolatedMyBatisSandbox.Result.Failed(
+                PreparationFailure(PreparationFailureKind.PREPARATION_INVARIANT, INVARIANT_FAILURE),
+            )
+        return IsolatedMyBatisSandbox.prepareXml(
+            documentResources = projection.documents.map(::projectedResourceIdentity),
+            documentContents = projection.documents.map { it.content },
+            rootResourceIdentity = projectedResourceIdentity(projectedRoot),
+            canonicalStatementId = "${statementId.namespace}.${statementId.statementId}",
+            expectedCommandType = request.statementKind.name,
+            parameterType = payload.parameterType,
+            parameterObject = payload.parameterObject,
+            databaseId = request.effectiveDatabaseId?.value,
+            foreachLocals = foreachLocals,
+            fresh = hasDynamicDocuments,
+        )
+    }
+
+    // Rewriting parameterType to map erases the XML getter types. Only an exact
+    // mapper DTO identity can justify binding through that projection.
+    private fun xmlDtoMismatchFailure(
+        projection: XmlMapperPreparationProjection.Result.Ready,
+        payload: MyBatisInvocationParameterObjectFactory.Ready,
+        boundSql: MyBatisBoundSqlSnapshot,
+        hasDynamicDocuments: Boolean,
+    ): PreparationFailure? {
+        val xmlDto = projection.normalizedDtoParameterType ?: return null
+        val mapperDto = payload.dtoBinaryNames.values.singleOrNull()
+        val requiresExactDto = boundSql.mappings.isNotEmpty() || (hasDynamicDocuments && mapperDto != null)
+        if (requiresExactDto && mapperDto != xmlDto) {
+            return PreparationFailure(
+                PreparationFailureKind.UNSUPPORTED_SEMANTIC,
+                "xml-preparation-dto-property-type-unproven",
+            )
+        }
+        return null
     }
 
     private fun validateProjectedDocuments(
@@ -220,7 +245,7 @@ object XmlMapperPreparationEngine {
                 .groupingBy { it.expression.trim() to it.source }
                 .eachCount()
             val expectedCounts = expected.getValue(requirement.id)
-                .groupingBy { it.expression to it.source }
+                .groupingBy { it.expression.trim() to it.source }
                 .eachCount()
             if (actual != expectedCounts) return rawInputUnsupported()
         }

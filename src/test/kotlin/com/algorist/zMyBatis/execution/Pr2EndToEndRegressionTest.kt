@@ -399,6 +399,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val condition = prepare("""SELECT 1 <if test="day == null">WHERE day = #{day}</if>""") as PreparationResult.Failed
         assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, condition.failure.kind)
         assertEquals(unprovenCode, condition.failure.code)
+        val unselected = prepare("""SELECT 1 <if test="false">WHERE day = #{day}</if>""") as PreparationResult.Success
+        assertEquals(SQL_SELECT_ONE, normalize(unselected.execution.sqlWithPlaceholders))
     }
 
     fun testXmlOnlyTypeNameCannotProveBeanPropertySemantics() {
@@ -409,7 +411,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 parameters = parameters,
             )
             val contract = MyBatisInvocationContractFactory.build(source)
-            val input = InputValue.ObjectValue(mapOf("size" to InputValue.IntegerValue(BigInteger.ZERO)))
+            val input = InputValue.ObjectValue(mapOf(PROP_SIZE to InputValue.IntegerValue(BigInteger.ZERO)))
             val env = environment(contract, listOf(contract.requirements.single().id to input))
             val request = MyBatisPreparationRequest.create(source, contract, env, null) as PreparationRequestResult.Ready
             return XmlMapperPreparationEngine.prepare(request.request)
@@ -423,7 +425,7 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failure.kind)
         }
         val capturedBean = parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null).copy(
-            dtoProperties = JavaDtoProperties(mapOf("size" to JavaTypeIdentity(BigInteger::class.java.name))),
+            dtoProperties = JavaDtoProperties(mapOf(PROP_SIZE to JavaTypeIdentity(BigInteger::class.java.name))),
         )
         val bean = prepare("_parameter.size == 1", listOf(capturedBean)) as PreparationResult.Success
         assertEquals(SQL_SELECT_ONE, normalize(bean.execution.sqlWithPlaceholders))
@@ -449,8 +451,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
                 parameter(0, PARAM_QUERY, TYPE_QUERY_DTO, null).copy(
                     dtoProperties = JavaDtoProperties(
                         mapOf(
-                            "size" to JavaTypeIdentity(BigInteger::class.java.name),
-                            "isEmpty" to JavaTypeIdentity(String::class.java.name),
+                            PROP_SIZE to JavaTypeIdentity(BigInteger::class.java.name),
+                            PROP_IS_EMPTY to JavaTypeIdentity(String::class.java.name),
                             "keys" to JavaTypeIdentity(String::class.java.name),
                             "keySet" to JavaTypeIdentity(String::class.java.name),
                             "values" to JavaTypeIdentity(String::class.java.name),
@@ -463,8 +465,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         val dtoContract = MyBatisInvocationContractFactory.build(dtoSource)
         val dtoInput = InputValue.ObjectValue(
             mapOf(
-                "size" to InputValue.IntegerValue(BigInteger.ZERO),
-                "isEmpty" to InputValue.Text("custom-empty"),
+                PROP_SIZE to InputValue.IntegerValue(BigInteger.ZERO),
+                PROP_IS_EMPTY to InputValue.Text("custom-empty"),
                 "keys" to InputValue.Text("k1"),
                 "keySet" to InputValue.Text("ks1"),
                 "values" to InputValue.Text("v1"),
@@ -540,8 +542,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
             mapOf(
                 PARAM_FILTERS to InputValue.ObjectValue(
                     mapOf(
-                        "size" to InputValue.IntegerValue(BigInteger.TEN),
-                        "isEmpty" to InputValue.Text("no"),
+                        PROP_SIZE to InputValue.IntegerValue(BigInteger.TEN),
+                        PROP_IS_EMPTY to InputValue.Text("no"),
                     ),
                 ),
             ),
@@ -2366,6 +2368,8 @@ class Pr2EndToEndRegressionTest : BasePlatformTestCase() {
         private const val PROP_DELTA = "delta"
         private const val PROP_OWNER_ID = "ownerId"
         private const val PROP_ITEMS = "items"
+        private const val PROP_SIZE = "size"
+        private const val PROP_IS_EMPTY = "isEmpty"
         private const val TYPE_STRING_LIST = "java.util.List<java.lang.String>"
         private const val CODE_DTO_STRING_UNSUPPORTED = "mybatis-dto-raw-interpolation-unsupported"
         private const val TYPE_QUERY_DTO = "com.acme.Query"

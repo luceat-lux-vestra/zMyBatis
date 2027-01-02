@@ -75,6 +75,8 @@ private const val STATUS_PARAM = "status"
 private const val ORDINAL_PROPERTY = "ordinal"
 private const val PARAMETER_NOT_NULL = "_parameter != null"
 private const val DTO_PROPERTY_UNPROVEN = "mybatis-dto-property-type-unproven"
+private const val QUERY_PARAM = "query"
+private const val IGNORED_VALUE = "ignored"
 
 class P2CallerAuthorityParityTest {
     private val rawOpen = String(charArrayOf(36.toChar(), 123.toChar()))
@@ -224,7 +226,7 @@ class P2CallerAuthorityParityTest {
         xmlType: String = "fixture.Query",
         defaultFields: Set<String> = emptySet(),
     ): PreparationResult {
-        val dto = parameter(0, "query", "fixture.Query", null).copy(
+        val dto = parameter(0, QUERY_PARAM, "fixture.Query", null).copy(
             dtoProperties = JavaDtoProperties(mapOf(DTO_FIELD to JavaTypeIdentity(type)), defaultFields),
         )
         val source = xmlSource(
@@ -379,12 +381,12 @@ class P2CallerAuthorityParityTest {
             val env = environment(
                 contract,
                 listOf(
-                    contract.requirements[0].id to InputValue.Text("ignored"),
+                    contract.requirements[0].id to InputValue.Text(IGNORED_VALUE),
                     contract.requirements[1].id to InputValue.Text("42"),
                 ),
             )
             val prepared = xmlSuccess(request(source, contract, env))
-            val stockParam = linkedMapOf<String, Any?>("first" to "ignored", "param1" to "42", "param2" to "42")
+            val stockParam = linkedMapOf<String, Any?>("first" to IGNORED_VALUE, "param1" to "42", "param2" to "42")
             val stockSql = normalizeSql(
                 stockScript(xml.substringAfter("""<select id="find">""").substringBefore("</select>"), Map::class.java)
                     .getBoundSql(stockParam).sql,
@@ -600,7 +602,7 @@ class P2CallerAuthorityParityTest {
             val env = environment(contract, listOf(contract.requirements.single().id to input))
             return XmlMapperPreparationEngine.prepare(request(source, contract, env))
         }
-        val uncaptured = parameter(0, "query", dtoType, null)
+        val uncaptured = parameter(0, QUERY_PARAM, dtoType, null)
         for (params in listOf(null, listOf(uncaptured))) {
             val failed = prepare(params) as PreparationResult.Failed
             assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, failed.failure.kind)
@@ -628,7 +630,7 @@ class P2CallerAuthorityParityTest {
         val env = environment(
             contract,
             listOf(
-                contract.requirements[0].id to InputValue.Text("ignored"),
+                contract.requirements[0].id to InputValue.Text(IGNORED_VALUE),
                 contract.requirements[1].id to InputValue.Text("safe_col"),
             ),
         )
@@ -1471,7 +1473,7 @@ class P2CallerAuthorityParityTest {
         val statementId = JavaStatementId(
             fileId,
             "fixture.OracleMapper",
-            MethodSignature("query", parameters.map { it.typeIdentity }),
+            MethodSignature(QUERY_PARAM, parameters.map { it.typeIdentity }),
         )
         val snapshot = SourceSnapshot(fileId, SourceRevision("java-r1"), "authoritative-java-source")
         val graph = StatementSourceGraph(
