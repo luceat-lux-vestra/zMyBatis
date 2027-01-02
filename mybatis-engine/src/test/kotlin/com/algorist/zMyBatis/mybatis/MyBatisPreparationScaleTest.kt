@@ -30,6 +30,8 @@ import com.algorist.zMyBatis.core.input.ProvidedInput
 import com.algorist.zMyBatis.core.input.SourceEvidence
 import com.algorist.zMyBatis.core.materialization.NativeExecutionPlanMaterializer
 import com.algorist.zMyBatis.core.materialization.PreparedPlanSqlMaterializationResult
+import com.algorist.zMyBatis.core.materialization.SqlLexicalContextValidationResult
+import com.algorist.zMyBatis.core.materialization.SqlLexicalContextValidator
 import com.algorist.zMyBatis.core.preparation.MyBatisPreparationRequest
 import com.algorist.zMyBatis.core.preparation.PreparationRequestResult
 import com.algorist.zMyBatis.core.preparation.PreparationResult
@@ -98,7 +100,12 @@ class MyBatisPreparationScaleTest {
                     throw AssertionError("scale plan freeze failed for $cardinality: ${frozen.failure}")
             }
             val materializationStartedNanos = System.nanoTime()
-            val artifact = when (val materialization = NativeExecutionPlanMaterializer.materialize(plan)) {
+            val artifact = when (
+                val materialization = NativeExecutionPlanMaterializer.materialize(
+                    plan,
+                    SqlLexicalContextValidator { _, _, _ -> SqlLexicalContextValidationResult.VALID },
+                )
+            ) {
                 is PreparedPlanSqlMaterializationResult.Ready -> materialization.artifact
                 is PreparedPlanSqlMaterializationResult.Failed ->
                     throw AssertionError("scale materialization failed for $cardinality: ${materialization.failure}")

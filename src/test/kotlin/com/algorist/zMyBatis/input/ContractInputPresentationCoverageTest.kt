@@ -30,6 +30,13 @@ class ContractInputPresentationCoverageTest {
         val requirements = listOf(
             requirement("text", InputKind.BOUND, ExpectedInputType(InputShape.SCALAR, InputScalarType.STRING))
                 to ContractInputEditorKind.TEXT,
+            requirement("char", InputKind.BOUND, ExpectedInputType(InputShape.SCALAR, InputScalarType.CHAR))
+                to ContractInputEditorKind.CHAR,
+            requirement(
+                "enum",
+                InputKind.BOUND,
+                ExpectedInputType(InputShape.SCALAR, InputScalarType.ENUM, enumConstants = listOf("ACTIVE", "PAUSED")),
+            ) to ContractInputEditorKind.ENUM,
             requirement("boolean", InputKind.BOUND, ExpectedInputType(InputShape.SCALAR, InputScalarType.BOOLEAN))
                 to ContractInputEditorKind.BOOLEAN,
             requirement("integer", InputKind.BOUND, ExpectedInputType(InputShape.SCALAR, InputScalarType.INTEGER))
@@ -46,6 +53,8 @@ class ContractInputPresentationCoverageTest {
                 to ContractInputEditorKind.DATE_TIME,
             requirement("instant", InputKind.BOUND, ExpectedInputType(InputShape.TEMPORAL, InputScalarType.INSTANT))
                 to ContractInputEditorKind.INSTANT,
+            requirement("offsetDateTime", InputKind.BOUND, ExpectedInputType(InputShape.TEMPORAL, InputScalarType.OFFSET_DATE_TIME))
+                to ContractInputEditorKind.OFFSET_DATE_TIME,
             requirement("object", InputKind.BOUND, ExpectedInputType(InputShape.OBJECT))
                 to ContractInputEditorKind.JSON_OBJECT,
             requirement("list", InputKind.BOUND, ExpectedInputType(InputShape.LIST))

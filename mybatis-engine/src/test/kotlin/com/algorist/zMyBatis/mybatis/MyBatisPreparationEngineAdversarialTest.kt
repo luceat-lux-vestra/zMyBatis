@@ -126,6 +126,15 @@ class MyBatisPreparationEngineAdversarialTest {
     }
 
     @Test
+    fun annotationDtoBindingRejectsUnprovenPropertyTypes() {
+        val value = InputValue.ObjectValue(mapOf("day" to InputValue.Text("2026-01-01")))
+        val request = request("select #{query.day}", listOf(Parameter("fixture.Query", "query", value)))
+        val result = MyBatisPreparationEngine.prepare(request) as PreparationResult.Failed
+        assertEquals(PreparationFailureKind.UNSUPPORTED_SEMANTIC, result.failure.kind)
+        assertEquals("mybatis-dto-property-type-unproven", result.failure.code)
+    }
+
+    @Test
     fun applicationParameterObjectUsesJdkOwnedMapSurrogateWithoutRuntimeClassLoading() {
         val request = request(
             "select #{id}",

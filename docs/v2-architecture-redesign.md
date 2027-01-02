@@ -157,12 +157,13 @@ Introduce an explicit `SqlDialect` enum in `:core` (`POSTGRESQL`, `MYSQL`, `ORAC
 SHA-256 `fingerprint`.
 
 - `DatabaseToolsTargetResolver` maps IntelliJ `Dbms` to `SqlDialect`:
-  - `POSTGRES`, `REDSHIFT`, `GREENPLUM`, `COCKROACH` → `POSTGRESQL`
-  - `MYSQL`, `MARIA`, `MYSQL_AURORA`, `MEMSQL` → `MYSQL`
+  - `POSTGRES` → `POSTGRESQL`
+  - `MYSQL`, `MARIA`, `MYSQL_AURORA` → `MYSQL`
   - `ORACLE` → `ORACLE`
   - `MSSQL`, `AZURE`, `MSSQL_LOCALDB` → `MSSQL`
   - `SQLITE` → `SQLITE`; `H2` → `H2`
-  - Unmapped DBMS → `ANSI` (or explicit refusal where dialect-specific literals cannot be proven).
+  - `REDSHIFT`, `GREENPLUM`, `COCKROACH`, `MEMSQL` and other unmapped DBMS → `ANSI`.
+    Bound materialization returns `DIALECT_UNSUPPORTED`.
 - `MyBatisDatabaseId` remains dedicated to `<select databaseId="...">` variant selection, expanded
   in `ConventionalMyBatisDatabaseIds` with standard MyBatis `VendorDatabaseIdProvider` names
   (`PostgreSQL`, `Oracle`, `MySQL`, `MariaDB`, `Microsoft SQL Server`, `H2`, `SQLite`).
@@ -170,11 +171,51 @@ SHA-256 `fingerprint`.
 ### 4.2 XML Projection Practicality & Canonicalization
 
 1. **User DTO `parameterType` Support (`XmlMapperPreparationProjection`):**
-   - `MyBatisInvocationParameterObjectFactory` already passes DTO inputs as `LinkedHashMap`.
+   - Java mapper capture excludes custom Map implementations. XML-only application type names
+     cannot establish bean identity. The sandbox refuses ambiguous Map pseudo-properties and
+     membership on these roots and untyped nested objects. XML-only and uncaptured DTO roots fail
+     closed on all property reads; explicit indexed lookups remain available on untyped nested
+     objects.
    - When `parameterType` is a valid Java class identifier outside the JDK allowlist (e.g.,
      `com.acme.OrderSearchDto`), strip/normalize `parameterType` to `map` during statement
      projection rather than failing with `CLASS_LOADING_UNSUPPORTED`. Keep `parameterMap`, `lang`,
      `selectKey`, custom `typeHandler`, and arbitrary `#{..., javaType=...}` strictly refused.
+   - Validate the original type spelling before normalization. Padded names fail admission.
+     Before caller discovery and stock parsing, charge each selected include occurrence
+     against the dynamic node, depth and text limits. Count inherited property copies
+     and substituted text even for already visited fragments.
+   - For active bindings the original normalized class name must match the single captured
+     mapper DTO exactly. Capture the JVM binary name from synchronized Java source for
+     XML matching and retain the canonical Java type in the method signature. A short
+     alias or a different package cannot establish getter types.
+   - For an XML-only DTO the projected map has no declared property types. Preparation refuses
+     active bound mappings, including aliases, before creating an execution plan. An unselected
+     branch with no active mappings does not require a property binding.
+   - XML mapper methods and Java annotations capture direct instance field and getter types
+     from plain, non-generic Java classes in source (marker interfaces `Serializable` and
+     `Cloneable` are allowed; other interfaces are excluded because default getters can alter
+     property types). Synchronize editable parameter
+     declarations before determining DTO eligibility. The DTO source participates in freshness
+     checks. XML capture applies the mapper's per-file size limit to each editable DTO.
+     An oversized declaration prevents capture because its property types cannot be verified
+     within that limit. The engine converts supplied properties to supported declared types before OGNL
+     evaluates aliases or loops. Nested JSON arrays use the declared component type and
+     range checks at every array level. It does not load the application class or invoke its getters.
+     Records, inherited or compiled DTO types and unproven nested beans are outside this
+     binding envelope. An explicit `java.lang.Object` property uses the untyped JSON path
+     with ambiguous Map operations refused. A null reference can be tested in dynamic SQL
+     without resolving an enum constant. Non-null enum fields require constant metadata
+     that DTO capture does not supply. An omitted reference field becomes null, and an omitted
+     primitive field takes its JVM default, only when the captured
+     class has no explicit constructor, instance initializer or instance field initializer
+     and no getter overrides the field. A static getter blocks the property. A primitive
+     boolean isX getter takes precedence over getX. Ambiguous boxed pairs and explicit
+     primitive nulls remain invalid.
+     Reading an absent or unproven property—including from an XML-only or uncaptured DTO whose
+     property types are unknown—fails preparation, including through a bare
+     name or the XML-only root. Active null DTO bindings remain unsupported. A direct
+     binding of a literal `null` declared by `<bind>` has independent per-slot evidence.
+     Other generated bindings require type evidence for every possible DTO input.
 2. **Unified `databaseId` Exact Matching:**
    - Replace `XmlMapperPreparationProjection`'s `.trim().ifEmpty { null }` / `.isBlank()` logic
      with `:core`'s canonical `selectDatabaseIdVariant()` exact matching (matching
@@ -214,6 +255,8 @@ slots inside `:mybatis-sandbox-agent` and pair them with a minimal SQL lexical-c
    input, or rendered text (failing closed if no unused sentinel pair is available—never assuming
    fixed `\uE000`/`\uE001` are absent). Verify this end-to-end in PoC #2 across nested `<foreach>`,
    `<trim>`/`<where>`/`<set>`, `<bind>`, `<include>`, and static `RawSqlSource`.
+   An active `<trim>` with `?` in either override list fails preparation because the sentinel
+   can change stock prefix or suffix matching. Skipped branches retain stock behavior.
 4. Immediately after `BoundSql` creation, replace each sentinel sequentially with `"?"` and record
    `bindMarkerOffsets` (`int[]` in the Java agent, converted to `List<Int>` in `:core`), verifying
    that the offset count equals the `orderedBindings` count and every recorded offset indexes `'?'`
@@ -233,7 +276,9 @@ slots inside `:mybatis-sandbox-agent` and pair them with a minimal SQL lexical-c
      before materialization.
    - **Minimum per-dialect lexical classes (non-exhaustive baseline; official dialect tokenizer is
      authoritative in PR 2):**
-     - **PostgreSQL:** `'...'` (`''`-only escaping under `standard_conforming_strings = on`),
+     - **PostgreSQL:** `'...'` (`''`-only escaping under the PostgreSQL 9.1+ default
+       `standard_conforming_strings = on`, per `#630`; live session GUCs are not probed before
+       explicit user execution under the zero-side-effect boundary),
        `E'...'`/`e'...'` backslash-escape strings, `U&'...'`/`u&'...'`, `B'...'`/`X'...'`,
        `$$...$$`/`$tag$...$tag$` dollar-quoted strings, `"..."` (`""` escaping) and
        `U&"..."`/`u&"..."` identifiers, `--` line comments, and nested `/* ... */` block comments.
@@ -253,7 +298,8 @@ slots inside `:mybatis-sandbox-agent` and pair them with a minimal SQL lexical-c
        `$$...$$` dollar-quoted strings, `"..."` (`""` escaping), `U&"..."`/`u&"..."`, and backtick
        `` `...` `` (`` `` `` escaping) identifiers (unconditionally tokenized by H2's `Tokenizer`),
        `--` and `//` line comments, nested `/* ... */` block comments, and fail-closed refusal for
-       compatibility-mode-only quoting (e.g., `[...]`).
+       compatibility-mode-only quoting (e.g., `[id]`). The lexer allows balanced ARRAY constructors
+       with tracked markers outside the brackets. Markers inside remain ambiguous across modes.
      - **SQLite:** `'...'` (`''` escaping), `X'...'`/`x'...'` blob literals, `"..."` (`""` escaping)
        / `[...]` / `` `...` `` (`` `` `` escaping) identifiers, `--` line comments, and `/* ... */`
        block comments.
@@ -270,8 +316,14 @@ Under stock MyBatis 3.6.0, ordinary `#{id}` / `#{name}` placeholders leave
     mappingJavaTypeIdentity, InputValue)`.
   - `runtimeValue == null`: use explicit `jdbcTypeIdentity` / `effectiveJdbcTypeIdentity` or
     `declaredJavaTypeIdentity` for typed `CAST(NULL AS ...)` when known; emit dialect-safe `NULL`
-    when untyped.
-- **Token-Boundary Preservation for Numeric Substitution:**
+    when untyped. PostgreSQL nulls follow pgjdbc type selection. CHAR and BLOB use
+    `character` and `oid`. TIME, TIMESTAMP and TIMESTAMP_WITH_TIMEZONE leave inference to
+    the server. NCHAR and NVARCHAR nulls are unsupported.
+  - Oracle temporal literals require years 1 through 9999 CE, including the UTC year for
+    offset-aware values. Proleptic ISO years at or below zero have no direct Oracle spelling.
+- **Token-Boundary Preservation for Literal Substitution**
+  - Separate literals from adjacent keyword or identifier characters on either side of a
+    tracked marker. Preserve existing whitespace and operators, including MySQL LIMIT punctuation.
   - Never substitute a bare negative numeric literal directly adjacent to a preceding unary/binary
     `-` operator (e.g., `balance-#{amount}` with `amount = -5` would become `balance--5`, forming a
     SQL `--` line comment and silently discarding the trailing `WHERE` clause). Negative numeric
@@ -284,20 +336,106 @@ Under stock MyBatis 3.6.0, ordinary `#{id}` / `#{name}` placeholders leave
   plugin capture adapters (`src/main`: `XmlMapperMethodCaptureAdapter` /
   `JavaAnnotationSourceCaptureAdapter`), emitting pure `:core` scalar metadata so `:core` and
   `:mybatis-engine` remain completely free of IntelliJ PSI dependencies.
+  The adapters capture enum field and getter names, including constant-specific declarations.
+  Reads of these properties fail before execution because the sandbox cannot evaluate
+  application code. Unknown bare names still resolve to the single unnamed enum argument.
+
+PostgreSQL time and timestamp literals, including `OffsetDateTime`, must be exact
+to the microsecond. Materialization rejects finer values with `BINDING_VALUE_UNSUPPORTED` before
+dispatch because PostgreSQL would round them. This also applies to supported MySQL time and
+datetime literals. SQL Server permits 100-nanosecond steps.
+
+Each plan freezes the verified JDBC binding modes and includes them in its fingerprint.
+Delivery checks them again. PostgreSQL non-null Float uses real only with pgjdbc 42.7
+and verified binary float4 transfer. Text transfer can select double precision even with
+a REAL hint. A disabled or unknown transfer mode blocks this binding.
+PostgreSQL varchar casts for text and VARCHAR nulls require pgjdbc 42.7 with
+extended queries and default or explicit varchar binding. Simple queries,
+stringtype=unspecified and unverified settings fail closed for those bindings.
+PostgreSQL and Oracle reject national text setters. The former lacks setNString and an
+ordinary Oracle VARCHAR2 literal can lose national characters during conversion.
+For MySQL and MariaDB, the outer CAST AS CHAR on decoded hex text applies the connection
+character set and collation.
+
+Scalar decimal and JSON number decoding retain a negative zero sign until Java type
+conversion. Float and Double reject negative zero, including negative underflow and
+generated values. Exact integer and BigDecimal conversions retain their usual zero semantics.
+
+SQL Server 2008 or newer with Microsoft JDBC 13.2 requires sendTimeAsDatetime=false for
+LocalTime and datetimeParameterType=datetime2 (including its default) for LocalDateTime.
+The corresponding TIME and TIMESTAMP nulls require the same evidence. Ordinary StringTypeHandler
+bindings also render via the nvarchar path when sendStringParametersAsUnicode is verified true
+(including its default) across the URL and properties; false or unverified settings fail closed.
+Ambiguous settings
+and unverified driver or server versions block these declarations. Non-null legacy
+java.sql.Time and java.sql.Timestamp remain unsupported.
+
+MySQL NStringTypeHandler bindings require Connector/J 8 or 9 with a plain single-host URL,
+no useConfigs/propertiesTransform, an explicit UTF-8 characterEncoding (utf-8/utf8)
+everywhere it appears, and no non-utf8mb4 connectionCollation; otherwise national text
+fails closed to avoid dropping _utf8 semantics.
+
+Fractional MySQL TIME and DATETIME values require a MySQL datasource with Connector/J 8
+or 9, server version 5.6.4 or newer and verified fractional-second settings. A plain
+single-host URL and the merged driver properties must leave sendFractionalSeconds and
+sendFractionalSecondsForTime enabled or at their default. Disabled options, indirect
+configuration and unknown metadata block fractional values. Whole seconds remain available.
+The plan stores only the resulting capability and rechecks it before delivery.
+The shared MariaDB and Aurora dialect classification alone cannot establish that capability.
+
+For non-null Instant and java.util.Date, stock MyBatis uses setTimestamp. The pinned pgjdbc
+driver sends an unspecified parameter. An explicit TIMESTAMPTZ literal can shift a cast to
+timestamp or date when the JVM and session zones differ. PostgreSQL materialization rejects
+these inputs until the conversion is proven. The same restriction applies to java.sql.Date,
+java.sql.Time and java.sql.Timestamp because pgjdbc can send an offset that a local literal
+loses on casts to zoned types. The local rows below apply to java.time mappings on PostgreSQL.
+OffsetDateTime retains its explicit offset.
+
+H2 applies its session time zone to JDBC date, time and timestamp setters. Without a verified
+session zone, the materializer rejects non-null java.sql.Date, java.sql.Time and java.sql.Timestamp
+along with Instant and java.util.Date. The local temporal rows below apply to java.time mappings
+on H2. H2 renders null parameters as plain NULL because its setNull leaves type inference to
+the surrounding expression, including mixed-type COALESCE.
+
+Microsoft JDBC 13.2 uses JVM-local calendar fields for setTimestamp without a Calendar.
+SQL Server rejects non-null Instant and java.util.Date because a UTC datetimeoffset can change
+a date cast. The driver's sendStringParametersAsUnicode setting affects even setNull.
+Explicit JDBC TINYINT and REAL nulls use tinyint and float respectively.
+Microsoft JDBC setByte transmits one unsigned byte. A Java byte of -1 maps to tinyint 255.
+BINARY and VARBINARY nulls use varbinary(8000), while LONGVARBINARY and BLOB nulls
+use varbinary(max). For nullable Byte and byte array bindings, declare TINYINT and
+the intended binary JDBC type respectively. Absent a proven JDBC type, including
+the default OTHER, the renderer refuses these nulls. SQL Server rejects all effective
+OTHER nulls because the driver can fall back to a binary declaration.
+For ordinary unencrypted bindings, cast national text to nvarchar(4000) through
+4,000 UTF-16 units and binary values to varbinary(8000) through 8,000 bytes.
+Above those limits use nvarchar(max) and varbinary(max) respectively.
+Oracle JDBC setNull uses NUMBER for standard REAL, FLOAT and DOUBLE.
+Oracle refuses effective JDBC OTHER nulls because driver acceptance is unproven.
+For SQL Server, explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver
+defaults. VARCHAR and CHAR nulls also use nvarchar(4000) when sendStringParametersAsUnicode is
+verified true (including its default); other string nulls fail closed without connection evidence.
+For non-null SQL Server text, `NStringTypeHandler` proves `setNString`, and `StringTypeHandler`
+is accepted when `sendStringParametersAsUnicode` is verified `true` across URL and properties.
+Ordinary strings with false or unverified settings and character setters fail closed even when
+the mapping includes a national JDBC type hint.
+MySQL Connector/J 9.4 serializes
+an unrecognized UUID object to binary through setObject. The shared MySQL/MariaDB dialect
+rejects UUID objects while accepting caller-supplied strings.
 
 | Value / Java Type | PostgreSQL | MySQL / MariaDB | Oracle | MSSQL | H2 | SQLite |
 | --- | --- | --- | --- | --- | --- | --- |
-| **String / Char / Enum** | `CAST(E'...' AS varchar)` (reject NUL / unpaired UTF-16) | Mode-safe string literal (escaped `'`/`\` or safe concat/hex) | `'...'` (`''` escape, `CHR(...)` for control chars) | `N'...'` (`''` escape) | `'...'` (`''` escape) | `'...'` (`''` escape) |
-| **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (`(v)` when `< 0`) | `v` (`(v)` when `< 0`) | `CAST(v AS smallint/bigint)` or `(v)` | `v` (`(v)` when `< 0`) | `v` (`(v)` when `< 0`) |
-| **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)` | `v` (`(v)` when `< 0`, finite check) | `v` / `TO_BINARY_DOUBLE` (`(v)` when `< 0`) | `CAST(v AS real/float)` or `CAST('v' AS decimal(p,s))` (exact `p ≤ 38`, `s`; refuse overflow) | `v` (`(v)` when `< 0`) | `v` (`(v)` when `< 0`) |
+| **String / Char / Enum** | `CAST(E'...' AS varchar)`. Reject NUL, unpaired UTF-16 and national setters | Quoted text or `CAST(CONVERT(X'...' USING utf8mb4) AS CHAR)`. `NStringTypeHandler` requires verified UTF-8 `characterEncoding` | `CAST(... AS VARCHAR2(4000))`. Reject national setters | `NStringTypeHandler`, or `StringTypeHandler` with verified `sendStringParametersAsUnicode=true`, cast to nvarchar with the driver width | `'...'` (`''` escape) | `'...'` (`''` escape) |
+| **Byte / Short / Int / Long / BigInteger** | `CAST('v' AS smallint/bigint/numeric)` or `(v)` | `v` (parenthesize negatives), `BigInteger` uses `DECIMAL(p, 0)` | `v` (`(v)` when `< 0`) | `Byte` uses unsigned `tinyint`, `Short` uses `smallint`, `Int` uses integer expressions, `Long` uses `bigint`. `BigInteger` requires exactly 38 digits | Cast to `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` or `NUMERIC(p, 0)` | Signed 64-bit range only. `BigInteger` uses quoted digits (Xerial TEXT), other integers use numeric expressions |
+| **Float / Double / BigDecimal** | `CAST('v' AS real/double precision/numeric)`. `Float` requires binary float4 | Finite numbers only. Refuse `Float` if its decimal text parses to a different double than the widened binary value | `BigDecimal` within `NUMBER` bounds only. Float and Double require driver settings absent from the plan. | `CAST(v AS float)` for widened `Float` and `Double`. `BigDecimal` requires computed precision 38 so both driver modes agree on `decimal(38,s)` | Cast to `REAL`, `DOUBLE PRECISION` or `NUMERIC(p, s)` | `Float` widened to `Double` and `Double`: `v` (`(v)` when `< 0`); `BigDecimal`: typed refusal (fail closed: SQLite has no lossless exact decimal literal class and rounds fractional literals to IEEE-754 `REAL`) |
 | **Boolean** | `TRUE` / `FALSE` | `TRUE` / `FALSE` | `1` / `0` | `CAST(1 AS bit)` / `CAST(0 AS bit)` | `TRUE` / `FALSE` | `1` / `0` |
-| **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | `0xhex` | `X'hex'` | `X'hex'` |
-| **LocalDate** | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults to `DateClass.INTEGER` milliseconds) |
-| **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven |
-| **LocalDateTime / java.util.Date / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults `Date`/`Timestamp` to `INTEGER` milliseconds, which compares unequal to ISO text) |
-| **Instant / OffsetDateTime** | `TIMESTAMPTZ 'ISO-8601'` | `TIMESTAMP '...'` (UTC) | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` (Oracle offset literal) | `CAST('...' AS datetimeoffset)` | `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or `INTEGER`/`REAL` epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
-| **UUID** | `CAST('uuid' AS uuid)` | `'uuid'` | `'uuid'` | `CAST('uuid' AS uniqueidentifier)` | `CAST('uuid' AS uuid)` | `'uuid'` |
-| **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` | `CAST(NULL AS <h2Type>)` or `NULL` | `NULL` |
+| **byte[]** | `decode('hex', 'hex')` | `X'hex'` | `HEXTORAW('hex')` | Cast hex to varbinary with the driver width | `X'hex'` | `X'hex'` |
+| **LocalDate** | `DATE 'YYYY-MM-DD'` with year of era and optional ` BC` (4714-11-24 BC through 5874897-12-31 AD) | `DATE 'YYYY-MM-DD'` | `DATE 'YYYY-MM-DD'` | `CAST('YYYY-MM-DD' AS date)` | `DATE 'YYYY-MM-DD'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults to `DateClass.INTEGER` milliseconds) |
+| **LocalTime** | `TIME 'HH:MM:SS...'` | `TIME 'HH:MM:SS...'` | Typed refusal (no Oracle `TIME`) | `LocalTime` only, `CAST('HH:MM:SS...' AS time)` | `TIME 'HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven |
+| **LocalDateTime / Timestamp** | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | `LocalDateTime` only, `CAST('YYYY-MM-DDTHH:MM:SS...' AS datetime2)` | `LocalDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS...'` | Typed refusal unless storage convention (`date_class`/`date_precision` or verified ISO-8601 text) is proven (`sqlite-jdbc` defaults `Date`/`Timestamp` to `INTEGER` milliseconds, which compares unequal to ISO text) |
+| **Instant / java.util.Date / OffsetDateTime** | `OffsetDateTime` only, `TIMESTAMPTZ 'ISO-8601'` | Typed refusal (fail closed: MySQL has no session-`time_zone`-independent timezone-aware literal, and `FROM_UNIXTIME` / local `TIMESTAMP` can collapse distinct instants across DST fallback unless UTC session state is proven) | `OffsetDateTime` only, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS.FF +HH:MM'` | `OffsetDateTime` only, `CAST('...' AS datetimeoffset)` | `Instant` and `java.util.Date` refused without a verified session zone for JDBC `setTimestamp`. `OffsetDateTime` uses `TIMESTAMP WITH TIME ZONE 'YYYY-MM-DD HH:MM:SS...+HH:MM'` | Typed refusal (fail closed: SQLite has no native timezone-aware timestamp type and mixed-offset text or `INTEGER`/`REAL` epoch columns compare inconsistently unless a single storage convention is explicitly proven) |
+| **UUID** | `CAST('uuid' AS uuid)` | Typed refusal | Typed refusal | `CAST('uuid' AS uniqueidentifier)` | `CAST('uuid' AS uuid)` | `'uuid'` |
+| **Typed / Untyped NULL** | `CAST(NULL AS <pgType>)` or `NULL` | `NULL` | `CAST(NULL AS <oraType>)` or `NULL` | `CAST(NULL AS <tsqlType>)` or `NULL` within the string restrictions above. Supported DECIMAL and NUMERIC nulls use `decimal(38, 0)`. Exact-number nulls with JDBC OTHER are refused. | `NULL` | `NULL` |
 
 ---
 
@@ -365,7 +503,7 @@ concrete v2 phase PR with clear ownership and closing conditions:
 | **#630** (`fix(materialization): fix PostgreSQL standard_conforming_strings escaping and JSONB ? disambiguation`) | Open (`type:bug`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Resolved at the root and closed by PR 2.** Instead of patching `PostgreSqlBindMarkerScanner`'s state machine and keyword list, PR 2 deletes the `?` re-lexer heuristics entirely and replaces them with sandbox `SlotTrackingXmlScriptBuilder` / `SlotTrackingLanguageDriver` offsets plus dialect-aware SQL lexical-context validation. All #630 regression cases (`'C:\', #{id}`, `'a\', #{id}, 'b?c', E'x\'y'`, `FETCH FIRST ? ROWS ONLY`, `INTERVAL ? DAY`) remain mandatory tests. |
 | **#631** (`fix(ide): harden IntelliJ SDK threading, Dumb Mode handling, history concurrency, and databaseId matching`) | Open (`type:bug`, `type:maintenance`) | **PR 2** (`databaseId`) & **PR 4** (IDE threading/history/startup) | **Split cleanly across PR 2 and PR 4; closed by PR 4.** Item #4 (`databaseId` exact-match alignment in `XmlMapperPreparationProjection`) lands with XML projection canonicalization in PR 2. Items #1–#3 (`XmlMapperMethodCaptureAdapter` Dumb Mode & commit safety, `ContractInputHistoryService` thread safety, `MyBatisActionInterceptorActivity` `Dispatchers.IO` + `ensureActive()`) land in PR 4 alongside the coroutine pipeline cutover. |
 | **#632** (`refactor(mybatis): deduplicate include traversal, reuse static OGNL parser classloader, and remove dead code`) | Open (`type:task`, `type:maintenance`) | **PR 1**, **PR 2**, **PR 3** | **Delivered across PR 1–3; closed by PR 3.** Static OGNL parser classloader reuse + AST root extractor land in PR 1; shared `:core` `XmlIncludeGraphResolver` & consistent DAG budgets land in PR 2; dead-code removal (`JavaAnnotationParameterContractFactory`, `IsolatedDynamicMyBatisPreparation.prepare`) lands in PR 3. |
-| **#634** (`feat(materialization): support untyped #{param} (jdbcType=null), multi-dialect SQL, DTO parameterType, and practical Java types`) | Open (`type:feature`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Delivered and closed by PR 2.** Covers `jdbcType == null` deterministic rendering, `SqlDialect` + multi-dialect renderers, XML DTO `parameterType` normalization, and end-to-end `UUID`/`Instant`/`OffsetDateTime`/`Date`/`char`/`Enum` support. |
+| **#634** (`feat(materialization): support untyped #{param} (jdbcType=null), multi-dialect SQL, DTO parameterType, and practical Java types`) | Open (`type:feature`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Delivered and closed by PR 2.** Covers `jdbcType == null` deterministic rendering, `SqlDialect` + multi-dialect renderers, XML DTO `parameterType` normalization, and end-to-end `UUID`/`OffsetDateTime`/`Date`/`char`/`Enum` support (non-null `Instant` remains refused until session timezone is proven). |
 | **#635** (`feat(ide): simplify orchestration to coroutines, preserve user SQL consoles, highlight SQL preview, and surface actionable errors`) | Open (`type:feature`) | **PR 4** (`refactor/v2-coroutine-ide-pipeline`) | **Delivered in PR 4 (closed only under Section 5 Option A or A').** Consolidates 6 callback coordinators into `MyBatisExecutionService`, upgrades `SqlPreviewDialog` to `EditorTextField`, and improves actionable refusal dialogs. PR 4 closes `#635` only if it lands either Option A (explicit `docs/product-contract.md` + `AGENTS.md` amendment) or Option A' (lifecycle-safe buffer preservation for borrowed consoles without changing selection order); under Option B it advances `#635` and leaves console buffer preservation open. |
 | **#593** (`refactor(execution): simplify parameter type validation and delegate semantics to stock MyBatis`) | Open (`type:task`, `type:maintenance`) | **PR 2** & **PR 3** | **Directly satisfied by PR 2–3.** Removing artificial `jdbcType != null` restrictions, normalizing DTO `parameterType`, and delegating runtime `${}` / dynamic semantics to sandboxed stock MyBatis fulfill #593's simplification goal. |
 | **#561** (`release(v1.0.0): human smoke and publication readiness`) | Open (`type:task`) | **PR 5** | Remains the final release gate after PR 1–5 pass exact-HEAD CI, Plugin Verifier (IDEA & DataGrip 2026.3.0.1), Starter/Driver E2E, and human smoke on the packaged candidate ZIP. |

@@ -16,6 +16,14 @@ value class SourceRevision(val value: String) {
 
 @JvmInline
 value class JavaTypeIdentity(val value: String) {
+    // Reflection reports byte[] as [B. Keep the original identity for signatures and
+    // binding evidence, but use the same declaration for both input and alias resolution.
+    val declarationName: String
+        get() = when (val name = value.trim()) {
+            ByteArray::class.java.name -> ByteArray::class.java.typeName
+            else -> name
+        }
+
     init {
         require(value.isNotBlank()) { "Java type identity must not be blank" }
     }

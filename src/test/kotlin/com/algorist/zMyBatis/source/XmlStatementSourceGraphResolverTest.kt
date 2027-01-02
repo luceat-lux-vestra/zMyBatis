@@ -114,6 +114,77 @@ class XmlStatementSourceGraphResolverTest {
     }
 
     @Test
+    fun paddedFragmentIdsAndIncludeRefidsMatchVerbatimWithoutTrimming() {
+        val padded = document(
+            "padded.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  <sql id="columns ">id</sql>
+                  <select id="find">SELECT <include refid="columns "/> FROM t</select>
+                </mapper>
+            """.trimIndent(),
+        )
+        val graph = resolved(resolve(rootId(padded, "a.Mapper", "find"), padded))
+        assertEquals(listOf("vfs:padded.xml"), graph.sourceSnapshots.map { it.fileId.value })
+        assertEquals(1, graph.dependencies.size)
+
+        val unpaddedRef = document(
+            "unpadded-ref.xml",
+            """
+                <mapper namespace="a.Mapper">
+                  <sql id="columns ">id</sql>
+                  <select id="find">SELECT <include refid="columns"/> FROM t</select>
+                </mapper>
+            """.trimIndent(),
+        )
+        assertTrue(
+            failed(resolve(rootId(unpaddedRef, "a.Mapper", "find"), unpaddedRef))
+                is XmlStatementSourceGraphFailure.MissingFragment,
+        )
+    }
+
+    @Test
+    fun nestedUnqualifiedIncludeResolvesInRootStatementNamespace() {
+        val rootNs = "nested.Root"
+        val commonNs = "nested.Common"
+        fun mapperXml(ns: String, body: String): String = """<mapper namespace="$ns">$body</mapper>"""
+        val common = document(
+            "common-nested.xml",
+            mapperXml(
+                commonNs,
+                """<sql id="inner">2</sql><sql id="outer"><include refid="inner"/></sql>""",
+            ),
+        )
+        val rootWithInner = document(
+            "root-with-inner.xml",
+            mapperXml(
+                rootNs,
+                """<sql id="inner">1</sql><select id="find">SELECT <include refid="$commonNs.outer"/></select>""",
+            ),
+        )
+        val graph = resolved(resolve(rootId(rootWithInner, rootNs, "find"), rootWithInner, common))
+        assertEquals(
+            listOf(
+                common.snapshot.fileId to rootWithInner.snapshot.fileId,
+                rootWithInner.snapshot.fileId to common.snapshot.fileId,
+            ),
+            graph.dependencies.map { it.dependentFileId to it.requiredFileId },
+        )
+
+        val rootWithoutInner = document(
+            "root-no-inner.xml",
+            mapperXml(
+                rootNs,
+                """<select id="find">SELECT <include refid="$commonNs.outer"/></select>""",
+            ),
+        )
+        assertTrue(
+            failed(resolve(rootId(rootWithoutInner, rootNs, "find"), rootWithoutInner, common))
+                is XmlStatementSourceGraphFailure.MissingFragment,
+        )
+    }
+
+    @Test
     fun databaseIdDependentRootFailsNarrowlyWithoutAuthorityOrWithUnprovenCustomMapping() {
         val conventional = document(
             "conventional.xml",

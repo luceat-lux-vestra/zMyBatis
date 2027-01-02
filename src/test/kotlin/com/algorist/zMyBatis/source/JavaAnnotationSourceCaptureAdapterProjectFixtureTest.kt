@@ -1,6 +1,7 @@
 package com.algorist.zMyBatis.source
 
 import com.algorist.zMyBatis.core.source.JavaAnnotationStatementVariantsCapture
+import com.algorist.zMyBatis.core.source.JavaEnumMetadata
 import com.algorist.zMyBatis.core.source.JavaStatementId
 import com.algorist.zMyBatis.core.source.StatementKind
 import com.intellij.ide.highlighter.JavaFileType
@@ -480,6 +481,275 @@ class JavaAnnotationSourceCaptureAdapterProjectFixtureTest : LightJavaCodeInsigh
             mapperFile.text,
             "nonString()",
             JavaAnnotationSourceCaptureFailure.UNRESOLVED_ANNOTATION_VALUE,
+        )
+    }
+
+    fun testAnnotatedMapperCapturesDtoGetterTypeAndSnapshot() {
+        val query = myFixture.addClass(
+            "package fixture; public class Query { public java.time.LocalDate getDay() { return null; } }",
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface QueryMapper {
+                @Select("SELECT #{day}") Object find(Query query);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(Query", "find")
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        assertEquals("java.time.LocalDate", capture.parameters.single().dtoProperties?.types?.get("day")?.value)
+        assertTrue(capture.additionalAuthoritySnapshots.any { it.fileId.value == "vfs:${query.containingFile.virtualFile.url}" })
+    }
+
+    fun testDtoEligibilityUsesTheEditedDeclaration() {
+        myFixture.addClass("""package fixture; public interface Tagged { default String getTag() { return "x"; } }""")
+        val dto = myFixture.addClass(
+            "package fixture; public class Filter implements Tagged { public int id; }",
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface FilterMapper {
+                @Select("SELECT #{id}") Object find(Filter filter);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(Filter", "find")
+        val initial = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        assertNull(initial.parameters.single().dtoProperties)
+        val document = checkNotNull(FileDocumentManager.getInstance().getDocument(dto.containingFile.virtualFile))
+        WriteCommandAction.runWriteCommandAction(project) {
+            document.setText("package fixture; public class Filter { public int id; }")
+        }
+        assertFalse(PsiDocumentManager.getInstance(project).isCommitted(document))
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        assertEquals("int", capture.parameters.single().dtoProperties?.types?.get("id")?.value)
+        assertTrue(capture.additionalAuthoritySnapshots.any { it.content == document.text })
+    }
+
+    fun testMarkerInterfacesKeepDirectSourceDtoEligible() {
+        myFixture.addClass(
+            """
+            package fixture;
+            public class MarkerFilter implements java.io.Serializable, java.lang.Cloneable {
+                private static final long serialVersionUID = 1L;
+                public int id;
+            }
+            """.trimIndent(),
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface MarkerMapper {
+                @Select("SELECT #{id}") Object find(MarkerFilter filter);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(MarkerFilter", "find")
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        val props = checkNotNull(capture.parameters.single().dtoProperties)
+        val fieldId = "id"
+        val intType = "int"
+        assertEquals(intType, props.types[fieldId]?.value)
+        assertTrue(fieldId in props.defaultFields)
+        assertFalse("serialVersionUID" in props.types)
+    }
+
+    fun testExplicitObjectSuperclassKeepsDirectSourceDtoEligible() {
+        myFixture.addClass(
+            """
+            package fixture;
+            public class ExplicitObjectFilter extends Object {
+                public int id;
+            }
+            """.trimIndent(),
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface ExplicitObjectMapper {
+                @Select("SELECT #{id}") Object find(ExplicitObjectFilter filter);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(ExplicitObjectFilter", "find")
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        val props = checkNotNull(capture.parameters.single().dtoProperties)
+        val fieldId = "id"
+        val intType = "int"
+        assertEquals(intType, props.types[fieldId]?.value)
+        assertTrue(fieldId in props.defaultFields)
+    }
+
+    fun testUncommittedEnumInterfaceParentIsCapturedBeforeGetterDiscovery() {
+        val parent = myFixture.addClass(
+            """package fixture; public interface Parent { default String getName() { return "label"; } }""",
+        )
+        val labels = myFixture.addClass("package fixture; public interface Labels {}")
+        myFixture.addClass("package fixture; public enum State implements Labels { OPEN }")
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+        val mapper = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+            import org.apache.ibatis.annotations.Select;
+            interface StateMapper {
+                @Select("SELECT #{state}") Object find(State state);
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapper.text, "find(State", "find")
+        val documents = FileDocumentManager.getInstance()
+        val labelsDoc = checkNotNull(documents.getDocument(labels.containingFile.virtualFile))
+        val parentFile = parent.containingFile.virtualFile
+        WriteCommandAction.runWriteCommandAction(project) {
+            labelsDoc.setText("package fixture; public interface Labels extends Parent {}")
+        }
+        assertFalse(PsiDocumentManager.getInstance(project).isCommitted(labelsDoc))
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        assertTrue(capture.additionalAuthoritySnapshots.any { it.fileId.value == "vfs:${parentFile.url}" })
+        assertEquals(true, capture.parameters.single().enumMetadata?.propertyNames?.contains("name"))
+        val parentDoc = checkNotNull(documents.getDocument(parentFile))
+        WriteCommandAction.runWriteCommandAction(project) {
+            parentDoc.setText("package fixture; public interface Parent {}")
+        }
+        assertTrue(
+            StatementSourceGraphRevalidator.revalidateSnapshots(capture.additionalAuthoritySnapshots)
+                is SourceGraphRevalidationResult.Failed,
+        )
+    }
+
+    fun testEnumParameterCapturesConstantNamesWithoutRetainingPsi() {
+        val labelInterface = myFixture.addClass(
+            """
+            package fixture;
+
+            public interface OrderLabels {
+            }
+            """.trimIndent(),
+        )
+        val enumClass = myFixture.addClass(
+            """
+            package fixture;
+
+            public enum OrderStatus implements OrderLabels {
+                OPEN,
+                PENDING,
+                CLOSED
+            }
+            """.trimIndent(),
+        )
+        myFixture.addClass(
+            """
+            package fixture;
+
+            public enum CustomToStringStatus {
+                OPEN;
+                @Override
+                public String toString() { return "orders_open"; }
+            }
+            """.trimIndent(),
+        )
+        myFixture.addClass(
+            """
+            package fixture;
+
+            public enum CustomGetterStatus {
+                OPEN {
+                    public String getName() { return "Active"; }
+                },
+                CLOSED;
+                public int getOrdinal() { return 99; }
+            }
+            """.trimIndent(),
+        )
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
+
+        val mapperFile = myFixture.configureByText(
+            JavaFileType.INSTANCE,
+            """
+            package fixture;
+
+            import java.time.DayOfWeek;
+            import org.apache.ibatis.annotations.Param;
+            import org.apache.ibatis.annotations.Select;
+            import org.apache.ibatis.mapping.SqlCommandType;
+
+            interface EnumMapper {
+                @Select("SELECT * FROM orders WHERE status = #{status} AND custom = #{custom} AND dow = #{dow} AND cmd = #{cmd} AND getter = #{getter}")
+                Object findByStatus(
+                    @Param("status") OrderStatus status,
+                    @Param("custom") CustomToStringStatus custom,
+                    @Param("dow") DayOfWeek dow,
+                    @Param("cmd") SqlCommandType cmd,
+                    @Param("getter") CustomGetterStatus getter
+                );
+            }
+            """.trimIndent(),
+        )
+        moveCaretTo(mapperFile.text, "findByStatus(", "findByStatus")
+
+        val capture = captured(JavaAnnotationSourceCaptureAdapter.capture(project, myFixture.editor))
+        val first = capture.parameters[0]
+        val second = capture.parameters[1]
+        val third = capture.parameters[2]
+        val fourth = capture.parameters[3]
+        val fifth = capture.parameters[4]
+        assertEquals("fixture.OrderStatus", first.typeIdentity.value)
+        assertEquals(JavaEnumMetadata(listOf("OPEN", "PENDING", "CLOSED"), overridesToString = false), first.enumMetadata)
+        assertEquals("fixture.CustomToStringStatus", second.typeIdentity.value)
+        assertEquals(JavaEnumMetadata(listOf("OPEN"), overridesToString = true), second.enumMetadata)
+        assertEquals("java.time.DayOfWeek", third.typeIdentity.value)
+        val week = checkNotNull(third.enumMetadata)
+        assertEquals(listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"), week.constantNames)
+        assertFalse(week.overridesToString)
+        assertFalse("name" in week.propertyNames)
+        assertFalse("ordinal" in week.propertyNames)
+        assertTrue(week.propertyNames.containsAll(week.constantNames))
+        assertEquals("org.apache.ibatis.mapping.SqlCommandType", fourth.typeIdentity.value)
+        assertTrue(fourth.enumMetadata?.constantNames?.contains("SELECT") == true)
+        assertEquals(false, fourth.enumMetadata?.overridesToString)
+        assertEquals("fixture.CustomGetterStatus", fifth.typeIdentity.value)
+        assertEquals(
+            JavaEnumMetadata(
+                listOf("OPEN", "CLOSED"),
+                overridesToString = false,
+                declaredProperties = setOf("name", "ordinal"),
+            ),
+            fifth.enumMetadata,
+        )
+        assertEquals(4, capture.additionalAuthoritySnapshots.size)
+        val labelInterfaceVf = labelInterface.containingFile.virtualFile
+        assertTrue(
+            capture.additionalAuthoritySnapshots.any { it.fileId.value == "vfs:${labelInterfaceVf.url}" },
+        )
+
+        // Freshness check: editing OrderStatus.java invalidates the captured enum authority snapshot
+        assertEquals(
+            SourceGraphRevalidationResult.Current,
+            StatementSourceGraphRevalidator.revalidateSnapshots(capture.additionalAuthoritySnapshots),
+        )
+        val enumVf = enumClass.containingFile.virtualFile
+        val enumDoc = FileDocumentManager.getInstance().getDocument(enumVf)!!
+        WriteCommandAction.runWriteCommandAction(project) {
+            enumDoc.setText("package fixture;\npublic enum OrderStatus { CLOSED }\n")
+        }
+        assertTrue(
+            StatementSourceGraphRevalidator.revalidateSnapshots(capture.additionalAuthoritySnapshots)
+                is SourceGraphRevalidationResult.Failed,
         )
     }
 

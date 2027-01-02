@@ -21,15 +21,11 @@ internal object DynamicForeachProvenanceScanner {
             emptyMap()
         }
 
-    fun forMapperDocuments(contents: List<String>): Map<String, InternalBindingKind> =
-        scanDocuments(contents, "/mapper")
-
     private fun scanDocuments(
         contents: List<String>,
         rootPath: String,
     ): Map<String, InternalBindingKind> {
         val locals = linkedMapOf<String, InternalBindingKind>()
-        val ambiguous = linkedSetOf<String>()
 
         for (content in contents) {
             val root = try {
@@ -46,11 +42,11 @@ internal object DynamicForeachProvenanceScanner {
                     node.getStringAttribute("item")
                         ?.trim()
                         ?.takeIf(String::isNotEmpty)
-                        ?.let { register(locals, ambiguous, it, InternalBindingKind.FOREACH_ITEM) }
+                        ?.let { locals.putIfAbsent(it, InternalBindingKind.FOREACH_ITEM) }
                     node.getStringAttribute("index")
                         ?.trim()
                         ?.takeIf(String::isNotEmpty)
-                        ?.let { register(locals, ambiguous, it, InternalBindingKind.FOREACH_INDEX) }
+                        ?.let { locals.putIfAbsent(it, InternalBindingKind.FOREACH_INDEX) }
                 }
 
                 val children = node.children
@@ -60,23 +56,6 @@ internal object DynamicForeachProvenanceScanner {
             }
         }
 
-        return locals.filterKeys { it !in ambiguous }
-    }
-
-    private fun register(
-        locals: MutableMap<String, InternalBindingKind>,
-        ambiguous: MutableSet<String>,
-        name: String,
-        kind: InternalBindingKind,
-    ) {
-        if (name in ambiguous) return
-        val previous = locals[name]
-        when {
-            previous == null -> locals[name] = kind
-            previous != kind -> {
-                locals.remove(name)
-                ambiguous += name
-            }
-        }
+        return locals
     }
 }

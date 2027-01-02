@@ -23,8 +23,21 @@ value class MyBatisDatabaseId(val value: String) {
 object ConventionalMyBatisDatabaseIds {
     const val POSTGRESQL = "PostgreSQL"
     const val ORACLE = "Oracle"
+    const val MYSQL = "MySQL"
+    const val MARIADB = "MariaDB"
+    const val MSSQL = "Microsoft SQL Server"
+    const val H2 = "H2"
+    const val SQLITE = "SQLite"
 
-    val all: Set<String> = setOf(POSTGRESQL, ORACLE)
+    val all: Set<String> = setOf(
+        POSTGRESQL,
+        ORACLE,
+        MYSQL,
+        MARIADB,
+        MSSQL,
+        H2,
+        SQLITE,
+    )
 }
 
 sealed interface DatabaseIdVariantSelection<out T> {

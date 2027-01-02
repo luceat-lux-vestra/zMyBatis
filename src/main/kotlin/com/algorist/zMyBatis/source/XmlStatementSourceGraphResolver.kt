@@ -8,6 +8,7 @@ import com.algorist.zMyBatis.core.source.SourceFileId
 import com.algorist.zMyBatis.core.source.SourceRange
 import com.algorist.zMyBatis.core.source.SourceSnapshot
 import com.algorist.zMyBatis.core.source.StatementSourceGraph
+import com.algorist.zMyBatis.core.source.XmlIncludeGraphResolver
 import com.algorist.zMyBatis.core.source.XmlStatementId
 import com.algorist.zMyBatis.core.source.selectDatabaseIdVariant
 
@@ -164,8 +165,17 @@ sealed interface XmlStatementSourceGraphFailure {
         val sourceFileId: SourceFileId,
         val evidence: XmlUnsupportedSemanticsEvidence,
     ) : XmlStatementSourceGraphFailure
+
+    data class BudgetExceeded(
+        val reason: String,
+    ) : XmlStatementSourceGraphFailure
 }
 
+/**
+ * Resolves the reachable XML mapper source graph for one statement by delegating `<include>`
+ * traversal, exact `databaseId` variant selection, cycle detection, and DAG visit budgets to
+ * `:core`'s single [XmlIncludeGraphResolver] owner.
+ */
 object XmlStatementSourceGraphResolver {
     fun resolve(
         rootStatementId: XmlStatementId,
@@ -173,71 +183,107 @@ object XmlStatementSourceGraphResolver {
         discoveries: List<XmlMapperDocumentDiscovery>,
         effectiveDatabaseId: MyBatisDatabaseId? = null,
     ): XmlStatementSourceGraphResult {
+        val aligned = when (val outcome = validateAlignedInputs(snapshots, discoveries)) {
+            is AlignedInputsOutcome.Ready -> outcome
+            is AlignedInputsOutcome.Failed -> return XmlStatementSourceGraphResult.Failed(outcome.failure)
+        }
+        val rootSnapshot = aligned.snapshotsByFileId[rootStatementId.sourceFileId]
+            ?: return XmlStatementSourceGraphResult.Failed(XmlStatementSourceGraphFailure.RootSourceMissing(rootStatementId))
+        val rootDiscovery = aligned.discoveriesByFileId[rootStatementId.sourceFileId]
+            ?: return XmlStatementSourceGraphResult.Failed(XmlStatementSourceGraphFailure.RootSourceMissing(rootStatementId))
+        val rootDeclaration = when (val root = selectRootStatement(rootStatementId, rootDiscovery, effectiveDatabaseId)) {
+            is RootSelectionOutcome.Ready -> root.declaration
+            is RootSelectionOutcome.Failed -> return XmlStatementSourceGraphResult.Failed(root.failure)
+        }
+        val resolved = when (
+            val result = resolveFragmentGraph(aligned.discoveriesByFileId, rootDiscovery, rootDeclaration, effectiveDatabaseId)
+        ) {
+            is XmlIncludeGraphResolver.ResolutionResult.Resolved -> result
+            is XmlIncludeGraphResolver.ResolutionResult.Failed ->
+                return XmlStatementSourceGraphResult.Failed(mapFailure(result.failure))
+        }
+        return buildResolvedSourceGraph(rootStatementId, rootSnapshot, rootDeclaration, aligned.snapshotsByFileId, resolved, effectiveDatabaseId)
+    }
+
+    private sealed interface AlignedInputsOutcome {
+        data class Ready(
+            val snapshotsByFileId: Map<SourceFileId, SourceSnapshot>,
+            val discoveriesByFileId: Map<SourceFileId, XmlMapperDocumentDiscovery>,
+        ) : AlignedInputsOutcome
+        data class Failed(val failure: XmlStatementSourceGraphFailure) : AlignedInputsOutcome
+    }
+
+    private sealed interface RootSelectionOutcome {
+        data class Ready(val declaration: XmlMapperStatementDeclaration) : RootSelectionOutcome
+        data class Failed(val failure: XmlStatementSourceGraphFailure) : RootSelectionOutcome
+    }
+
+    private fun validateAlignedInputs(
+        snapshots: List<SourceSnapshot>,
+        discoveries: List<XmlMapperDocumentDiscovery>,
+    ): AlignedInputsOutcome {
         val snapshotGroups = snapshots.groupBy { it.fileId }
         duplicateKey(snapshotGroups)?.let {
-            return failedInput(XmlSourceGraphInputMismatchReason.DUPLICATE_SNAPSHOT, it)
+            return AlignedInputsOutcome.Failed(
+                XmlStatementSourceGraphFailure.InputMismatch(XmlSourceGraphInputMismatchReason.DUPLICATE_SNAPSHOT, it),
+            )
         }
-
         val discoveryGroups = discoveries.groupBy { it.sourceFileId }
         duplicateKey(discoveryGroups)?.let {
-            return failedInput(XmlSourceGraphInputMismatchReason.DUPLICATE_DISCOVERY, it)
+            return AlignedInputsOutcome.Failed(
+                XmlStatementSourceGraphFailure.InputMismatch(XmlSourceGraphInputMismatchReason.DUPLICATE_DISCOVERY, it),
+            )
         }
-
         val snapshotsByFileId = snapshotGroups.mapValues { it.value.single() }
         val discoveriesByFileId = discoveryGroups.mapValues { it.value.single() }
-
         firstSorted(snapshotsByFileId.keys - discoveriesByFileId.keys)?.let {
-            return failedInput(XmlSourceGraphInputMismatchReason.MISSING_DISCOVERY, it)
+            return AlignedInputsOutcome.Failed(
+                XmlStatementSourceGraphFailure.InputMismatch(XmlSourceGraphInputMismatchReason.MISSING_DISCOVERY, it),
+            )
         }
         firstSorted(discoveriesByFileId.keys - snapshotsByFileId.keys)?.let {
-            return failedInput(XmlSourceGraphInputMismatchReason.MISSING_SNAPSHOT, it)
+            return AlignedInputsOutcome.Failed(
+                XmlStatementSourceGraphFailure.InputMismatch(XmlSourceGraphInputMismatchReason.MISSING_SNAPSHOT, it),
+            )
         }
         snapshotsByFileId.keys.sortedBy { it.value }.firstOrNull {
             snapshotsByFileId.getValue(it).revision != discoveriesByFileId.getValue(it).sourceRevision
         }?.let {
-            return failedInput(XmlSourceGraphInputMismatchReason.REVISION_MISMATCH, it)
-        }
-
-        val rootSnapshot = snapshotsByFileId[rootStatementId.sourceFileId]
-            ?: return XmlStatementSourceGraphResult.Failed(
-                XmlStatementSourceGraphFailure.RootSourceMissing(rootStatementId),
+            return AlignedInputsOutcome.Failed(
+                XmlStatementSourceGraphFailure.InputMismatch(XmlSourceGraphInputMismatchReason.REVISION_MISMATCH, it),
             )
-        val rootDiscovery = discoveriesByFileId[rootStatementId.sourceFileId]
-            ?: return XmlStatementSourceGraphResult.Failed(
-                XmlStatementSourceGraphFailure.RootSourceMissing(rootStatementId),
-            )
-
-        firstDocumentFailure(rootDiscovery)?.let {
-            return XmlStatementSourceGraphResult.Failed(it)
         }
+        return AlignedInputsOutcome.Ready(snapshotsByFileId, discoveriesByFileId)
+    }
 
+    private fun selectRootStatement(
+        rootStatementId: XmlStatementId,
+        rootDiscovery: XmlMapperDocumentDiscovery,
+        effectiveDatabaseId: MyBatisDatabaseId?,
+    ): RootSelectionOutcome {
+        firstDocumentFailure(rootDiscovery)?.let { return RootSelectionOutcome.Failed(it) }
         if (rootDiscovery.namespace != rootStatementId.namespace) {
-            return XmlStatementSourceGraphResult.Failed(
-                XmlStatementSourceGraphFailure.RootStatementMissing(rootStatementId),
-            )
+            return RootSelectionOutcome.Failed(XmlStatementSourceGraphFailure.RootStatementMissing(rootStatementId))
         }
         val rootCandidates = rootDiscovery.statements.filter { it.id == rootStatementId.statementId }
-        val rootDeclaration = when (
+        return when (
             val selection = selectDatabaseIdVariant(
                 rootCandidates,
                 effectiveDatabaseId,
                 databaseIdOf = XmlMapperStatementDeclaration::databaseId,
             )
         ) {
-            is DatabaseIdVariantSelection.Selected -> selection.variant
-            DatabaseIdVariantSelection.Missing -> return XmlStatementSourceGraphResult.Failed(
-                XmlStatementSourceGraphFailure.RootStatementMissing(rootStatementId),
-            )
-            DatabaseIdVariantSelection.Ambiguous -> return XmlStatementSourceGraphResult.Failed(
-                XmlStatementSourceGraphFailure.RootStatementMissing(rootStatementId),
-            )
-            DatabaseIdVariantSelection.AuthorityUnavailable -> return XmlStatementSourceGraphResult.Failed(
+            is DatabaseIdVariantSelection.Selected -> RootSelectionOutcome.Ready(selection.variant)
+            DatabaseIdVariantSelection.Missing,
+            DatabaseIdVariantSelection.Ambiguous,
+            -> RootSelectionOutcome.Failed(XmlStatementSourceGraphFailure.RootStatementMissing(rootStatementId))
+            DatabaseIdVariantSelection.AuthorityUnavailable -> RootSelectionOutcome.Failed(
                 XmlStatementSourceGraphFailure.DatabaseIdAuthorityUnavailable(
                     rootDiscovery.sourceFileId,
                     rootStatementId.statementId,
                 ),
             )
-            is DatabaseIdVariantSelection.MappingUnproven -> return XmlStatementSourceGraphResult.Failed(
+            is DatabaseIdVariantSelection.MappingUnproven -> RootSelectionOutcome.Failed(
                 XmlStatementSourceGraphFailure.DatabaseIdMappingUnproven(
                     rootDiscovery.sourceFileId,
                     rootStatementId.statementId,
@@ -245,124 +291,81 @@ object XmlStatementSourceGraphResolver {
                 ),
             )
         }
+    }
 
-        val blockerByFileId = discoveriesByFileId.values.associate { discovery ->
-            discovery.sourceFileId to firstDocumentFailure(discovery)
-        }
-
+    private fun resolveFragmentGraph(
+        discoveriesByFileId: Map<SourceFileId, XmlMapperDocumentDiscovery>,
+        rootDiscovery: XmlMapperDocumentDiscovery,
+        rootDeclaration: XmlMapperStatementDeclaration,
+        effectiveDatabaseId: MyBatisDatabaseId?,
+    ): XmlIncludeGraphResolver.ResolutionResult<FragmentCandidate, XmlMapperIncludeReference, XmlStatementSourceGraphFailure> {
+        val blockerByFileId = discoveriesByFileId.values.associate { it.sourceFileId to firstDocumentFailure(it) }
         val candidatesByCanonicalName = discoveriesByFileId.values
             .sortedBy { it.sourceFileId.value }
-            .flatMap { discovery ->
-                discovery.fragments.map { fragment -> FragmentCandidate(discovery, fragment) }
-            }
+            .flatMap { discovery -> discovery.fragments.map { fragment -> FragmentCandidate(discovery, fragment) } }
             .groupBy { it.canonicalName }
-            .mapValues { (_, candidates) -> candidates.sortedWith(fragmentCandidateComparator) }
-
-        val reachableFileIds = linkedSetOf(rootSnapshot.fileId)
-        val dependencyEdges = mutableListOf<SourceDependencyEdge>()
-        val states = mutableMapOf<XmlResolvedFragmentId, VisitState>()
-
-        fun traverseFrom(start: FragmentCandidate): XmlStatementSourceGraphFailure? {
-            when (states[start.resolvedId]) {
-                VisitState.VISITED -> return null
-                VisitState.VISITING -> error("fragment cannot be VISITING without an active traversal frame")
-                null -> Unit
-            }
-
-            blockerByFileId[start.discovery.sourceFileId]?.let { return it }
-
-            val frames = mutableListOf<FragmentFrame>()
-            states[start.resolvedId] = VisitState.VISITING
-            frames += frameFor(start)
-
-            while (frames.isNotEmpty()) {
-                val frame = frames.last()
-                if (frame.nextIncludeIndex >= frame.includes.size) {
-                    states[frame.candidate.resolvedId] = VisitState.VISITED
-                    frames.removeAt(frames.lastIndex)
-                    continue
-                }
-
-                val include = frame.includes[frame.nextIncludeIndex++]
-                when (
-                    val targetResolution = resolveTarget(
-                        ownerDiscovery = frame.candidate.discovery,
-                        include = include,
-                        candidatesByCanonicalName = candidatesByCanonicalName,
-                        effectiveDatabaseId = effectiveDatabaseId,
+            .mapValues { (_, candidates) ->
+                candidates.sortedWith(fragmentCandidateComparator).map { candidate ->
+                    XmlIncludeGraphResolver.FragmentNode(
+                        identity = XmlIncludeGraphResolver.FragmentIdentity(
+                            sourceFileId = candidate.discovery.sourceFileId,
+                            namespace = candidate.discovery.namespace,
+                            fragmentId = candidate.declaration.id,
+                            databaseId = candidate.declaration.databaseId,
+                        ),
+                        payload = candidate,
                     )
-                ) {
-                    is TargetResolution.Failed -> return targetResolution.failure
-                    is TargetResolution.Resolved -> {
-                        val target = targetResolution.candidate
-                        reachableFileIds += target.discovery.sourceFileId
-                        dependencyEdges += SourceDependencyEdge(
-                            dependentFileId = frame.candidate.discovery.sourceFileId,
-                            requiredFileId = target.discovery.sourceFileId,
-                            referenceRange = include.sourceRange,
-                        )
-
-                        when (states[target.resolvedId]) {
-                            VisitState.VISITED -> Unit
-                            VisitState.VISITING -> {
-                                val activePath = frames.map { it.candidate.resolvedId }
-                                val cycleStart = activePath.indexOf(target.resolvedId)
-                                check(cycleStart >= 0) {
-                                    "VISITING fragment must have an active traversal frame"
-                                }
-                                return XmlStatementSourceGraphFailure.DependencyCycle(
-                                    activePath.subList(cycleStart, activePath.size) + target.resolvedId,
-                                )
-                            }
-                            null -> {
-                                blockerByFileId[target.discovery.sourceFileId]?.let { return it }
-                                states[target.resolvedId] = VisitState.VISITING
-                                frames += frameFor(target)
-                            }
-                        }
-                    }
                 }
             }
-            return null
-        }
+        val rootOwner = XmlMapperDeclarationRef.Statement(rootDeclaration.id, rootDeclaration.kind, rootDeclaration.databaseId)
+        val rootIncludes = includesForOwner(rootDiscovery, rootOwner)
+        return XmlIncludeGraphResolver.resolve(
+            rootIncludes = rootIncludes,
+            candidatesByCanonicalName = candidatesByCanonicalName,
+            effectiveDatabaseId = effectiveDatabaseId,
+            includesOf = { node ->
+                val candidate = node.payload
+                val owner = XmlMapperDeclarationRef.Fragment(candidate.declaration.id, candidate.declaration.databaseId)
+                includesForOwner(candidate.discovery, owner, rootDiscovery.namespace)
+            },
+            beforeEnterNode = { node -> blockerByFileId[node.identity.sourceFileId] },
+        )
+    }
 
-        val rootIncludes = rootDiscovery.includes
-            .filter {
-                it.owner == XmlMapperDeclarationRef.Statement(
-                    rootDeclaration.id,
-                    rootDeclaration.kind,
-                    rootDeclaration.databaseId,
-                )
-            }
+    private fun includesForOwner(
+        discovery: XmlMapperDocumentDiscovery,
+        owner: XmlMapperDeclarationRef,
+        qualifyingNamespace: String = discovery.namespace,
+    ): List<XmlIncludeGraphResolver.IncludeRef<XmlMapperIncludeReference>> =
+        discovery.includes
+            .filter { it.owner == owner }
             .sortedWith(includeComparator)
-
-        for (include in rootIncludes) {
-            when (
-                val targetResolution = resolveTarget(
-                    ownerDiscovery = rootDiscovery,
-                    include = include,
-                    candidatesByCanonicalName = candidatesByCanonicalName,
-                    effectiveDatabaseId = effectiveDatabaseId,
+            .map { include ->
+                XmlIncludeGraphResolver.IncludeRef(
+                    refid = include.refid,
+                    ownerFileId = discovery.sourceFileId,
+                    ownerNamespace = qualifyingNamespace,
+                    payload = include,
                 )
-            ) {
-                is TargetResolution.Failed -> {
-                    return XmlStatementSourceGraphResult.Failed(targetResolution.failure)
-                }
-                is TargetResolution.Resolved -> {
-                    val target = targetResolution.candidate
-                    reachableFileIds += target.discovery.sourceFileId
-                    dependencyEdges += SourceDependencyEdge(
-                        dependentFileId = rootDiscovery.sourceFileId,
-                        requiredFileId = target.discovery.sourceFileId,
-                        referenceRange = include.sourceRange,
-                    )
-                    traverseFrom(target)?.let {
-                        return XmlStatementSourceGraphResult.Failed(it)
-                    }
-                }
             }
-        }
 
+    private fun buildResolvedSourceGraph(
+        rootStatementId: XmlStatementId,
+        rootSnapshot: SourceSnapshot,
+        rootDeclaration: XmlMapperStatementDeclaration,
+        snapshotsByFileId: Map<SourceFileId, SourceSnapshot>,
+        resolved: XmlIncludeGraphResolver.ResolutionResult.Resolved<FragmentCandidate, XmlMapperIncludeReference>,
+        effectiveDatabaseId: MyBatisDatabaseId?,
+    ): XmlStatementSourceGraphResult {
+        val reachableFileIds = linkedSetOf(rootSnapshot.fileId)
+        val dependencyEdges = resolved.edges.map { edge ->
+            reachableFileIds += edge.target.identity.sourceFileId
+            SourceDependencyEdge(
+                dependentFileId = edge.include.ownerFileId,
+                requiredFileId = edge.target.identity.sourceFileId,
+                referenceRange = edge.include.payload.sourceRange,
+            )
+        }
         val graph = StatementSourceGraph(
             rootStatement = CapturedStatement(
                 id = rootStatementId,
@@ -375,70 +378,57 @@ object XmlStatementSourceGraphResolver {
         return XmlStatementSourceGraphResult.Resolved(graph, effectiveDatabaseId)
     }
 
-    private fun resolveTarget(
-        ownerDiscovery: XmlMapperDocumentDiscovery,
-        include: XmlMapperIncludeReference,
-        candidatesByCanonicalName: Map<String, List<FragmentCandidate>>,
-        effectiveDatabaseId: MyBatisDatabaseId?,
-    ): TargetResolution {
-        if (containsPropertyPlaceholder(include.refid)) {
-            return TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.UnsupportedReference(
-                    ownerFileId = ownerDiscovery.sourceFileId,
-                    refid = include.refid,
-                    referenceRange = include.sourceRange,
-                ),
+    private fun mapFailure(
+        failure: XmlIncludeGraphResolver.ResolutionFailure<
+            FragmentCandidate,
+            XmlMapperIncludeReference,
+            XmlStatementSourceGraphFailure,
+            >,
+    ): XmlStatementSourceGraphFailure = when (failure) {
+        is XmlIncludeGraphResolver.ResolutionFailure.UnsupportedReference ->
+            XmlStatementSourceGraphFailure.UnsupportedReference(
+                ownerFileId = failure.include.ownerFileId,
+                refid = failure.include.payload.refid,
+                referenceRange = failure.include.payload.sourceRange,
             )
-        }
-
-        val canonicalName = if ('.' in include.refid) {
-            include.refid
-        } else {
-            "${ownerDiscovery.namespace}.${include.refid}"
-        }
-        val candidates = candidatesByCanonicalName[canonicalName].orEmpty()
-        return when (
-            val selection = selectDatabaseIdVariant(
-                candidates,
-                effectiveDatabaseId,
-            ) { it.declaration.databaseId }
-        ) {
-            is DatabaseIdVariantSelection.Selected -> TargetResolution.Resolved(selection.variant)
-            DatabaseIdVariantSelection.Missing -> TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.MissingFragment(
-                    ownerFileId = ownerDiscovery.sourceFileId,
-                    refid = include.refid,
-                    referenceRange = include.sourceRange,
-                ),
+        is XmlIncludeGraphResolver.ResolutionFailure.MissingFragment ->
+            XmlStatementSourceGraphFailure.MissingFragment(
+                ownerFileId = failure.include.ownerFileId,
+                refid = failure.include.payload.refid,
+                referenceRange = failure.include.payload.sourceRange,
             )
-            DatabaseIdVariantSelection.Ambiguous -> TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.AmbiguousFragment(
-                    ownerFileId = ownerDiscovery.sourceFileId,
-                    refid = include.refid,
-                    referenceRange = include.sourceRange,
-                    candidates = candidates.map { it.resolvedId },
-                ),
+        is XmlIncludeGraphResolver.ResolutionFailure.AmbiguousFragment ->
+            XmlStatementSourceGraphFailure.AmbiguousFragment(
+                ownerFileId = failure.include.ownerFileId,
+                refid = failure.include.payload.refid,
+                referenceRange = failure.include.payload.sourceRange,
+                candidates = failure.candidates.map { it.payload.resolvedId },
             )
-            DatabaseIdVariantSelection.AuthorityUnavailable -> TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.DatabaseIdAuthorityUnavailable(
-                    ownerDiscovery.sourceFileId,
-                    canonicalName,
-                ),
+        is XmlIncludeGraphResolver.ResolutionFailure.DatabaseIdAuthorityUnavailable ->
+            XmlStatementSourceGraphFailure.DatabaseIdAuthorityUnavailable(
+                sourceFileId = failure.include.ownerFileId,
+                logicalId = failure.canonicalName,
             )
-            is DatabaseIdVariantSelection.MappingUnproven -> TargetResolution.Failed(
-                XmlStatementSourceGraphFailure.DatabaseIdMappingUnproven(
-                    ownerDiscovery.sourceFileId,
-                    canonicalName,
-                    selection.declaredDatabaseIds,
-                ),
+        is XmlIncludeGraphResolver.ResolutionFailure.DatabaseIdMappingUnproven ->
+            XmlStatementSourceGraphFailure.DatabaseIdMappingUnproven(
+                sourceFileId = failure.include.ownerFileId,
+                logicalId = failure.canonicalName,
+                declaredDatabaseIds = failure.declaredDatabaseIds,
             )
-        }
+        is XmlIncludeGraphResolver.ResolutionFailure.DependencyCycle ->
+            XmlStatementSourceGraphFailure.DependencyCycle(
+                path = failure.path.map { it.payload.resolvedId },
+            )
+        is XmlIncludeGraphResolver.ResolutionFailure.BudgetExceeded ->
+            XmlStatementSourceGraphFailure.BudgetExceeded(failure.reason)
+        is XmlIncludeGraphResolver.ResolutionFailure.NodeRejected ->
+            failure.error
     }
 
     private fun firstDocumentFailure(
         discovery: XmlMapperDocumentDiscovery,
     ): XmlStatementSourceGraphFailure? {
-        if (containsPropertyPlaceholder(discovery.namespace)) {
+        if (XmlIncludeGraphResolver.containsPropertyPlaceholder(discovery.namespace)) {
             return XmlStatementSourceGraphFailure.UnsupportedIdentifier(
                 sourceFileId = discovery.sourceFileId,
                 kind = XmlDynamicIdentifierKind.MAPPER_NAMESPACE,
@@ -449,7 +439,7 @@ object XmlStatementSourceGraphResolver {
 
         val dynamicDeclaration = buildList {
             discovery.statements.forEach {
-                if (containsPropertyPlaceholder(it.id)) {
+                if (XmlIncludeGraphResolver.containsPropertyPlaceholder(it.id)) {
                     add(
                         DynamicIdentifier(
                             kind = XmlDynamicIdentifierKind.STATEMENT_ID,
@@ -460,7 +450,7 @@ object XmlStatementSourceGraphResolver {
                 }
             }
             discovery.fragments.forEach {
-                if (containsPropertyPlaceholder(it.id)) {
+                if (XmlIncludeGraphResolver.containsPropertyPlaceholder(it.id)) {
                     add(
                         DynamicIdentifier(
                             kind = XmlDynamicIdentifierKind.FRAGMENT_ID,
@@ -541,30 +531,6 @@ object XmlStatementSourceGraphResolver {
         }
     }
 
-    private fun containsPropertyPlaceholder(value: String): Boolean {
-        var index = value.indexOf('$')
-        while (index >= 0) {
-            if (index + 1 < value.length && value[index + 1] == '{') {
-                return true
-            }
-            index = value.indexOf('$', index + 1)
-        }
-        return false
-    }
-
-    private fun frameFor(candidate: FragmentCandidate): FragmentFrame =
-        FragmentFrame(
-            candidate = candidate,
-            includes = candidate.discovery.includes
-                .filter {
-                    it.owner == XmlMapperDeclarationRef.Fragment(
-                        candidate.declaration.id,
-                        candidate.declaration.databaseId,
-                    )
-                }
-                .sortedWith(includeComparator),
-        )
-
     private fun <T> duplicateKey(groups: Map<SourceFileId, List<T>>): SourceFileId? =
         groups.entries
             .filter { it.value.size > 1 }
@@ -605,22 +571,6 @@ object XmlStatementSourceGraphResolver {
             fragmentId = declaration.id,
             databaseId = declaration.databaseId,
         )
-    }
-
-    private data class FragmentFrame(
-        val candidate: FragmentCandidate,
-        val includes: List<XmlMapperIncludeReference>,
-        var nextIncludeIndex: Int = 0,
-    )
-
-    private sealed interface TargetResolution {
-        data class Resolved(val candidate: FragmentCandidate) : TargetResolution
-        data class Failed(val failure: XmlStatementSourceGraphFailure) : TargetResolution
-    }
-
-    private enum class VisitState {
-        VISITING,
-        VISITED,
     }
 
     private val fragmentCandidateComparator =

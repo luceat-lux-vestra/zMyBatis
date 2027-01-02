@@ -13,11 +13,15 @@ import com.algorist.zMyBatis.core.source.XmlStatementId
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.util.Properties
+import org.apache.ibatis.builder.BuilderException
 import org.apache.ibatis.builder.xml.XMLMapperBuilder
 import org.apache.ibatis.mapping.BoundSql
+import org.apache.ibatis.parsing.PropertyParser
 import org.apache.ibatis.session.Configuration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,7 +39,7 @@ class XmlMapperPreparationProjectionParityTest {
         assertFalse(projected.contains("<resultMap"))
         assertFalse(projected.contains("resultMap="))
         assertFalse(projected.contains("resultType="))
-        assertTrue(projected.contains("parameterType=\"map\""))
+        assertTrue(projected.contains(PARAMETER_TYPE_MAP_ATTR))
     }
 
     @Test
@@ -49,7 +53,7 @@ class XmlMapperPreparationProjectionParityTest {
 
         val projected = ready(fixture).documents.single { it.rootStatementDocument }.content
         assertFalse(projected.contains("resultType="))
-        assertTrue(projected.contains("parameterType=\"map\""))
+        assertTrue(projected.contains(PARAMETER_TYPE_MAP_ATTR))
     }
 
     @Test
@@ -253,24 +257,156 @@ class XmlMapperPreparationProjectionParityTest {
     }
 
     @Test
-    fun selectedApplicationParameterTypeRemainsTypedRefusalInP1() {
-        val fixture = inlineFixture(
+    fun invalidIncludePropertiesFailBeforeCallerDiscovery() {
+        val namespace = "example.Malformed"
+        for (declaration in listOf(
+            """<property value="x"/>""",
+            """<property name="v"/>""",
+            """<property name="v" value="first"/><property name="v" value="second"/>""",
+        )) {
+            val xml = mapperDocument(
+                namespace,
+                """
+                    <sql id="leaf">SELECT 1</sql>
+                    <sql id="wrapper"><include refid="leaf">$declaration</include></sql>
+                    <select id="find"><include refid="wrapper"/></select>
+                """.trimIndent(),
+            )
+            assertThrows(BuilderException::class.java) { parseMapper(Configuration(), xml, "invalid.xml") }
+            val fixture = inlineFixture(xml, namespace)
+            val contract = MyBatisInvocationContractFactory.build(fixture.source)
+            assertEquals("mybatis-xml-mapper-parse-failure", contract.blockingProblems.single().code)
+            assertTrue(contract.requirements.isEmpty())
+        }
+    }
+
+    @Test
+    fun includeFormattingDoesNotCopyInheritedProperties() {
+        val namespace = "example.Scopes"
+        val inherited = (1..256).joinToString("") { """<property name="p$it" value="x"/>""" }
+        fun nested(child: String): Fixture {
+            val edges = """<include refid="leaf">$child</include>""".repeat(256)
+            val body = """
+                <sql id="leaf">x</sql>
+                <sql id="many">$edges</sql>
+                <select id="find">SELECT <include refid="many">$inherited</include></select>
+            """.trimIndent()
+            return inlineFixture(mapperDocument(namespace, body), namespace)
+        }
+        ready(nested(""))
+        ready(nested("  \n  "))
+        ready(nested("<!-- shared -->"))
+        val copying = nested("""<property name="p1" value="override"/>""")
+        val result = XmlMapperPreparationProjection.project(copying.source, copying.statementId, null)
+        assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
+        result as XmlMapperPreparationProjection.Result.Failed
+        assertEquals("xml-include-expansion-budget-exceeded", result.failure.code)
+    }
+
+    @Test
+    fun includeLengthMatchesStockEscapingAndDefaultsBeforeAllocation() {
+        val properties = Properties().apply {
+            setProperty("v", "x")
+            setProperty("a}b", "longer")
+            setProperty("empty", "")
+        }
+        val samples = listOf(
+            "\${v}".repeat(32), "\\\${v}", "\${empty}", "\${missing}", "\${a\\}b}",
+            "\${v:fallback}", "\${missing:fallback}", "\${v::other}", "\${v", "a\${v}b",
+        )
+        fun compare() {
+            for (sample in samples) {
+                val expected = PropertyParser.parse(sample, properties)
+                assertEquals(expected, applyIncludeProperties(sample, properties))
+                assertEquals(expected.length.toLong(), expandedIncludeLength(sample, properties))
+            }
+        }
+        compare()
+        properties.setProperty(PropertyParser.KEY_ENABLE_DEFAULT_VALUE, "true")
+        compare()
+        properties.setProperty(PropertyParser.KEY_DEFAULT_VALUE_SEPARATOR, "::")
+        compare()
+    }
+
+    @Test
+    fun expandedIncludeWorkIsBoundedBeforeStockParsing() {
+        val namespace = "example.Shared"
+        fun shared(levels: Int, leaf: String): Fixture {
+            val body = buildString {
+                append("""<sql id="f0">$leaf</sql>""")
+                for (level in 1..levels) {
+                    val edge = """<include refid="f${level - 1}"/>"""
+                    append("""<sql id="f$level">$edge$edge</sql>""")
+                }
+                append("""<select id="find" parameterType="example.Query">SELECT <include refid="f$levels"/></select>""")
+            }
+            return inlineFixture(mapperDocument(namespace, body), namespace)
+        }
+        assertEquals("example.Query", ready(shared(3, "x")).normalizedDtoParameterType)
+        val substituted = inlineFixture(
+            mapperDocument(
+                namespace,
+                """
+                    <sql id="leaf">${("${'$'}{v}").repeat(512)}</sql>
+                    <select id="find"><include refid="leaf"><property name="v" value="${"x".repeat(8192)}"/></include></select>
+                """.trimIndent(),
+            ),
+            namespace,
+        )
+        for (fixture in listOf(shared(16, "x"), shared(7, "x".repeat(32768)), substituted)) {
+            val result = XmlMapperPreparationProjection.project(fixture.source, fixture.statementId, null)
+            assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
+            result as XmlMapperPreparationProjection.Result.Failed
+            assertEquals("xml-include-expansion-budget-exceeded", result.failure.code)
+        }
+    }
+
+    @Test
+    fun selectedDtoParameterTypeNormalizesToMapWhileReflectiveParameterTypeRemainsRefused() {
+        val dtoFixture = inlineFixture(
             mapperDocument(
                 "example.Mapper",
                 """<select id="find" parameterType="example.Payload">SELECT #{value}</select>""",
             ),
         )
-        val result = XmlMapperPreparationProjection.project(
-            fixture.source,
-            fixture.statementId,
-            null,
-        )
-        assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
-        result as XmlMapperPreparationProjection.Result.Failed
-        assertEquals(
-            "xml-preparation-runtime-class-loading-unsupported",
-            result.failure.code,
-        )
+        val projected = ready(dtoFixture, null)
+        val dtoType = "example.Payload"
+        assertEquals(dtoType, projected.normalizedDtoParameterType)
+        val rootContent = projected.documents.single { it.rootStatementDocument }.content
+        assertTrue(rootContent.contains(PARAMETER_TYPE_MAP_ATTR))
+        assertFalse(rootContent.contains(dtoType))
+
+        listOf(
+            " example.Payload ",
+            "example.Payload ",
+            " ResultSet",
+            "ResultSet",
+            "rEsUlTsEt",
+            "java.sql.ResultSet",
+            "java.lang.Runtime",
+            "java.lang.ProcessBuilder.Redirect",
+            "org.w3c.dom.Document",
+            "org.xml.sax.XMLReader",
+            "org.ietf.jgss.GSSName",
+        ).forEach { jdkType ->
+            val reflectiveFixture = inlineFixture(
+                mapperDocument(
+                    "example.Mapper",
+                    """<select id="find" parameterType="$jdkType">SELECT #{value}</select>""",
+                ),
+            )
+            val result = XmlMapperPreparationProjection.project(
+                reflectiveFixture.source,
+                reflectiveFixture.statementId,
+                null,
+            )
+            assertTrue("Expected $jdkType to be refused, got $result", result is XmlMapperPreparationProjection.Result.Failed)
+            result as XmlMapperPreparationProjection.Result.Failed
+            assertEquals(
+                "xml-preparation-runtime-class-loading-unsupported",
+                result.failure.code,
+            )
+        }
     }
 
     @Test
@@ -291,6 +427,57 @@ class XmlMapperPreparationProjectionParityTest {
         assertTrue(result is XmlMapperPreparationProjection.Result.Failed)
         result as XmlMapperPreparationProjection.Result.Failed
         assertEquals("xml-preparation-external-entity-unsupported", result.failure.code)
+    }
+
+    @Test
+    fun nestedUnqualifiedIncludeResolvesInRootStatementNamespace() {
+        val rootNs = "nested.Root"
+        val commonNs = "nested.Common"
+        val rootFile = SourceFileId("a.xml")
+        val commonFile = SourceFileId("b.xml")
+        val commonXml = mapperDocument(
+            commonNs,
+            """
+                <sql id="inner">2</sql>
+                <sql id="outer"><include refid="inner"/></sql>
+            """.trimIndent(),
+        )
+        val rootXml = mapperDocument(
+            rootNs,
+            """
+                <sql id="inner">1</sql>
+                <select id="find">
+                    SELECT <include refid="$commonNs.outer"/>
+                </select>
+            """.trimIndent(),
+        )
+        val rootSnapshot = SourceSnapshot(rootFile, SourceRevision("r-a"), rootXml)
+        val commonSnapshot = SourceSnapshot(commonFile, SourceRevision("r-b"), commonXml)
+        val stmtId = XmlStatementId(rootFile, rootNs, "find")
+        val graph = StatementSourceGraph(
+            CapturedStatement(stmtId, StatementKind.SELECT, SourceRange(0, rootXml.length)),
+            listOf(rootSnapshot, commonSnapshot),
+            emptyList(),
+        )
+        val fixture = Fixture(stmtId, listOf(commonSnapshot, rootSnapshot), XmlMapperPreparationSource(graph))
+        assertProjectionParity(fixture, mapOf<String, Any?>())
+
+        val rootWithoutInner = mapperDocument(
+            rootNs,
+            """
+                <select id="find">
+                    SELECT <include refid="$commonNs.outer"/>
+                </select>
+            """.trimIndent(),
+        )
+        val missingSnap = SourceSnapshot(rootFile, SourceRevision("r-a2"), rootWithoutInner)
+        val missingGraph = StatementSourceGraph(
+            CapturedStatement(stmtId, StatementKind.SELECT, SourceRange(0, rootWithoutInner.length)),
+            listOf(missingSnap, commonSnapshot),
+            emptyList(),
+        )
+        val missing = XmlMapperPreparationProjection.project(XmlMapperPreparationSource(missingGraph), stmtId, null)
+        assertTrue(missing is XmlMapperPreparationProjection.Result.Failed)
     }
 
     private fun assertProjectionParity(
@@ -385,6 +572,16 @@ class XmlMapperPreparationProjectionParityTest {
         }
     }
 
+    @Test
+    fun longDottedParameterTypeFailsClosedWithoutRegexStackOverflow() {
+        val longIdentifier = "a.".repeat(2500) + "Dto"
+        assertFalse(XmlMapperPreparationProjection.isNormalizableDtoParameterType(longIdentifier))
+        assertTrue(XmlMapperPreparationProjection.isNormalizableDtoParameterType("com.acme.Order\$Item"))
+        assertFalse(XmlMapperPreparationProjection.isNormalizableDtoParameterType("com..acme.Order"))
+        assertFalse(XmlMapperPreparationProjection.isNormalizableDtoParameterType("com.acme."))
+        assertFalse(XmlMapperPreparationProjection.isNormalizableDtoParameterType("a\$b.Order"))
+    }
+
     private fun resourceFixture(
         rootResource: String,
         namespace: String,
@@ -464,4 +661,8 @@ class XmlMapperPreparationProjectionParityTest {
         val mappingValue: Boolean,
         val additionalParameter: Boolean,
     )
+
+    private companion object {
+        private const val PARAMETER_TYPE_MAP_ATTR = "parameterType=\"map\""
+    }
 }

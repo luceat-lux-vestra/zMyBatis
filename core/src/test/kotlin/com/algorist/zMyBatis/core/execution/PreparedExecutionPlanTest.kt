@@ -55,6 +55,8 @@ class PreparedExecutionPlanTest {
     @Test
     fun fingerprintIsDeterministicAndSensitiveToExecutableAuthority() {
         val baseline = plan()
+        assertEquals(baseline, plan())
+        assertEquals(baseline.hashCode(), plan().hashCode())
         assertEquals(baseline.fingerprint, plan().fingerprint)
 
         val variants = listOf(
@@ -63,6 +65,8 @@ class PreparedExecutionPlanTest {
             plan(dataSourceId = "datasource-b"),
             plan(schema = "audit"),
             plan(databaseId = "VendorB"),
+            plan(sqlDialect = SqlDialect.MYSQL),
+            plan(bindMarkerOffsets = listOf(7, 10)),
             plan(statementKind = StatementKind.UPDATE),
             plan(engineVersion = "3.6.1"),
             plan(firstBindingProperty = "renamed"),
@@ -75,8 +79,18 @@ class PreparedExecutionPlanTest {
         )
 
         variants.forEach { variant ->
+            assertNotEquals(baseline, variant)
             assertNotEquals(baseline.fingerprint, variant.fingerprint)
         }
+    }
+
+    @Test
+    fun zeroSignIsPartOfNumericInputIdentity() {
+        fun fingerprint(value: InputValue) = plan(firstBindingValueOverride = value).fingerprint
+        val integer = InputValue.IntegerValue(java.math.BigInteger.ZERO)
+        val decimal = InputValue.DecimalValue(java.math.BigDecimal.ZERO)
+        assertNotEquals(fingerprint(integer), fingerprint(integer.copy(negativeZero = true)))
+        assertNotEquals(fingerprint(decimal), fingerprint(decimal.copy(negativeZero = true)))
     }
 
     @Test
@@ -151,6 +165,8 @@ class PreparedExecutionPlanTest {
         dataSourceId: String = "datasource-a",
         schema: String = "public",
         databaseId: String = "PostgreSQL",
+        sqlDialect: SqlDialect = SqlDialect.fromConventionalDatabaseId(MyBatisDatabaseId(databaseId)),
+        bindMarkerOffsets: List<Int>? = null,
         statementKind: StatementKind = StatementKind.SELECT,
         engineVersion: String = "3.6.0",
         firstBindingProperty: String = "id",
@@ -169,6 +185,7 @@ class PreparedExecutionPlanTest {
                     sql = sql,
                     sourceRevision = sourceRevision,
                     databaseId = databaseId,
+                    bindMarkerOffsets = bindMarkerOffsets,
                     statementKind = statementKind,
                     engineVersion = engineVersion,
                     firstBindingProperty = firstBindingProperty,
@@ -181,7 +198,7 @@ class PreparedExecutionPlanTest {
                     rawOrigin = rawOrigin,
                     rawExpression = rawExpression,
                 ),
-                target = target(dataSourceId, schema, databaseId),
+                target = target(dataSourceId, schema, databaseId, sqlDialect),
             ),
         )
 
@@ -189,6 +206,7 @@ class PreparedExecutionPlanTest {
         sql: String = "select ?, ?",
         sourceRevision: String = "revision-1",
         databaseId: String = "PostgreSQL",
+        bindMarkerOffsets: List<Int>? = null,
         statementKind: StatementKind = StatementKind.SELECT,
         engineVersion: String = "3.6.0",
         firstBindingProperty: String = "id",
@@ -280,6 +298,7 @@ class PreparedExecutionPlanTest {
             orderedBindings = orderedBindings,
             rawInterpolations = listOf(rawInterpolation(rawOrigin, sourceEvidence, rawExpression)),
             preparationMetadata = metadata(engineVersion, databaseId),
+            bindMarkerOffsets = bindMarkerOffsets,
         )
     }
 
@@ -357,6 +376,7 @@ class PreparedExecutionPlanTest {
         dataSourceId: String = "datasource-a",
         schema: String = "public",
         databaseId: String = "PostgreSQL",
+        sqlDialect: SqlDialect = SqlDialect.fromConventionalDatabaseId(MyBatisDatabaseId(databaseId)),
     ): ResolvedExecutionTarget =
         ResolvedExecutionTarget(
             descriptor = ExecutionTargetDescriptor(
@@ -367,6 +387,7 @@ class PreparedExecutionPlanTest {
                 dataSourceDisplayName = "presentation-only",
             ),
             effectiveDatabaseId = MyBatisDatabaseId(databaseId),
+            sqlDialect = sqlDialect,
         )
 
     private fun ready(result: PreparedExecutionPlanResult): PreparedExecutionPlan =
