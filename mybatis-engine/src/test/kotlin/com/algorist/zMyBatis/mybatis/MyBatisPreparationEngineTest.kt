@@ -189,17 +189,19 @@ class MyBatisPreparationEngineTest {
     }
 
     @Test
-    fun uuidWithoutRegisteredHandlerFailsClosedUnderMyBatis360() {
+    fun uuidBindingResolvesObjectTypeHandlerAndPreservesUuidValue() {
         val uuid = UUID.fromString("123e4567-e89b-12d3-a456-426614174000")
         val result = MyBatisPreparationEngine.prepare(
             request("select #{uuid}", listOf(Parameter("java.util.UUID", "uuid", InputValue.UuidValue(uuid)))),
         )
 
-        assertTrue(result is PreparationResult.Failed)
-        val failure = (result as PreparationResult.Failed).failure
-        assertEquals(PreparationFailureKind.UNSUPPORTED_TYPE_HANDLER, failure.kind)
-        assertEquals("mybatis-custom-type-handler-unsupported", failure.code)
-        assertEquals("uuid", failure.bindingProperty)
+        assertTrue(result is PreparationResult.Success)
+        val execution = (result as PreparationResult.Success).execution
+        val binding = execution.orderedBindings.single()
+        assertEquals(InputValue.UuidValue(uuid), binding.value)
+        assertEquals("java.util.UUID", binding.metadata.mappingJavaTypeIdentity)
+        assertEquals("org.apache.ibatis.type.ObjectTypeHandler", binding.metadata.typeHandlerIdentity)
+        assertEquals(listOf(7), execution.bindMarkerOffsets)
     }
 
     @Test
@@ -360,6 +362,23 @@ class MyBatisPreparationEngineTest {
     }
 
     @Test
+    fun jvmByteArrayDescriptorKeepsExplicitNullJdbcTypes() {
+        val descriptor = ByteArray::class.java.name
+        for (jdbc in listOf("BLOB", "VARBINARY")) {
+            val prepared = MyBatisPreparationEngine.prepare(
+                request(
+                    "<script>select #{payload,javaType=$descriptor,jdbcType=$jdbc}</script>",
+                    listOf(Parameter(descriptor, "payload", InputValue.NullValue)),
+                ),
+            ) as PreparationResult.Success
+            val binding = prepared.execution.orderedBindings.single()
+            assertEquals(InputValue.NullValue, binding.value)
+            assertEquals(jdbc, binding.metadata.effectiveJdbcTypeIdentity)
+            assertEquals(descriptor, binding.metadata.mappingJavaTypeIdentity)
+        }
+    }
+
+    @Test
     fun primitiveByteArrayRetainsRuntimeArrayTypeAndStockHandlerAcrossIsolation() {
         val bytes = InputValue.ArrayValue(
             listOf(
@@ -369,19 +388,21 @@ class MyBatisPreparationEngineTest {
             ),
         )
 
-        val result = MyBatisPreparationEngine.prepare(
-            request(
-                "select #{payload,jdbcType=VARBINARY}",
-                listOf(Parameter("byte[]", "payload", bytes)),
-            ),
-        )
+        for (type in listOf("byte[]", ByteArray::class.java.name)) {
+            val result = MyBatisPreparationEngine.prepare(
+                request(
+                    "select #{payload,jdbcType=VARBINARY}",
+                    listOf(Parameter(type, "payload", bytes)),
+                ),
+            )
 
-        assertTrue(result is PreparationResult.Success)
-        val binding = (result as PreparationResult.Success).execution.orderedBindings.single()
-        assertEquals(bytes, binding.value)
-        assertEquals("[B", binding.metadata.mappingJavaTypeIdentity)
-        assertEquals("VARBINARY", binding.metadata.jdbcTypeIdentity)
-        assertEquals("org.apache.ibatis.type.ByteArrayTypeHandler", binding.metadata.typeHandlerIdentity)
+            assertTrue(result is PreparationResult.Success)
+            val binding = (result as PreparationResult.Success).execution.orderedBindings.single()
+            assertEquals(bytes, binding.value)
+            assertEquals("[B", binding.metadata.mappingJavaTypeIdentity)
+            assertEquals("VARBINARY", binding.metadata.jdbcTypeIdentity)
+            assertEquals("org.apache.ibatis.type.ByteArrayTypeHandler", binding.metadata.typeHandlerIdentity)
+        }
     }
 
     @Test

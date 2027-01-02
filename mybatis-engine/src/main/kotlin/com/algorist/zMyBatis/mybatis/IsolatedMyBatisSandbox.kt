@@ -38,6 +38,10 @@ internal object IsolatedMyBatisSandbox {
     private const val ROOT_RESOURCE_MISMATCH = "xml-preparation-root-resource-mismatch"
     private const val STATEMENT_KIND_MISMATCH = "xml-preparation-statement-kind-mismatch"
     private const val EMPTY_SQL = "mybatis-prepared-sql-empty"
+    private const val DTO_RAW_INTERPOLATION_UNSUPPORTED = "mybatis-dto-raw-interpolation-unsupported"
+    private const val DTO_FOREACH_ITERATION_UNSUPPORTED = "mybatis-dto-foreach-iteration-unsupported"
+    private const val DTO_EQUALITY_UNSUPPORTED = "mybatis-dto-equality-unsupported"
+    private const val ENUM_TO_STRING_UNSUPPORTED = "mybatis-enum-raw-to-string-unsupported"
 
     private const val KIND_NONE = "NONE"
     private const val KIND_SINGLE = "SINGLE"
@@ -179,41 +183,47 @@ internal object IsolatedMyBatisSandbox {
         val type = value.javaClass
         if (!jdkOwned(type)) return false
         return when (value) {
-            is Map<*, *> -> {
-                if (!visited.add(value)) return false
-                try {
-                    value.entries.all { (key, item) ->
-                        safeInboundValue(key, visited) && safeInboundValue(item, visited)
-                    }
-                } finally {
-                    visited.remove(value)
+            is Map.Entry<*, *> -> withVisited(value, visited) {
+                safeInboundValue(value.key, visited) && safeInboundValue(value.value, visited)
+            }
+
+            is Map<*, *> -> withVisited(value, visited) {
+                value.entries.all { (key, item) ->
+                    safeInboundValue(key, visited) && safeInboundValue(item, visited)
                 }
             }
 
-            is Collection<*> -> {
-                if (!visited.add(value)) return false
-                try {
-                    value.all { safeInboundValue(it, visited) }
-                } finally {
-                    visited.remove(value)
-                }
+            is Collection<*> -> withVisited(value, visited) {
+                value.all { safeInboundValue(it, visited) }
             }
 
             else -> {
                 if (type.isArray) {
-                    if (!visited.add(value)) return false
-                    try {
+                    withVisited(value, visited) {
                         (0 until ReflectArray.getLength(value)).all { index ->
                             safeInboundValue(ReflectArray.get(value, index), visited)
                         }
-                    } finally {
-                        visited.remove(value)
                     }
                 } else {
                     true
                 }
             }
         }
+    }
+
+    private inline fun withVisited(
+        value: Any,
+        visited: MutableSet<Any>,
+        block: () -> Boolean,
+    ): Boolean {
+        if (!visited.add(value)) return false
+        val accepted: Boolean
+        try {
+            accepted = block()
+        } finally {
+            visited.remove(value)
+        }
+        return accepted
     }
 
     internal fun jdkOwned(type: Class<*>): Boolean = when {
@@ -292,62 +302,110 @@ internal object IsolatedMyBatisSandbox {
         decodeAgentResponse(raw)
     }
 
-    private fun decodeAgentResponse(raw: Map<String, Any?>): Result {
-        return when (raw["status"] as? String) {
-            "READY" -> {
-                val sql = raw["sql"] as? String
-                    ?: return Result.Failed(invariantFailure("mybatis-bound-sql-text-unavailable"))
-                val languageDriverIdentity = raw["languageDriverIdentity"] as? String
-                    ?: return Result.Failed(invariantFailure("mybatis-language-driver-unavailable"))
-                @Suppress("UNCHECKED_CAST")
-                val rawMappings = raw["mappings"] as? List<Map<String, Any?>>
-                    ?: return Result.Failed(invariantFailure("mybatis-parameter-mappings-unavailable"))
-                val snapshots = rawMappings.map(::decodeMappingSnapshot)
-                Result.Ready(
-                    MyBatisBoundSqlSnapshot(
-                        sql = sql,
-                        mappings = snapshots,
-                        languageDriverIdentity = languageDriverIdentity,
-                    ),
-                )
-            }
+    private const val OBSERVED_RAW_ORIGINS_INVALID = "mybatis-observed-raw-origins-invalid"
 
-            "FAILED" -> {
-                val stage = raw["failureStage"] as? String
-                val diagnostic = raw["diagnosticType"] as? String
-                Result.Failed(
-                    when (stage) {
-                        "ROOT_STATEMENT_MISSING" -> PreparationFailure(
-                            PreparationFailureKind.MYBATIS_PARSE,
-                            ROOT_STATEMENT_MISSING,
-                            diagnosticType = diagnostic,
-                        )
+    private val FAILED_STAGE_MAPPING: Map<String, Pair<PreparationFailureKind, String>> = mapOf(
+        "ROOT_STATEMENT_MISSING" to (PreparationFailureKind.MYBATIS_PARSE to ROOT_STATEMENT_MISSING),
+        "ROOT_RESOURCE_MISMATCH" to (PreparationFailureKind.PREPARATION_INVARIANT to ROOT_RESOURCE_MISMATCH),
+        "STATEMENT_KIND_MISMATCH" to (PreparationFailureKind.PREPARATION_INVARIANT to STATEMENT_KIND_MISMATCH),
+        "EMPTY_SQL" to (PreparationFailureKind.PREPARATION_INVARIANT to EMPTY_SQL),
+        "RAW_ORIGIN_BUDGET_EXCEEDED" to
+            (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-raw-origin-budget-exceeded"),
+        "TRIM_OVERRIDE_UNSUPPORTED" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-trim-override-unsupported"),
+        "DTO_PROPERTY_UNPROVEN" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-dto-property-type-unproven"),
+        "DTO_RAW_INTERPOLATION_UNSUPPORTED" to
+            (PreparationFailureKind.UNSUPPORTED_SEMANTIC to DTO_RAW_INTERPOLATION_UNSUPPORTED),
+        "DTO_FOREACH_ITERATION_UNSUPPORTED" to
+            (PreparationFailureKind.UNSUPPORTED_SEMANTIC to DTO_FOREACH_ITERATION_UNSUPPORTED),
+        "DTO_ENUMERATION_UNSUPPORTED" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to "mybatis-dto-enumeration-unsupported"),
+        "DTO_EQUALITY_UNSUPPORTED" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to DTO_EQUALITY_UNSUPPORTED),
+        "ENUM_TO_STRING_UNSUPPORTED" to (PreparationFailureKind.UNSUPPORTED_SEMANTIC to ENUM_TO_STRING_UNSUPPORTED),
+    )
 
-                        "ROOT_RESOURCE_MISMATCH" -> PreparationFailure(
-                            PreparationFailureKind.PREPARATION_INVARIANT,
-                            ROOT_RESOURCE_MISMATCH,
-                            diagnosticType = diagnostic,
-                        )
+    private fun decodeAgentResponse(raw: Map<String, Any?>): Result = when (raw["status"] as? String) {
+        "READY" -> decodeReadyAgentResponse(raw)
+        "FAILED" -> decodeFailedAgentResponse(raw)
+        else -> Result.Failed(invariantFailure("mybatis-sandbox-agent-unknown-status"))
+    }
 
-                        "STATEMENT_KIND_MISMATCH" -> PreparationFailure(
-                            PreparationFailureKind.PREPARATION_INVARIANT,
-                            STATEMENT_KIND_MISMATCH,
-                            diagnosticType = diagnostic,
-                        )
-
-                        "EMPTY_SQL" -> PreparationFailure(
-                            PreparationFailureKind.PREPARATION_INVARIANT,
-                            EMPTY_SQL,
-                            diagnosticType = diagnostic,
-                        )
-
-                        else -> invariantFailure(diagnostic ?: "mybatis-sandbox-agent-failed")
-                    },
-                )
-            }
-
-            else -> Result.Failed(invariantFailure("mybatis-sandbox-agent-unknown-status"))
+    private fun decodeReadyAgentResponse(raw: Map<String, Any?>): Result {
+        val sql = raw["sql"] as? String
+            ?: return Result.Failed(invariantFailure("mybatis-bound-sql-text-unavailable"))
+        val languageDriverIdentity = raw["languageDriverIdentity"] as? String
+            ?: return Result.Failed(invariantFailure("mybatis-language-driver-unavailable"))
+        @Suppress("UNCHECKED_CAST")
+        val rawMappings = raw["mappings"] as? List<Map<String, Any?>>
+            ?: return Result.Failed(invariantFailure("mybatis-parameter-mappings-unavailable"))
+        val rawOffsets = raw["bindMarkerOffsets"] as? IntArray
+            ?: return Result.Failed(invariantFailure("mybatis-bind-marker-offsets-unavailable"))
+        if (rawOffsets.size != rawMappings.size) {
+            return Result.Failed(invariantFailure("mybatis-bind-marker-offsets-count-mismatch"))
         }
+        val rawObserved = raw["observedRawExpressions"] as? List<*>
+            ?: return Result.Failed(invariantFailure("mybatis-observed-raw-expressions-unavailable"))
+        val observedRawExpressions = decodeStringList(rawObserved)
+            ?: return Result.Failed(invariantFailure("mybatis-observed-raw-expressions-invalid"))
+        val rawOrigins = raw["observedRawOrigins"] as? List<*>
+            ?: return Result.Failed(invariantFailure("mybatis-observed-raw-origins-unavailable"))
+        if (rawOrigins.size != observedRawExpressions.size) {
+            return Result.Failed(invariantFailure("mybatis-observed-raw-origins-count-mismatch"))
+        }
+        val observedRawOrigins = decodeObservedRawOriginPairs(rawOrigins)
+            ?: return Result.Failed(invariantFailure(OBSERVED_RAW_ORIGINS_INVALID))
+        return Result.Ready(
+            MyBatisBoundSqlSnapshot(
+                sql = sql,
+                mappings = rawMappings.map(::decodeMappingSnapshot),
+                languageDriverIdentity = languageDriverIdentity,
+                bindMarkerOffsets = rawOffsets.toList(),
+                observedRawExpressions = observedRawExpressions,
+                observedRawOrigins = observedRawOrigins,
+            ),
+        )
+    }
+
+    private fun decodeStringList(rawList: List<*>): List<String>? {
+        val result = ArrayList<String>(rawList.size)
+        for (item in rawList) {
+            if (item !is String) return null
+            result += item
+        }
+        return result
+    }
+
+    private fun decodeObservedRawOriginPairs(rawOrigins: List<*>): List<List<Pair<String, String>>>? {
+        val observedRawOrigins = ArrayList<List<Pair<String, String>>>(rawOrigins.size)
+        for (entry in rawOrigins) {
+            val flat = entry as? List<*> ?: return null
+            val pairs = decodeOriginFlatPairs(flat) ?: return null
+            observedRawOrigins += pairs
+        }
+        return observedRawOrigins
+    }
+
+    private fun decodeOriginFlatPairs(flat: List<*>): List<Pair<String, String>>? {
+        if (flat.size % 2 != 0) return null
+        val pairs = ArrayList<Pair<String, String>>(flat.size / 2)
+        var idx = 0
+        while (idx < flat.size) {
+            val name = flat[idx] as? String ?: return null
+            val expr = flat[idx + 1] as? String ?: return null
+            pairs += name to expr
+            idx += 2
+        }
+        return pairs
+    }
+
+    private fun decodeFailedAgentResponse(raw: Map<String, Any?>): Result {
+        val stage = raw["failureStage"] as? String
+        val diagnostic = raw["diagnosticType"] as? String
+        val mapped = stage?.let(FAILED_STAGE_MAPPING::get)
+        val failure = if (mapped != null) {
+            PreparationFailure(mapped.first, mapped.second, diagnosticType = diagnostic)
+        } else {
+            invariantFailure(diagnostic ?: "mybatis-sandbox-agent-failed")
+        }
+        return Result.Failed(failure)
     }
 
     private fun decodeMappingSnapshot(entry: Map<String, Any?>): MyBatisParameterMappingSnapshot {
@@ -381,6 +439,7 @@ internal object IsolatedMyBatisSandbox {
             typeHandlerIdentity = entry["typeHandlerIdentity"] as? String,
             parameterMode = entry["parameterMode"] as? String,
             numericScale = entry["numericScale"] as? Int,
+            constantNullBinding = entry["constantNullBinding"] == true,
             capturedValue = entry["capturedValue"] as? Boolean ?: false,
         )
     }
@@ -498,6 +557,9 @@ internal object IsolatedMyBatisSandbox {
         val diagnostic = diagnosticType(chain, failure)
         val hasStackOverflow = chain.any { it is StackOverflowError }
         val hasOgnl = chain.any { it.javaClass.name.contains(".ognl.") }
+        val hasOgnlEvalFrame = chain.any { ex ->
+            ex.stackTrace.any { frame -> frame.className.startsWith("org.apache.ibatis.ognl.") }
+        }
         val securityExceptions = chain.filterIsInstance<SecurityException>()
         val isOgnlSandboxDenial = securityExceptions.any { ex ->
             hasOgnl ||
@@ -536,6 +598,12 @@ internal object IsolatedMyBatisSandbox {
             chain.any(::isBindingFailure) -> PreparationFailure(
                 PreparationFailureKind.BINDING_RESOLUTION,
                 BINDING_FAILURE,
+                diagnosticType = diagnostic,
+            )
+
+            hasOgnlEvalFrame -> PreparationFailure(
+                PreparationFailureKind.OGNL,
+                OGNL_FAILURE,
                 diagnosticType = diagnostic,
             )
 

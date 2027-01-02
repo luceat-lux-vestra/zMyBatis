@@ -16,7 +16,7 @@ class DatabaseToolsConsoleAdapterBoundaryTest {
         )
 
         assertTrue(delivery.contains("consoleAdapter.acquireAndDeliverConsole("))
-        assertTrue(delivery.contains("NativeExecutionPlanMaterializer.materialize(plan)"))
+        assertTrue(delivery.contains("NativeExecutionPlanMaterializer.materialize(plan, lexicalValidator)"))
         assertTrue(delivery.contains("nativeBackend.execute("))
         assertFalse(action.contains("JdbcConsole.newConsole"))
         assertFalse(action.contains(".switchSchema("))

@@ -7,7 +7,6 @@ import com.algorist.zMyBatis.core.preparation.PreparationMetadata
 import com.algorist.zMyBatis.core.preparation.PreparationResult
 import com.algorist.zMyBatis.core.preparation.PreparationSource
 import com.algorist.zMyBatis.core.preparation.PreparedExecution
-import com.algorist.zMyBatis.core.preparation.PreparedRawInterpolation
 
 object MyBatisPreparationEngine {
     private const val ENGINE_ID = "org.mybatis:mybatis"
@@ -36,10 +35,12 @@ object MyBatisPreparationEngine {
         StaticRawSubstitutionAdmission.failureOrNull(script, request)?.let {
             return PreparationResult.Failed(it)
         }
+        val enumContext = DynamicOgnlSafetyAdmission.EnumRelationalContext.fromRequest(request)
         if (containsDynamicScript(script)) {
             DynamicOgnlSafetyAdmission.failureForScript(
                 script,
                 databaseIdAvailable = request.effectiveDatabaseId != null,
+                enumContext = enumContext,
             )?.let {
                 return PreparationResult.Failed(it)
             }
@@ -48,6 +49,7 @@ object MyBatisPreparationEngine {
             DynamicOgnlSafetyAdmission.failureForExpressions(
                 rawExpressions,
                 databaseIdAvailable = request.effectiveDatabaseId != null,
+                enumContext = enumContext,
             )?.let {
                 return PreparationResult.Failed(it)
             }
@@ -55,7 +57,9 @@ object MyBatisPreparationEngine {
 
         val foreachLocals = DynamicForeachProvenanceScanner.forScript(script)
 
-        val payload = when (val result = MyBatisInvocationParameterObjectFactory.create(request)) {
+        val payload = when (
+            val result = MyBatisInvocationParameterObjectFactory.create(request, tagDtoObjects = true)
+        ) {
             is MyBatisInvocationParameterObjectFactory.Result.Success -> result.payload
             is MyBatisInvocationParameterObjectFactory.Result.Failed ->
                 return PreparationResult.Failed(result.failure)
@@ -91,15 +95,19 @@ object MyBatisPreparationEngine {
                 return PreparationResult.Failed(captured.failure)
         }
 
-        val rawInterpolations = mutableListOf<PreparedRawInterpolation>()
-        for ((id, _, _, _, provenance) in request.parameterContract.requirements.filter { it.usesRawInterpolation }) {
-            val provided = request.inputEnvironment.value(id)
-                ?: return failed(PreparationFailureKind.PREPARATION_INVARIANT, RAW_INPUT_MISSING)
-            rawInterpolations += PreparedRawInterpolation(
-                requirementId = id,
-                provenance = provenance,
-                origin = provided.origin,
+        val rawInterpolations = when (
+            val recorded = RuntimeRawInterpolationRecorder.record(
+                observedRawExpressions = boundSql.observedRawExpressions,
+                observedRawOrigins = boundSql.observedRawOrigins,
+                request = request,
+                payload = payload,
+                missingRawInputCode = RAW_INPUT_MISSING,
+                unapprovedRawCode = RAW_INPUT_MISSING,
             )
+        ) {
+            is RuntimeRawInterpolationRecorder.Result.Ready -> recorded.rawInterpolations
+            is RuntimeRawInterpolationRecorder.Result.Failed ->
+                return PreparationResult.Failed(recorded.failure)
         }
 
         return try {
@@ -117,6 +125,7 @@ object MyBatisPreparationEngine {
                         languageDriverIdentity = boundSql.languageDriverIdentity,
                         databaseId = request.effectiveDatabaseId?.value,
                     ),
+                    bindMarkerOffsets = boundSql.bindMarkerOffsets,
                 ),
             )
         } catch (failure: IllegalArgumentException) {
