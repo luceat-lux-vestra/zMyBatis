@@ -231,8 +231,10 @@ MySQL tests cover default, enabled, disabled and unknown fractional-second setti
 including URL overrides, unavailable metadata and a change between approval and dispatch.
 They also check whole seconds, exact microseconds and excess precision.
 SQL Server tests distinguish explicit national string nulls from nulls whose type depends on driver settings.
-Non-null SQL Server strings require the national string setter. Tests cover ordinary strings,
-characters, misleading JDBC hints and a DTO field mapped with the stock NStringTypeHandler.
+Non-null SQL Server strings accept the national string setter (`NStringTypeHandler`) and also
+accept `StringTypeHandler` when `sendStringParametersAsUnicode` is verified `true` (default or
+explicit across URL and properties). Tests cover ordinary strings, characters, misleading JDBC
+hints, verified/unverified driver modes, and a DTO field mapped with the stock `NStringTypeHandler`.
 Oracle and MySQL tests reject UUID objects and retain explicitly supplied UUID text.
 MySQL Float tests cover client and server preparation agreement and refusal for both signs
 of 0.1f. SQL Server tests check the widened Float expression, the SQL emitted for a

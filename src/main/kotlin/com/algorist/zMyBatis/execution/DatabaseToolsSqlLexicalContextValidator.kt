@@ -441,7 +441,7 @@ internal class DatabaseToolsSqlLexicalContextValidator(
     ): Boolean = when {
         tokenType == SqlTokens.MYSQL_PRAGMA_BEGIN || tokenType == SqlTokens.MYSQL_PRAGMA_END -> true
         tokenType in SqlTokens.BLOCK_COMMENT_TOKENS -> isMySqlConditionalComment(sql, start, end)
-        tokenType == SqlTokens.SQL_STRING_TOKEN || tokenType == SqlTokens.SQL_IDENT_DELIMITED ->
+        tokenType in SqlTokens.STRING_TOKENS || tokenType == SqlTokens.SQL_IDENT_DELIMITED ->
             hasAmbiguousMySqlBackslashQuote(sql, start, end)
         else -> false
     }
@@ -474,11 +474,14 @@ internal class DatabaseToolsSqlLexicalContextValidator(
      * the literal terminates between modes. Fail closed on such tokens.
      */
     private fun hasAmbiguousMySqlBackslashQuote(sql: String, start: Int, end: Int): Boolean {
-        if (end - start < 2) return false
-        val quote = sql[start]
-        if (quote != '\'' && quote != '"') return false
+        var quoteIndex = start
+        while (quoteIndex < end && sql[quoteIndex] != '\'' && sql[quoteIndex] != '"') {
+            quoteIndex++
+        }
+        if (quoteIndex >= end - 1) return false
+        val quote = sql[quoteIndex]
         var trailingBackslashes = 0
-        for (i in (start + 1) until end) {
+        for (i in (quoteIndex + 1) until end) {
             val c = sql[i]
             if (c == '\\') {
                 trailingBackslashes++

@@ -650,6 +650,16 @@ class PreparedPlanSqlMaterializerTest {
         val plan = plan("SELECT ?, ?, ?, ?, ?", bindings, DB_SQLITE, SqlDialect.SQLITE)
         val sql = ready(NativeExecutionPlanMaterializer.materialize(plan, acceptAllValidator)).executionSql
         assertEquals("SELECT '1', (1 + 0), 0.10000000149011612, (-0.10000000149011612), 0.1", sql)
+        val subnormal = binding(0, InputValue.DecimalValue(BigDecimal("3.535538190071374E-297")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, subnormal),
+        )
+        val unitDouble = binding(0, InputValue.DecimalValue(BigDecimal("1.0")), JAVA_DOUBLE, null, HANDLER_DOUBLE)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("1.0"),
+            SqlDialectLiteralRenderer.render(SqlDialect.SQLITE, unitDouble),
+        )
     }
 
     @Test
@@ -693,6 +703,21 @@ class PreparedPlanSqlMaterializerTest {
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.Ready("1"),
             SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, one, mysqlBareInteger = true),
+        )
+        val bigFive = binding(0, InputValue.IntegerValue(BigInteger.valueOf(5)), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.Ready("5"),
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, bigFive, mysqlBareInteger = true),
+        )
+        val negBig = binding(0, InputValue.IntegerValue(BigInteger.valueOf(-1)), JAVA_BIG_INTEGER, null, HANDLER_BIG_INTEGER)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, negBig, mysqlBareInteger = true),
+        )
+        val fractional = binding(0, InputValue.DecimalValue(BigDecimal("1.5")), JAVA_BIG_DECIMAL, null, HANDLER_BIG_DECIMAL)
+        assertEquals(
+            SqlDialectLiteralRenderer.RenderResult.ValueUnsupported,
+            SqlDialectLiteralRenderer.render(SqlDialect.MYSQL, fractional, mysqlBareInteger = true),
         )
         assertEquals(
             SqlDialectLiteralRenderer.RenderResult.Ready(onePlusZero),

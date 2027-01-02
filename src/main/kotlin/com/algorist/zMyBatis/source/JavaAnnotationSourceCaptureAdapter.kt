@@ -500,11 +500,14 @@ object JavaAnnotationSourceCaptureAdapter {
     }
 
     internal fun enumMetadata(hierarchy: List<PsiClass>): JavaEnumMetadata {
-        val constants = hierarchy.first().fields.filterIsInstance<PsiEnumConstant>()
+        val root = hierarchy.first()
+        val constants = root.fields.filterIsInstance<PsiEnumConstant>()
         val types = hierarchy + constants.mapNotNull { it.initializingClass }
         // Read only declarations from the hierarchy whose editable sources were captured.
+        // Compiled enums with constant-specific class bodies are non-final in bytecode and
+        // ClsEnumConstantImpl hides initializingClass, so treat them as overriding toString().
         val properties = mutableSetOf<String>()
-        var overridesToString = false
+        var overridesToString = root is PsiCompiledElement && !root.hasModifierProperty(PsiModifier.FINAL)
         for (type in types) {
             type.fields.mapTo(properties) { it.name }
             for (method in type.methods) {

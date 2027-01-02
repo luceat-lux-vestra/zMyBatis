@@ -181,7 +181,7 @@ internal object SqlDialectLiteralRenderer {
     ): RenderResult = when (val value = binding.value) {
         is InputValue.IntegerValue ->
             SqlNumericLiteralRenderer.renderInteger(dialect, semanticType, binding, value.value, mysqlBareInteger)
-        is InputValue.DecimalValue -> SqlNumericLiteralRenderer.renderDecimal(dialect, semanticType, value.value)
+        is InputValue.DecimalValue -> SqlNumericLiteralRenderer.renderDecimal(dialect, semanticType, value.value, mysqlBareInteger)
         is InputValue.BooleanValue -> renderBoolean(dialect, value.value)
         is InputValue.Text -> renderString(dialect, binding, value.value, bindingModes)
         is InputValue.ArrayValue -> renderBinary(dialect, value)

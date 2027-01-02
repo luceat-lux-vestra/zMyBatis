@@ -309,6 +309,7 @@ public final class MyBatisSandboxAgent {
                 boundSql,
                 parameterObject,
                 mappings,
+                slotSession,
                 foreachLocalKinds
             );
         } catch (SandboxDtoMap.DtoPropertyUnprovenException failure) {
@@ -334,8 +335,20 @@ public final class MyBatisSandboxAgent {
             Object parameterObject,
             List<ParameterMapping> mappings,
             Map<String, String> foreachLocalKinds) {
+        return snapshotMappings(loader, configuration, boundSql, parameterObject, mappings, null, foreachLocalKinds);
+    }
+
+    private static List<Map<String, Object>> snapshotMappings(
+            ClassLoader loader,
+            Configuration configuration,
+            BoundSql boundSql,
+            Object parameterObject,
+            List<ParameterMapping> mappings,
+            SlotTrackingSession slotSession,
+            Map<String, String> foreachLocalKinds) {
         List<Map<String, Object>> snapshots = new ArrayList<>(mappings.size());
-        for (ParameterMapping mapping : mappings) {
+        for (int i = 0; i < mappings.size(); i++) {
+            ParameterMapping mapping = mappings.get(i);
             if (mapping == null) {
                 throw new IllegalStateException("mybatis-null-parameter-mapping");
             }
@@ -346,7 +359,9 @@ public final class MyBatisSandboxAgent {
                     boundSql,
                     parameterObject,
                     mapping,
-                    foreachLocalKinds
+                    slotSession,
+                    foreachLocalKinds,
+                    i
                 )
             );
         }
@@ -359,7 +374,9 @@ public final class MyBatisSandboxAgent {
             BoundSql boundSql,
             Object parameterObject,
             ParameterMapping mapping,
-            Map<String, String> foreachLocalKinds) {
+            SlotTrackingSession slotSession,
+            Map<String, String> foreachLocalKinds,
+            int slotIndex) {
         String property = mapping.getProperty();
         boolean additional = property != null && boundSql.hasAdditionalParameter(property);
         boolean capturedValue = mapping.hasValue();
@@ -367,11 +384,20 @@ public final class MyBatisSandboxAgent {
         String foreachLocalRoot = null;
         String foreachLocalKind = null;
         if (capturedValue && property != null && foreachLocalKinds != null && !foreachLocalKinds.isEmpty()) {
-            String root = new PropertyTokenizer(property).getName();
-            String kind = foreachLocalKinds.get(root);
-            if (kind != null) {
-                foreachLocalRoot = root;
-                foreachLocalKind = kind;
+            if (slotSession != null) {
+                String activeRoot = slotSession.foreachLocalRoot(slotIndex);
+                String activeKind = slotSession.foreachLocalKind(slotIndex);
+                if (activeRoot != null && activeKind != null && activeKind.equals(foreachLocalKinds.get(activeRoot))) {
+                    foreachLocalRoot = activeRoot;
+                    foreachLocalKind = activeKind;
+                }
+            } else {
+                String root = new PropertyTokenizer(property).getName();
+                String kind = foreachLocalKinds.get(root);
+                if (kind != null) {
+                    foreachLocalRoot = root;
+                    foreachLocalKind = kind;
+                }
             }
         }
 

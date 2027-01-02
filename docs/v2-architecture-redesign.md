@@ -173,7 +173,9 @@ SHA-256 `fingerprint`.
 1. **User DTO `parameterType` Support (`XmlMapperPreparationProjection`):**
    - Java mapper capture excludes custom Map implementations. XML-only application type names
      cannot establish bean identity. The sandbox refuses ambiguous Map pseudo-properties and
-     membership on these roots and untyped nested objects. Explicit indexed lookups remain available.
+     membership on these roots and untyped nested objects. XML-only and uncaptured DTO roots fail
+     closed on all property reads; explicit indexed lookups remain available on untyped nested
+     objects.
    - When `parameterType` is a valid Java class identifier outside the JDK allowlist (e.g.,
      `com.acme.OrderSearchDto`), strip/normalize `parameterType` to `map` during statement
      projection rather than failing with `CLASS_LOADING_UNSUPPORTED`. Keep `parameterMap`, `lang`,
@@ -274,7 +276,9 @@ slots inside `:mybatis-sandbox-agent` and pair them with a minimal SQL lexical-c
      before materialization.
    - **Minimum per-dialect lexical classes (non-exhaustive baseline; official dialect tokenizer is
      authoritative in PR 2):**
-     - **PostgreSQL:** `'...'` (`''`-only escaping under `standard_conforming_strings = on`),
+     - **PostgreSQL:** `'...'` (`''`-only escaping under the PostgreSQL 9.1+ default
+       `standard_conforming_strings = on`, per `#630`; live session GUCs are not probed before
+       explicit user execution under the zero-side-effect boundary),
        `E'...'`/`e'...'` backslash-escape strings, `U&'...'`/`u&'...'`, `B'...'`/`X'...'`,
        `$$...$$`/`$tag$...$tag$` dollar-quoted strings, `"..."` (`""` escaping) and
        `U&"..."`/`u&"..."` identifiers, `--` line comments, and nested `/* ... */` block comments.
@@ -408,11 +412,13 @@ For ordinary unencrypted bindings, cast national text to nvarchar(4000) through
 Above those limits use nvarchar(max) and varbinary(max) respectively.
 Oracle JDBC setNull uses NUMBER for standard REAL, FLOAT and DOUBLE.
 Oracle refuses effective JDBC OTHER nulls because driver acceptance is unproven.
-Explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver defaults.
-VARCHAR and CHAR nulls also use nvarchar(4000) when sendStringParametersAsUnicode is
-verified true (including its default); other string nulls fail closed without connection evidence. For non-null text, only the stock
-`NStringTypeHandler` proves `setNString`. The ordinary string and character setters depend on
-connection settings even when the mapping includes a national JDBC type hint.
+For SQL Server, explicit NCHAR and NVARCHAR nulls use nvarchar(4000) under ordinary driver
+defaults. VARCHAR and CHAR nulls also use nvarchar(4000) when sendStringParametersAsUnicode is
+verified true (including its default); other string nulls fail closed without connection evidence.
+For non-null SQL Server text, `NStringTypeHandler` proves `setNString`, and `StringTypeHandler`
+is accepted when `sendStringParametersAsUnicode` is verified `true` across URL and properties.
+Ordinary strings with false or unverified settings and character setters fail closed even when
+the mapping includes a national JDBC type hint.
 MySQL Connector/J 9.4 serializes
 an unrecognized UUID object to binary through setObject. The shared MySQL/MariaDB dialect
 rejects UUID objects while accepting caller-supplied strings.
@@ -497,7 +503,7 @@ concrete v2 phase PR with clear ownership and closing conditions:
 | **#630** (`fix(materialization): fix PostgreSQL standard_conforming_strings escaping and JSONB ? disambiguation`) | Open (`type:bug`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Resolved at the root and closed by PR 2.** Instead of patching `PostgreSqlBindMarkerScanner`'s state machine and keyword list, PR 2 deletes the `?` re-lexer heuristics entirely and replaces them with sandbox `SlotTrackingXmlScriptBuilder` / `SlotTrackingLanguageDriver` offsets plus dialect-aware SQL lexical-context validation. All #630 regression cases (`'C:\', #{id}`, `'a\', #{id}, 'b?c', E'x\'y'`, `FETCH FIRST ? ROWS ONLY`, `INTERVAL ? DAY`) remain mandatory tests. |
 | **#631** (`fix(ide): harden IntelliJ SDK threading, Dumb Mode handling, history concurrency, and databaseId matching`) | Open (`type:bug`, `type:maintenance`) | **PR 2** (`databaseId`) & **PR 4** (IDE threading/history/startup) | **Split cleanly across PR 2 and PR 4; closed by PR 4.** Item #4 (`databaseId` exact-match alignment in `XmlMapperPreparationProjection`) lands with XML projection canonicalization in PR 2. Items #1–#3 (`XmlMapperMethodCaptureAdapter` Dumb Mode & commit safety, `ContractInputHistoryService` thread safety, `MyBatisActionInterceptorActivity` `Dispatchers.IO` + `ensureActive()`) land in PR 4 alongside the coroutine pipeline cutover. |
 | **#632** (`refactor(mybatis): deduplicate include traversal, reuse static OGNL parser classloader, and remove dead code`) | Open (`type:task`, `type:maintenance`) | **PR 1**, **PR 2**, **PR 3** | **Delivered across PR 1–3; closed by PR 3.** Static OGNL parser classloader reuse + AST root extractor land in PR 1; shared `:core` `XmlIncludeGraphResolver` & consistent DAG budgets land in PR 2; dead-code removal (`JavaAnnotationParameterContractFactory`, `IsolatedDynamicMyBatisPreparation.prepare`) lands in PR 3. |
-| **#634** (`feat(materialization): support untyped #{param} (jdbcType=null), multi-dialect SQL, DTO parameterType, and practical Java types`) | Open (`type:feature`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Delivered and closed by PR 2.** Covers `jdbcType == null` deterministic rendering, `SqlDialect` + multi-dialect renderers, XML DTO `parameterType` normalization, and end-to-end `UUID`/`Instant`/`OffsetDateTime`/`Date`/`char`/`Enum` support. |
+| **#634** (`feat(materialization): support untyped #{param} (jdbcType=null), multi-dialect SQL, DTO parameterType, and practical Java types`) | Open (`type:feature`) | **PR 2** (`feat/v2-slot-tracking-and-multi-dialect`) | **Delivered and closed by PR 2.** Covers `jdbcType == null` deterministic rendering, `SqlDialect` + multi-dialect renderers, XML DTO `parameterType` normalization, and end-to-end `UUID`/`OffsetDateTime`/`Date`/`char`/`Enum` support (non-null `Instant` remains refused until session timezone is proven). |
 | **#635** (`feat(ide): simplify orchestration to coroutines, preserve user SQL consoles, highlight SQL preview, and surface actionable errors`) | Open (`type:feature`) | **PR 4** (`refactor/v2-coroutine-ide-pipeline`) | **Delivered in PR 4 (closed only under Section 5 Option A or A').** Consolidates 6 callback coordinators into `MyBatisExecutionService`, upgrades `SqlPreviewDialog` to `EditorTextField`, and improves actionable refusal dialogs. PR 4 closes `#635` only if it lands either Option A (explicit `docs/product-contract.md` + `AGENTS.md` amendment) or Option A' (lifecycle-safe buffer preservation for borrowed consoles without changing selection order); under Option B it advances `#635` and leaves console buffer preservation open. |
 | **#593** (`refactor(execution): simplify parameter type validation and delegate semantics to stock MyBatis`) | Open (`type:task`, `type:maintenance`) | **PR 2** & **PR 3** | **Directly satisfied by PR 2–3.** Removing artificial `jdbcType != null` restrictions, normalizing DTO `parameterType`, and delegating runtime `${}` / dynamic semantics to sandboxed stock MyBatis fulfill #593's simplification goal. |
 | **#561** (`release(v1.0.0): human smoke and publication readiness`) | Open (`type:task`) | **PR 5** | Remains the final release gate after PR 1–5 pass exact-HEAD CI, Plugin Verifier (IDEA & DataGrip 2026.3.0.1), Starter/Driver E2E, and human smoke on the packaged candidate ZIP. |

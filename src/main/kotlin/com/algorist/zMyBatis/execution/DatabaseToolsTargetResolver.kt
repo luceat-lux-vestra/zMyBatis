@@ -241,6 +241,8 @@ private fun sqlServerModes(settings: List<Pair<String, String>>): JdbcBindingMod
 // Connector/J enables fractional seconds by default. Only accept plain single-host
 // settings whose URL and driver properties agree. Never retain the URL or properties.
 private const val BOOL_TRUE = "true"
+private const val MYSQL_CHAR_ENCODING = "characterEncoding"
+private const val MYSQL_CONN_COLLATION = "connectionCollation"
 
 internal fun mysqlFractionalSecondsSupported(
     driverClass: String?,
@@ -262,11 +264,16 @@ private fun mysqlBindingModes(
 ): JdbcBindingModes {
     val settings = verifiedMysqlSettings(driverClass, driverVersion, serverVersion, url, properties)
         ?: return JdbcBindingModes()
-    val encodings = settings.filter { it.first.equals("characterEncoding", ignoreCase = true) }
-    val collations = settings.filter { it.first.equals("connectionCollation", ignoreCase = true) }
+    val hasWrongCase = settings.any { (key, _) ->
+        (key.equals(MYSQL_CHAR_ENCODING, ignoreCase = true) && key != MYSQL_CHAR_ENCODING) ||
+            (key.equals(MYSQL_CONN_COLLATION, ignoreCase = true) && key != MYSQL_CONN_COLLATION)
+    }
+    val encodings = settings.filter { it.first == MYSQL_CHAR_ENCODING }
+    val collations = settings.filter { it.first == MYSQL_CONN_COLLATION }
     return JdbcBindingModes(
         mysqlFractionalSeconds = settings.all { (key, value) -> mysqlFractionalSettingSupported(key, value) },
-        mysqlUtf8 = encodings.isNotEmpty() &&
+        mysqlUtf8 = !hasWrongCase &&
+            encodings.isNotEmpty() &&
             encodings.all { isUtf8Encoding(it.second) } &&
             collations.all { it.second.startsWith("utf8mb4_", ignoreCase = true) },
     )

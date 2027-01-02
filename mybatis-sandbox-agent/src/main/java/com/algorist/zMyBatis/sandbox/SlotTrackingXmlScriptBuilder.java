@@ -133,8 +133,11 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
                 throw new IllegalStateException("mybatis-slot-tracking-unexpected-token-replacement");
             }
             ParameterMapping mapping = mappings.get(mappings.size() - 1);
-            if (mapping.hasValue() && mapping.getValue() == null) {
-                tracker.recordNullMapping(mapping.getProperty());
+            if (mapping.hasValue()) {
+                if (mapping.getValue() == null) {
+                    tracker.recordNullMapping(mapping.getProperty());
+                }
+                tracker.recordForeachMapping(mapping.getProperty());
             }
             return tracker.allocateSentinel();
         };
@@ -383,9 +386,9 @@ final class SlotTrackingXmlScriptBuilder extends XMLScriptBuilder {
             try {
                 // The collection was evaluated outside this iteration. Origins are resolved
                 // backwards, so record the item before a generated index can shadow its root.
-                tracker.recordLocal(item, collectionExpression);
+                tracker.recordForeachLocal(item, "FOREACH_ITEM", collectionExpression);
                 if (index != null) {
-                    tracker.recordLocal(index, indexOrigin(position));
+                    tracker.recordForeachLocal(index, "FOREACH_INDEX", indexOrigin(position));
                     position++;
                 }
                 return contents.apply(context);

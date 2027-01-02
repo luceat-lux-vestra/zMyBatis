@@ -672,6 +672,30 @@ class P2CallerAuthorityParityTest {
     }
 
     @Test
+    fun foreachProvenanceTracksActiveScopeRatherThanDocumentWideName() {
+        val source = xmlSource(
+            findSelect("""SELECT #{item[0]} <foreach collection="ids" item="item">, #{item}</foreach>"""),
+            mapperParameters = null,
+        )
+        val contract = MyBatisInvocationContractFactory.build(source)
+        val input = InputValue.ObjectValue(
+            mapOf(
+                "item" to InputValue.ListValue(listOf(integer(7))),
+                "ids" to InputValue.ListValue(listOf(integer(9))),
+            ),
+        )
+        val env = environment(contract, listOf(contract.requirements.single().id to input))
+        val prepared = xmlSuccess(request(source, contract, env))
+        assertEquals(2, prepared.orderedBindings.size)
+        assertTrue(
+            prepared.orderedBindings[0].origin is com.algorist.zMyBatis.core.preparation.PreparedBindingOrigin.CallerInput,
+        )
+        assertTrue(
+            prepared.orderedBindings[1].origin is com.algorist.zMyBatis.core.preparation.PreparedBindingOrigin.MyBatisAdditional,
+        )
+    }
+
+    @Test
     fun enumDtoPropertiesWithoutConstantMetadataStayUnsupported() {
         for (name in listOf("MONDAY", "BOGUS")) {
             val result = prepareDtoProperty(java.time.DayOfWeek::class.java.name, "\"$name\"") as PreparationResult.Failed

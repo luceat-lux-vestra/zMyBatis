@@ -107,11 +107,17 @@ class DatabaseToolsSqlLexicalContextValidatorTest : BasePlatformTestCase() {
         )
 
         // Fail closed on ambiguous backslash-before-quote when NO_BACKSLASH_ESCAPES is unknown
-        val ambiguousSql = "SELECT 'a\\'' , ? FROM t"
-        assertEquals(
-            SqlLexicalContextValidationResult.REJECTED,
-            validator.validateBindMarkerOffsets(ambiguousSql, SqlDialect.MYSQL, listOf(ambiguousSql.indexOf('?'))),
-        )
+        for (ambiguousSql in listOf(
+            "SELECT 'a\\'' , ? FROM t",
+            "SELECT N'a\\'' , ? FROM t",
+            "SELECT _utf8'a\\'' , ? FROM t",
+        )) {
+            assertEquals(
+                ambiguousSql,
+                SqlLexicalContextValidationResult.REJECTED,
+                validator.validateBindMarkerOffsets(ambiguousSql, SqlDialect.MYSQL, listOf(ambiguousSql.indexOf('?'))),
+            )
+        }
     }
 
     fun testOracleAlternativeQuotingAndComments() {

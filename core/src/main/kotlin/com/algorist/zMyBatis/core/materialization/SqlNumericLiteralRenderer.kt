@@ -27,6 +27,8 @@ internal object SqlNumericLiteralRenderer {
     private const val ORACLE_MIN_NUMBER_EXPONENT = -130
     private const val ORACLE_MAX_NUMBER_EXPONENT = 125
     private const val SQL_BIGINT = "bigint"
+    private const val SQLITE_EXACT_SCALE_LIMIT = 22
+    private val SQLITE_DOUBLE_MAX_EXACT_SIGNIFICAND = BigInteger.valueOf((1L shl 53) - 1)
 
     fun renderInteger(
         dialect: SqlDialect,
@@ -55,7 +57,9 @@ internal object SqlNumericLiteralRenderer {
         dialect: SqlDialect,
         semanticType: SqlLiteralSemanticType,
         value: BigDecimal,
+        mysqlBareInteger: Boolean = false,
     ): RenderResult {
+        if (dialect == SqlDialect.MYSQL && mysqlBareInteger) return RenderResult.ValueUnsupported
         val rangeCheck = validateDecimalRange(semanticType, value)
         if (rangeCheck != null) return rangeCheck
 
@@ -173,9 +177,15 @@ internal object SqlNumericLiteralRenderer {
         isNegative: Boolean,
         mysqlBareInteger: Boolean,
     ): RenderResult = when {
+        mysqlBareInteger -> if (
+            isNegative || (semanticType == SqlLiteralSemanticType.BIG_INTEGER && text.length > MYSQL_MAX_DECIMAL_PRECISION)
+        ) {
+            RenderResult.ValueUnsupported
+        } else {
+            RenderResult.Ready(text)
+        }
         semanticType == SqlLiteralSemanticType.BIG_INTEGER -> renderMysqlExact(BigDecimal(value))
         isNegative -> RenderResult.Ready(parenthesized(text))
-        mysqlBareInteger -> RenderResult.Ready(text)
         else -> RenderResult.Ready(plusZero(text))
     }
 
@@ -350,18 +360,35 @@ internal object SqlNumericLiteralRenderer {
     ): RenderResult = when (semanticType) {
         SqlLiteralSemanticType.FLOAT -> {
             // Xerial widens the JDBC float to SQLite REAL before binding.
-            val token = value.toFloat().toDouble().toString()
-            RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
+            val doubleValue = value.toFloat().toDouble()
+            val token = doubleValue.toString()
+            if (doubleValue != 0.0 && BigDecimal(token).scale() !in -SQLITE_EXACT_SCALE_LIMIT..SQLITE_EXACT_SCALE_LIMIT) {
+                RenderResult.ValueUnsupported
+            } else {
+                RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
+            }
         }
         SqlLiteralSemanticType.DOUBLE -> {
-            val token = value.toDouble().toString()
-            RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
+            val doubleValue = value.toDouble()
+            val token = doubleValue.toString()
+            if (doubleValue != 0.0 && !isSqliteExactDoubleToken(token)) {
+                RenderResult.ValueUnsupported
+            } else {
+                RenderResult.Ready(safeNumericToken(token, token.startsWith("-")))
+            }
         }
         // SQLite has no lossless exact DECIMAL storage class: fractional numeric literals are
         // rounded to IEEE-754 64-bit REAL, and JDBC BigDecimal binding semantics depend on column
         // affinity. Fail closed so precision and scale are never silently altered.
         SqlLiteralSemanticType.BIG_DECIMAL -> RenderResult.ValueUnsupported
         else -> RenderResult.MetadataUnsupported
+    }
+
+    // Clinger's fast-path bounds prevent sqlite3AtoF 1-ULP drift on SQLite < 3.44.
+    private fun isSqliteExactDoubleToken(token: String): Boolean {
+        val decimal = BigDecimal(token)
+        return decimal.scale() in -SQLITE_EXACT_SCALE_LIMIT..SQLITE_EXACT_SCALE_LIMIT &&
+            decimal.unscaledValue().abs() <= SQLITE_DOUBLE_MAX_EXACT_SIGNIFICAND
     }
 
     private fun castLiteral(text: String, sqlType: String): String = "CAST('$text' AS $sqlType)"

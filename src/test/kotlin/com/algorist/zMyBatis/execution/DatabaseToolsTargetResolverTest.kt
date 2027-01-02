@@ -114,6 +114,8 @@ class DatabaseToolsTargetResolverTest {
         assertFalse(mysqlModes("$utf8Option&connectionCollation=utf8_general_ci").mysqlUtf8)
         val latinCollationProps = Properties().apply { setProperty("connectionCollation", "latin1_swedish_ci") }
         assertFalse(mysqlModes(utf8Option, latinCollationProps).mysqlUtf8)
+        assertFalse(mysqlModes("?CHARACTERENCODING=UTF-8").mysqlUtf8)
+        assertFalse(mysqlModes("$utf8Option&CONNECTIONCOLLATION=utf8mb4_0900_ai_ci").mysqlUtf8)
     }
 
     @Test

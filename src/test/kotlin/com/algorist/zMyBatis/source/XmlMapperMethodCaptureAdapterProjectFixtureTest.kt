@@ -993,6 +993,53 @@ class XmlMapperMethodCaptureAdapterProjectFixtureTest : LightJavaCodeInsightFixt
         )
     }
 
+    fun testCompiledEnumWithConstantBodiesIsTreatedAsOverridingToString() {
+        val libDir = Files.createTempDirectory("zmybatis-compiled-enum")
+        val srcFile = libDir.resolve("CompiledBodyEnum.java")
+        val outDir = Files.createDirectories(libDir.resolve("out"))
+        val jarFile = libDir.resolve("compiled-body-enum.jar").toFile()
+        try {
+            Files.writeString(
+                srcFile,
+                """package fixture; public enum CompiledBodyEnum { A { @Override public String toString() { return "x"; } } }""",
+            )
+            val compiler = checkNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
+            assertEquals(0, compiler.run(null, null, null, "-d", outDir.toString(), srcFile.toString()))
+            java.util.jar.JarOutputStream(jarFile.outputStream()).use { jar ->
+                Files.walk(outDir).filter { Files.isRegularFile(it) }.forEach { cls ->
+                    jar.putNextEntry(java.util.jar.JarEntry("fixture/${cls.fileName}"))
+                    jar.write(Files.readAllBytes(cls))
+                    jar.closeEntry()
+                }
+            }
+            VfsRootAccess.allowRootAccess(testRootDisposable, jarFile.absolutePath)
+            PsiTestUtil.addLibrary(module, "compiled-body-enum", jarFile.parent, jarFile.name)
+
+            myFixture.addFileToProject(
+                "fixture/CompiledBodyEnumMapper.java",
+                """
+                package fixture;
+
+                import java.time.DayOfWeek;
+                import org.apache.ibatis.annotations.Param;
+
+                interface CompiledBodyEnumMapper {
+                    Object find(@Param("dow") DayOfWeek dow, @Param("body") CompiledBodyEnum body);
+                }
+                """.trimIndent(),
+            )
+            IndexingTestUtil.waitUntilIndexesAreReady(project)
+
+            val stmtId = statementId("fixture.CompiledBodyEnumMapper", "find")
+            val capture = captured(XmlMapperMethodCaptureAdapter.capture(project, stmtId))
+            assertEquals(false, capture.parameters[0].enumMetadata?.overridesToString)
+            assertEquals(true, capture.parameters[1].enumMetadata?.overridesToString)
+            assertTrue(capture.additionalSourceSnapshots.isEmpty())
+        } finally {
+            libDir.toFile().deleteRecursively()
+        }
+    }
+
     private fun statementId(namespace: String, methodName: String) = XmlStatementId(
         SourceFileId("vfs:/fixture/Mapper.xml"),
         namespace,

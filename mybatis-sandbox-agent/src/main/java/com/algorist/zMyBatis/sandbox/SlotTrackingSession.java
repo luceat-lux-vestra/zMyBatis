@@ -6,11 +6,14 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.ibatis.reflection.property.PropertyTokenizer;
 
 /**
  * Per-preparation tracking session coordinating dynamically allocated PUA bind-slot sentinels,
@@ -54,6 +57,14 @@ final class SlotTrackingSession {
 
     boolean isConstantNullSlot(int slot) {
         return lastTracker != null && lastTracker.constantNullSlots.get(slot);
+    }
+
+    String foreachLocalRoot(int slot) {
+        return lastTracker == null ? null : lastTracker.slotForeachRoots.get(slot);
+    }
+
+    String foreachLocalKind(int slot) {
+        return lastTracker == null ? null : lastTracker.slotForeachKinds.get(slot);
     }
 
     void recordExecutedTracker(SlotTracker tracker) {
@@ -200,6 +211,10 @@ final class SlotTrackingSession {
         private final List<List<String>> observedRawOrigins = new ArrayList<>();
         private final List<String> activeOrigins = new ArrayList<>();
         private final Deque<Integer> scopeStarts = new ArrayDeque<>();
+        private final List<String> activeForeachLocals = new ArrayList<>();
+        private final Deque<Integer> foreachScopeStarts = new ArrayDeque<>();
+        private final Map<Integer, String> slotForeachRoots = new HashMap<>();
+        private final Map<Integer, String> slotForeachKinds = new HashMap<>();
         private final Set<Object> dtoFreeContainers =
             Collections.newSetFromMap(new IdentityHashMap<>());
         private int dtoContainerWalks = 0;
@@ -218,6 +233,10 @@ final class SlotTrackingSession {
             this.observedRawOrigins.clear();
             this.activeOrigins.clear();
             this.scopeStarts.clear();
+            this.activeForeachLocals.clear();
+            this.foreachScopeStarts.clear();
+            this.slotForeachRoots.clear();
+            this.slotForeachKinds.clear();
             this.remainingOriginEntries = MAX_ORIGIN_ENTRIES;
             this.remainingRawExpressionChars = MAX_RAW_EXPRESSION_CHARS;
             this.dtoFreeContainers.clear();
@@ -242,6 +261,7 @@ final class SlotTrackingSession {
 
         void pushScope() {
             scopeStarts.push(activeOrigins.size());
+            foreachScopeStarts.push(activeForeachLocals.size());
         }
 
         void popScope() {
@@ -256,6 +276,10 @@ final class SlotTrackingSession {
                     }
                 }
                 activeOrigins.subList(start, activeOrigins.size()).clear();
+            }
+            if (!foreachScopeStarts.isEmpty()) {
+                int start = foreachScopeStarts.pop();
+                activeForeachLocals.subList(start, activeForeachLocals.size()).clear();
             }
         }
 
@@ -279,8 +303,20 @@ final class SlotTrackingSession {
             activeOrigins.add(normalized);
         }
 
+        void recordForeachLocal(String name, String kind, String expression) {
+            recordLocal(name, expression);
+            if (name != null && !name.isEmpty()) {
+                activeForeachLocals.add(name);
+                activeForeachLocals.add(kind);
+            }
+        }
+
         void recordBind(String name, String expression) {
             recordLocal(name, expression);
+            if (name != null && !name.isEmpty()) {
+                activeForeachLocals.add(name);
+                activeForeachLocals.add("");
+            }
             // Stock OGNL has already evaluated this bind. Only its literal null proves
             // independence from DTOs without evaluating an expression a second time.
             if (name != null && !name.isEmpty() && "null".equals(expression.strip())) {
@@ -291,6 +327,23 @@ final class SlotTrackingSession {
         void recordNullMapping(String property) {
             if (constantNullNames.contains(property)) {
                 constantNullSlots.set(nextSlot);
+            }
+        }
+
+        void recordForeachMapping(String property) {
+            if (property == null || activeForeachLocals.isEmpty()) {
+                return;
+            }
+            String root = new PropertyTokenizer(property).getName();
+            for (int i = activeForeachLocals.size() - 2; i >= 0; i -= 2) {
+                if (activeForeachLocals.get(i).equals(root)) {
+                    String kind = activeForeachLocals.get(i + 1);
+                    if (!kind.isEmpty()) {
+                        slotForeachRoots.put(nextSlot, root);
+                        slotForeachKinds.put(nextSlot, kind);
+                    }
+                    return;
+                }
             }
         }
 
